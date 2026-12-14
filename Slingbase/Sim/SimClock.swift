@@ -74,7 +74,14 @@ struct SimClock: Sendable {
     mutating func slower() { speed = speed.slower }
 
     mutating func beginRewind() { guard !isRewinding else { return }; isRewinding = true; accumulator = 0 }
-    mutating func endRewind() { isRewinding = false; accumulator = 0 }
+    /// Ends a rewind hold. With no rewind active it changes nothing (an
+    /// interruption while paused or playing keeps the step fraction, so the
+    /// drawn position doesn't move).
+    mutating func endRewind() {
+        guard isRewinding else { return }
+        isRewinding = false
+        accumulator = 0
+    }
 
     /// Jumps back `seconds` of game time (clamped to the oldest kept step):
     /// the non-gesture rewind, e.g. for VoiceOver.

@@ -41,6 +41,34 @@ struct InterpolationTests {
         #expect(clock.alpha == alpha)
     }
 
+    @Test func endRewindWithoutARewindKeepsTheFraction() {
+        var clock = SimClock(timeline: Timeline(initial: DemoSystem.makeWorld()))
+        clock.update(frameSeconds: 2.5 / 120)
+        let alpha = clock.alpha
+        clock.endRewind()
+        #expect(clock.alpha == alpha)
+    }
+
+    /// Paused mid-step, then the app goes to the background
+    /// (`interrupt()`): nothing drawn may move.
+    @MainActor
+    @Test func pausedInterruptionKeepsTheDrawnPosition() {
+        let model = TimeControlsModel(clock: SimClock(timeline: Timeline(initial: DemoSystem.makeWorld())))
+        model.frame(10)
+        model.frame(10 + 2.5 / 120)   // two steps and half a step
+        model.togglePause()
+        let before = model.clock
+        #expect(abs(before.alpha - 0.5) < 1e-9)
+        let drawn = before.world.bodies.indices.map { SystemScene.displayPosition($0, before) }
+        model.interrupt()
+        model.frame(400)               // back from the background, still paused
+        model.frame(400 + 1.0 / 60)
+        let after = model.clock
+        #expect(after.alpha == before.alpha)
+        #expect(after.world.step == before.world.step)
+        #expect(after.world.bodies.indices.map { SystemScene.displayPosition($0, after) } == drawn)
+    }
+
     @Test func rewindLeavesNothingToBlendFrom() {
         var clock = SimClock(timeline: Timeline(initial: DemoSystem.makeWorld()))
         for _ in 0..<30 { clock.update(frameSeconds: 1.0 / 60) }
@@ -99,6 +127,18 @@ struct TrailRecorderTests {
         #expect(r.trails[0].count == 0)
         r.observe(try Self.line(step: 24), revision: 2)
         #expect(r.trails[0].count == 1)
+    }
+
+    /// Bodies are drawn between steps n−1 and n, so samples at step n (or
+    /// later) are ahead of the marker and must not be drawn.
+    @MainActor
+    @Test func trailStopsBehindTheDrawnPosition() throws {
+        var trail = TrailBuffer(capacity: 8, sampleInterval: 4)
+        for s in [0, 4, 8] { trail.append(Vec2(Double(s), 0), step: s) }
+        let atEight = SimClock(timeline: Timeline(initial: try Self.line(step: 8)))
+        #expect(SystemScene.trailSamplesBehind(trail, atEight) == 2)
+        let atNine = SimClock(timeline: Timeline(initial: try Self.line(step: 9)))
+        #expect(SystemScene.trailSamplesBehind(trail, atNine) == 3)
     }
 
     @Test func demoStartHasFullBoundedTrailsEndingAtTheBodies() {

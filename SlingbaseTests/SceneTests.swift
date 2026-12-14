@@ -71,6 +71,22 @@ struct SystemSceneTests {
         }
     }
 
+    @Test func longFrameGapCancelsInertiaWithoutMoving() {
+        let scene = Self.makeScene()
+        let cam = Camera(center: Vec2(10, 10), scale: 1)
+        scene.update(50)
+        scene.setCameraForTesting(cam)
+        scene.setPanVelocityForTesting(Vec2(800, -300))
+        scene.update(50 + 120)          // two minutes in the background
+        #expect(scene.viewCamera == cam)
+        scene.update(50 + 120 + 1.0 / 60)
+        #expect(scene.viewCamera == cam) // inertia is gone, not deferred
+        // Control: on a normal frame inertia does move the camera.
+        scene.setPanVelocityForTesting(Vec2(800, -300))
+        scene.update(50 + 120 + 2.0 / 60)
+        #expect(scene.viewCamera != cam)
+    }
+
     @Test func updateAdvancesTheSimAndCapsCatchUp() {
         let scene = Self.makeScene()
         let start = scene.time.clock.world.step

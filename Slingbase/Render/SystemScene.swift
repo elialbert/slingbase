@@ -55,6 +55,8 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         static let homeRadius = DemoSystem.systemExtent
         /// Pan inertia: velocity halves every ~0.12 s after a fling.
         static let inertiaDecay = 6.0
+        /// A frame gap longer than this (seconds) cancels inertia.
+        static let inertiaMaxGap = 0.25
     }
 
     // Per body, same indices as `world.bodies`.
@@ -344,12 +346,14 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         let clock = time.clock
         trailRecorder.observe(clock.world, revision: clock.revision)
 
-        // Pan inertia, frame-rate independent; a long gap just stops it.
+        // Pan inertia, frame-rate independent. A long gap (back from the
+        // background) stops it before it moves anything.
+        if delta > Look.inertiaMaxGap { panVelocity = .zero }
         if panVelocity != .zero {
             let dt = min(max(delta, 0), 0.05)
             viewCamera.pan(byScreen: panVelocity * dt)
             panVelocity = panVelocity * exp(-Look.inertiaDecay * dt)
-            if panVelocity.length < 8 || delta > 0.25 { panVelocity = .zero }
+            if panVelocity.length < 8 { panVelocity = .zero }
         }
 
         #if DEBUG
@@ -373,6 +377,18 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// step at the clock's `alpha`.
     static func displayPosition(_ index: Int, _ clock: SimClock) -> Vec2 {
         Interpolation.lerp(clock.previousPositions[index], clock.world.bodies[index].position, clock.alpha)
+    }
+
+    /// How many of `trail`'s samples (oldest first) lie behind the drawn
+    /// position. Bodies are drawn between steps n−1 and n, so a sample taken
+    /// at step n is ahead of the marker; the head segment to the body covers
+    /// that span instead. (After a rewind or undo the body is drawn exactly at
+    /// step n, where such a sample would coincide with the head anyway.)
+    static func trailSamplesBehind(_ trail: TrailBuffer, _ clock: SimClock) -> Int {
+        let n = clock.world.step
+        var count = trail.count
+        while count > 0, trail.step(at: count - 1) >= n { count -= 1 }
+        return count
     }
 
     /// Places every node for the current interpolated state and camera.
@@ -421,7 +437,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         for i in 0..<count {
             guard let renderer = trails[i] else { continue }
             let trail = trailRecorder.trails[i]
-            renderer.update(sampleCount: trail.count,
+            renderer.update(sampleCount: Self.trailSamplesBehind(trail, clock),
                             point: { cam.worldToScreen(trail[$0]) },
                             head: screenPositions[i],
                             emphasis: world.bodies[i].id == selectedID ? Look.selectedTrailEmphasis : 1)
@@ -479,6 +495,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// Test hooks.
     var screenPositionsForTesting: [Vec2] { screenPositions }
     func setCameraForTesting(_ camera: Camera) { viewCamera = camera }
+    func setPanVelocityForTesting(_ v: Vec2) { panVelocity = v }
     func renderForTesting() { render(time.clock) }
     #endif
 }
