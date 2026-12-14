@@ -353,3 +353,53 @@ struct FrameSceneTests {
         #expect(bad == 0)
     }
 }
+
+/// Regression (PR8 review P2): encounter markers sit on a path sample, not at
+/// the event's exact step; in a moving frame they must be projected at the
+/// sample's step, or the ring drifts off the drawn path.
+@MainActor
+struct FrameMarkerTests {
+    /// A ship flying at a small pinned body; `offset` is its miss distance.
+    static func result(offset: Double, sampleEvery: Int = 7) throws -> PreviewResult {
+        let world = try World(bodies: [
+            .massive(id: BodyID(1), position: .zero, mass: 1, radius: 1, pinned: true),
+            .ship(id: BodyID(2), position: Vec2(30, offset), velocity: Vec2(-7.3, 0)),
+        ])
+        let request = PreviewRequest(world: world, keptInputs: [],
+                                     candidate: Impulse(shipID: BodyID(2), deltaV: .zero, atStep: 0),
+                                     revision: 0, horizonSteps: 1_200, sampleEvery: sampleEvery)
+        return try PreviewResult.compute(request)
+    }
+
+    /// A frame whose origin slides along +x as the steps go by.
+    static func origin(_ step: Int) -> Vec2 { Vec2(Double(step) * 0.05, 0) }
+    static let cam = Camera(center: .zero, scale: 5)
+    static func project(_ p: Vec2, _ step: Int) -> Vec2 { cam.worldToScreen(p - origin(step)) }
+
+    static func draw(_ r: PreviewResult) -> PredictionRenderer {
+        let renderer = PredictionRenderer()
+        let head = project(r.positions[0], r.steps[0])
+        renderer.update(path: .init(result: r, currentStep: r.steps[0], head: head), tether: nil,
+                        viewSize: CGSize(width: 4000, height: 4000)) { project($0, $1) }
+        return renderer
+    }
+
+    @Test(arguments: [(0.5, true), (2.5, false)])
+    func markerLandsOnItsSampleBetweenSamples(offset: Double, collides: Bool) throws {
+        let r = try Self.result(offset: offset)
+        let kind: PreviewResult.Marker.Kind = collides ? .collision : .closestApproach
+        let m = try #require(r.markers.first { $0.kind == kind })
+        // The event falls between samples (else this test pins nothing)...
+        #expect(m.step != m.sampleStep)
+        // ...and the marker's position is exactly the sample at `sampleStep`.
+        let k = try #require(r.steps.firstIndex(of: m.sampleStep))
+        #expect(r.positions[k] == m.position)
+
+        let renderer = Self.draw(r)
+        let drawn = try #require(collides ? renderer.collisionMarkerPosition : renderer.approachMarkerPositions.first)
+        let onPath = Self.project(r.positions[k], r.steps[k])   // a vertex of the drawn path
+        #expect((drawn - onPath).length < 1e-9)
+        // Projecting at the event step instead would visibly miss.
+        #expect((Self.project(m.position, m.step) - onPath).length > 0.5)
+    }
+}

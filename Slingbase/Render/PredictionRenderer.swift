@@ -51,6 +51,9 @@ final class PredictionRenderer {
     private(set) var visibleDotCount = 0
     /// Screen position of each placed dot, oldest first (tests).
     private(set) var dotPositions: [Vec2] = []
+    /// Screen positions of the shown approach rings and collision ring (tests).
+    private(set) var approachMarkerPositions: [Vec2] = []
+    private(set) var collisionMarkerPosition: Vec2?
 
     init() {
         let dotTexture = Textures.dot()
@@ -66,6 +69,7 @@ final class PredictionRenderer {
             node.addChild(s)
         }
         dotPositions.reserveCapacity(Look.maxDots)
+        approachMarkerPositions.reserveCapacity(Look.maxApproachMarkers)
 
         func ring(_ radius: Double, _ color: SKColor) -> SKShapeNode {
             let r = CGFloat(radius)
@@ -142,6 +146,8 @@ final class PredictionRenderer {
         var markersUsed = 0
         var collisionShown = false
         dotPositions.removeAll(keepingCapacity: true)
+        approachMarkerPositions.removeAll(keepingCapacity: true)
+        collisionMarkerPosition = nil
 
         if let path, path.opacity > 0.004 {
             let r = path.result
@@ -201,7 +207,9 @@ final class PredictionRenderer {
             }
 
             for m in r.markers where m.step > path.currentStep {
-                guard let p = project(m.position, m.step) else { continue }
+                // Projected at the step its position was sampled at, so in a
+                // moving frame the ring stays on the drawn path.
+                guard let p = project(m.position, m.sampleStep) else { continue }
                 let ahead = (Double(m.step) - base) / horizon
                 let alpha = CGFloat(path.opacity * max(0.35, 1 - ahead))
                 switch m.kind {
@@ -210,6 +218,7 @@ final class PredictionRenderer {
                     collisionMarker.position = CGPoint(x: p.x, y: p.y)
                     collisionMarker.alpha = alpha
                     collisionShown = true
+                    collisionMarkerPosition = p
                 case .closestApproach:
                     guard markersUsed < approachMarkers.count else { continue }
                     let ring = approachMarkers[markersUsed]
@@ -217,6 +226,7 @@ final class PredictionRenderer {
                     ring.isHidden = false
                     ring.position = CGPoint(x: p.x, y: p.y)
                     ring.alpha = alpha * 0.7
+                    approachMarkerPositions.append(p)
                 }
             }
         }
