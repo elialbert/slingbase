@@ -47,6 +47,7 @@ final class PredictionRenderer {
     private let tether: SKSpriteNode
     private let tetherEnd: SKSpriteNode
 
+    #if DEBUG
     /// Dots placed in the last `update` (for tests and the debug overlay).
     private(set) var visibleDotCount = 0
     /// Screen position of each placed dot, oldest first (tests).
@@ -54,6 +55,7 @@ final class PredictionRenderer {
     /// Screen positions of the shown approach rings and collision ring (tests).
     private(set) var approachMarkerPositions: [Vec2] = []
     private(set) var collisionMarkerPosition: Vec2?
+    #endif
 
     init() {
         let dotTexture = Textures.dot()
@@ -68,8 +70,10 @@ final class PredictionRenderer {
             dots.append(s)
             node.addChild(s)
         }
+        #if DEBUG
         dotPositions.reserveCapacity(Look.maxDots)
         approachMarkerPositions.reserveCapacity(Look.maxApproachMarkers)
+        #endif
 
         func ring(_ radius: Double, _ color: SKColor) -> SKShapeNode {
             let r = CGFloat(radius)
@@ -145,9 +149,11 @@ final class PredictionRenderer {
         var used = 0
         var markersUsed = 0
         var collisionShown = false
+        #if DEBUG
         dotPositions.removeAll(keepingCapacity: true)
         approachMarkerPositions.removeAll(keepingCapacity: true)
         collisionMarkerPosition = nil
+        #endif
 
         if let path, path.opacity > 0.004 {
             let r = path.result
@@ -190,7 +196,9 @@ final class PredictionRenderer {
                             s.isHidden = false
                             s.position = CGPoint(x: p.x, y: p.y)
                             s.alpha = CGFloat(alpha)
+                            #if DEBUG
                             dotPositions.append(p)
+                            #endif
                         }
                         at += Look.dotSpacing
                     }
@@ -218,7 +226,9 @@ final class PredictionRenderer {
                     collisionMarker.position = CGPoint(x: p.x, y: p.y)
                     collisionMarker.alpha = alpha
                     collisionShown = true
+                    #if DEBUG
                     collisionMarkerPosition = p
+                    #endif
                 case .closestApproach:
                     guard markersUsed < approachMarkers.count else { continue }
                     let ring = approachMarkers[markersUsed]
@@ -226,12 +236,16 @@ final class PredictionRenderer {
                     ring.isHidden = false
                     ring.position = CGPoint(x: p.x, y: p.y)
                     ring.alpha = alpha * 0.7
+                    #if DEBUG
                     approachMarkerPositions.append(p)
+                    #endif
                 }
             }
         }
 
+        #if DEBUG
         visibleDotCount = used
+        #endif
         for i in used..<dots.count where !dots[i].isHidden { dots[i].isHidden = true }
         for i in markersUsed..<approachMarkers.count where !approachMarkers[i].isHidden {
             approachMarkers[i].isHidden = true
