@@ -36,6 +36,8 @@ targets:
         UILaunchScreen:
           UIColorName: ""
         UIStatusBarHidden: true
+        # Lets SpriteKit run at 120 Hz on ProMotion iPhones.
+        CADisableMinimumFrameDurationOnPhone: true
         UIViewControllerBasedStatusBarAppearance: false
         UIRequiredDeviceCapabilities: [arm64]
         UISupportedInterfaceOrientations:
