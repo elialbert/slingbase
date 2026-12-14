@@ -34,7 +34,10 @@ and trails look as smooth as forward play.
 
 ## Acceptance criteria
 
-- Holding rewind at 1× and 16× looks as smooth as forward play.
+- Holding rewind (fixed 4× rewind rate, `SimClock.swift`) draws interpolated
+  positions: a test drives fractional-step rewind frames and asserts drawn
+  positions lie strictly between consecutive step states (alpha respected),
+  at selected forward speeds 1× and 16×.
 - Trails are bit-identical for the same steps whether played at 60 Hz, 120 Hz
   or 16× (test).
 - Undo during a rewind hold leaves no stale trail segment (test).
