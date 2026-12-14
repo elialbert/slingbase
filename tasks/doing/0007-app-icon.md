@@ -1,10 +1,10 @@
 ---
 id: 0007
 title: App icon (unblocks TestFlight)
-owner: TBD
+owner: claude-sonnet (coordinator t1c)
 depends-on: 0001
 model: sonnet
-branch: TBD
+branch: task/0007-app-icon
 ---
 
 # 0007 — App icon
