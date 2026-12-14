@@ -12,6 +12,11 @@ import SlingCore
 ///
 /// Rewinding drops samples newer than the new step, so the trail shrinks
 /// back with time. Undo (same step, different history) clears the trails.
+///
+/// Every sample also records where all the bodies were at its step (on the
+/// same chord), so a trail can be redrawn relative to any body (0006
+/// reference frames). Both ends of that subtraction share the chord, so its
+/// small error mostly cancels in the relative trail.
 struct TrailRecorder: Sendable {
     /// Samples per trail. Fixed, so trail memory never grows.
     static let capacity = 96
@@ -23,17 +28,20 @@ struct TrailRecorder: Sendable {
 
     init(world: World, revision: Int = 0, trailSeconds: (BodyID) -> Double) {
         let stepsPerSecond = world.config.stepsPerSecond
+        let bodyCount = world.bodies.count
         trails = world.bodies.map {
             let seconds = trailSeconds($0.id)
             return seconds > 0
-                ? TrailBuffer(covering: seconds, stepsPerSecond: stepsPerSecond, capacity: Self.capacity)
+                ? TrailBuffer(covering: seconds, stepsPerSecond: stepsPerSecond, capacity: Self.capacity,
+                              bodyCount: bodyCount)
                 : TrailBuffer(capacity: 1, sampleInterval: Int.max)
         }
         lastStep = world.step
-        lastPositions = world.bodies.map(\.position)
+        let positions = world.bodies.map(\.position)
+        lastPositions = positions
         lastRevision = revision
         for i in trails.indices where trails[i].sampleInterval != Int.max {
-            trails[i].append(lastPositions[i], step: lastStep)
+            trails[i].append(positions[i], step: lastStep) { positions[$0] }
         }
     }
 
@@ -51,16 +59,24 @@ struct TrailRecorder: Sendable {
             }
         } else if n > lastStep {
             let span = Double(n - lastStep)
-            for i in trails.indices {
-                let k = trails[i].sampleInterval
-                guard k != Int.max else { continue }
-                // Only the newest `capacity` boundaries can survive.
-                var s = (lastStep / k + 1) * k
-                s = max(s, n - (n % k) - (Self.capacity - 1) * k)
-                while s <= n {
-                    let t = Double(s - lastStep) / span
-                    trails[i].append(Interpolation.lerp(lastPositions[i], bodies[i].position, t), step: s)
-                    s += k
+            // A copy (no allocation: shared storage), released before
+            // `lastPositions` is written below, so that write doesn't copy.
+            // The closures can't read `self` while a trail is being mutated.
+            do {
+                let previous = lastPositions
+                for i in trails.indices {
+                    let k = trails[i].sampleInterval
+                    guard k != Int.max else { continue }
+                    // Only the newest `capacity` boundaries can survive.
+                    var s = (lastStep / k + 1) * k
+                    s = max(s, n - (n % k) - (Self.capacity - 1) * k)
+                    while s <= n {
+                        let t = Double(s - lastStep) / span
+                        trails[i].append(Interpolation.lerp(previous[i], bodies[i].position, t), step: s) {
+                            Interpolation.lerp(previous[$0], bodies[$0].position, t)
+                        }
+                        s += k
+                    }
                 }
             }
         }
