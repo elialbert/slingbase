@@ -154,19 +154,21 @@ final class ImpulseController {
     /// Whether committing `r` now does exactly what it predicted.
     /// - same ship as the drag, same clock revision and input-log version;
     /// - the world is between its start step and its impulse step;
-    /// - playback since its start applied exactly the logged inputs it
-    ///   assumed. After a rewind a preview assumes none (a commit drops the
-    ///   abandoned future), but playback still replays that future until the
-    ///   commit, so crossing a logged input invalidates it.
+    /// - the logged inputs it assumed are exactly what the committed run
+    ///   gets: those playback already applied since its start, then those a
+    ///   commit now keeps. After a rewind a preview assumes none (a commit
+    ///   drops the abandoned future), but playback still replays that future
+    ///   until the commit, and once the world is back at the furthest step
+    ///   reached, a commit keeps what is logged there; either invalidates it.
     func isValid(_ r: PreviewResult, _ clock: SimClock) -> Bool {
         guard let drag, r.shipID == drag.shipID, r.revision == clock.revision,
               r.key.inputVersion == clock.inputVersion else { return false }
         let now = clock.world.step
         guard r.startStep <= now, now <= r.applyStep else { return false }
-        guard now > r.startStep else { return true }
-        let applied = clock.timeline.inputs(appliedOver: r.startStep..<now)
-        let assumed = r.key.keptInputs.filter { $0.atStep < now }
-        return applied == assumed
+        let assumed = r.key.keptInputs
+        let applied = now > r.startStep ? clock.timeline.inputs(appliedOver: r.startStep..<now) : []
+        let kept = clock.timeline.inputsKeptByCommit
+        return applied == assumed.filter { $0.atStep < now } && kept == assumed.filter { $0.atStep >= now }
     }
 
     /// The finger lifted. Commits nothing if the finger ended inside the dead

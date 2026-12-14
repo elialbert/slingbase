@@ -286,6 +286,77 @@ struct PreviewCommitTests {
         Self.expectRealRunMatches(glow, timeline: time.clock.timeline)
     }
 
+    /// Regression (PR7 review round 4, P1): commit A at step P, rewind to
+    /// P − 1, preview (which leaves A out: a commit below the furthest step
+    /// would drop it), then play back to P. A commit there keeps A, so the
+    /// preview no longer describes the committed run and must be invalid.
+    @Test func arrivingAtTheHorizonWithAnUnconsumedInputInvalidatesThePreview() async throws {
+        let time = Self.makeTime(policy: .init(snapshotInterval: 50))
+        var t = Self.play(time, steps: 100)
+        time.togglePause()
+        let p = time.clock.world.step
+        let a = Impulse(shipID: DemoSystem.shipOuter, deltaV: Vec2(1.5, 0.5), atStep: p)
+        try time.commit(shipID: a.shipID, deltaV: a.deltaV)
+        time.beginRewind()
+        while time.clock.world.step >= p {
+            t += 1.0 / 480
+            time.frame(t)
+        }
+        time.endRewind()
+        time.togglePause()                                         // running again
+        #expect(time.clock.world.step == p - 1)
+        let (c, _) = Self.controller()
+        c.style = .direct
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(90, 30))
+        c.frame(time.clock)
+        let shown = try await Self.waitForPreview(c, time)
+        #expect(shown.key.keptInputs.isEmpty && shown.applyStep > p)
+        while time.clock.world.step < p {
+            t += 1.0 / 480
+            time.frame(t)
+        }
+        #expect(time.clock.world.step == p)
+        #expect(time.clock.timeline.inputsKeptByCommit == [a])    // a commit now keeps A
+        #expect(c.preview(for: time.clock) == nil)
+        time.togglePause()
+        let dv = try #require(c.end(time: time))
+        #expect(time.clock.timeline.inputs == [a, Impulse(shipID: Self.ship, deltaV: dv, atStep: p)])
+        let glow = try await Self.waitForAfterglow(c)
+        #expect(glow.key.keptInputs == [a])
+        Self.expectRealRunMatches(glow, timeline: time.clock.timeline)
+    }
+
+    /// Regression (PR7 review round 4, P2): a pending logged impulse for a
+    /// ship that has since crashed must not abort the preview of another
+    /// ship (playback skips it; so does prediction).
+    @Test func pendingImpulseForACrashedShipDoesNotBreakAnotherShipsPreview() async throws {
+        let star = Body.massive(id: BodyID(1), position: .zero, mass: 1000, radius: 5, pinned: true)
+        let doomed = Body.ship(id: BodyID(2), position: Vec2(12, 0), velocity: Vec2(-30, 0))
+        let orbit = Scenario.circularOrbit(around: star, radius: 100)
+        let other = Body.ship(id: BodyID(3), position: orbit.position, velocity: orbit.velocity)
+        let world = try World(bodies: [star, doomed, other])
+        let time = TimeControlsModel(clock: SimClock(timeline: Timeline(initial: world)))
+        try time.commit(shipID: BodyID(2), deltaV: Vec2(0, 5), atStep: 200)    // pending, far ahead
+        var t = 10.0
+        time.frame(t)
+        while ImpulseController.canThrust(BodyID(2), in: time.clock.world) {
+            t += 1.0 / 120
+            time.frame(t)
+        }
+        time.togglePause()
+        #expect(time.clock.world.step < 200)
+        #expect(time.clock.previewBase.inputs.map(\.atStep) == [200])        // still logged
+        let (c, _) = Self.controller()
+        #expect(c.begin(shipID: BodyID(3), in: time.clock.world))
+        c.move(to: Vec2(70, 0))
+        c.frame(time.clock)
+        let shown = try await Self.waitForPreview(c, time)
+        let dv = try #require(c.end(time: time))
+        #expect(dv == shown.deltaV)
+        Self.expectRealRunMatches(shown, timeline: time.clock.timeline)
+    }
+
     /// Regression (PR7 review round 2, P2): the ship crashes mid-drag. The
     /// interaction ends at once (no preview, no tether), and nothing commits.
     @Test func crashDuringDragCancelsTheInteraction() async throws {

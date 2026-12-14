@@ -105,7 +105,13 @@ struct PreviewResult: Equatable, Sendable {
     /// on a copy of the request's world. Throws `CancellationError` when the
     /// task is cancelled mid-run.
     static func compute(_ r: PreviewRequest) throws -> PreviewResult {
-        let p = try World.predict(from: r.world, extraInputs: r.keptInputs + [r.candidate],
+        // Logged inputs are scheduled the way playback (`Timeline.run`) does:
+        // one whose ship has already crashed is skipped, not an error, so it
+        // can't abort the preview of another ship. One whose ship crashes
+        // later is discarded by the engine at its step, as in playback.
+        var start = r.world
+        for impulse in r.keptInputs { try? start.schedule(impulse) }
+        let p = try World.predict(from: start, extraInputs: [r.candidate],
                                   steps: r.horizonSteps, sampleEvery: r.sampleEvery, tracking: [r.shipID])
         var steps = p.sampleSteps
         var positions = p.track(r.shipID)?.positions ?? []
