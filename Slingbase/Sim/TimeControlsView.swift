@@ -8,8 +8,17 @@ struct TimeControlsView: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            button("backward.end.fill", "Rewind, hold to scrub") {}
-                .modifier(HoldGesture(onBegin: model.beginRewind, onEnd: model.endRewind))
+            // Not a Button: a touch-down/up hold. VoiceOver gets a one-shot jump instead.
+            Image(systemName: "backward.end.fill")
+                .font(.body).frame(width: 34, height: 34)
+                .foregroundStyle(.white.opacity(0.85))
+                .contentShape(Rectangle())
+                .modifier(HoldGesture(onBegin: model.beginRewind, onEnd: model.interrupt))
+                .accessibilityElement()
+                .accessibilityLabel("Rewind")
+                .accessibilityHint("Hold to scrub back. Double-tap to jump back \(Int(TimeControlsModel.jumpBackSeconds)) seconds.")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { model.jumpBack() }
             button("arrow.uturn.backward", "Undo last impulse") { model.undo() }
                 .disabled(!model.canUndo)
             button(model.isPaused ? "play.fill" : "pause.fill", model.isPaused ? "Resume" : "Pause") {
@@ -52,8 +61,8 @@ private struct HoldGesture: ViewModifier {
         content.simultaneousGesture(
             DragGesture(minimumDistance: 0)
                 .updating($down) { _, state, _ in state = true }
-                .onChanged { _ in onBegin() }
-                .onEnded { _ in onEnd() }
         )
+        // `down` resets on end *and* on cancellation, unlike `.onEnded`.
+        .onChange(of: down) { _, isDown in isDown ? onBegin() : onEnd() }
     }
 }

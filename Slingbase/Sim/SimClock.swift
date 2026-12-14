@@ -62,6 +62,14 @@ struct SimClock: Sendable {
     mutating func beginRewind() { guard !isRewinding else { return }; isRewinding = true; accumulator = 0 }
     mutating func endRewind() { isRewinding = false; accumulator = 0 }
 
+    /// Jumps back `seconds` of game time (clamped to the oldest kept step):
+    /// the non-gesture rewind, e.g. for VoiceOver.
+    mutating func jumpBack(seconds: Double) {
+        let steps = Int(seconds * world.config.stepsPerSecond)
+        timeline.rewind(to: max(timeline.earliestStep, timeline.step - steps))
+        accumulator = 0
+    }
+
     mutating func commit(shipID: BodyID, deltaV: Vec2) throws(SimError) {
         try timeline.commit(shipID: shipID, deltaV: deltaV)
     }

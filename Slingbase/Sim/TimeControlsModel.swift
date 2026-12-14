@@ -9,6 +9,8 @@ import SlingCore
 final class TimeControlsModel {
     /// Seconds without a touch before the controls fade out.
     static let idleSeconds = 3.0
+    /// Game seconds the accessible rewind action jumps back.
+    static let jumpBackSeconds = 5.0
 
     private(set) var clock: SimClock
     private(set) var controlsVisible = true
@@ -33,6 +35,7 @@ final class TimeControlsModel {
     }
 
     func stop() {
+        interrupt()
         link?.invalidate()
         link = nil
         lastTimestamp = nil
@@ -68,6 +71,19 @@ final class TimeControlsModel {
     func endRewind() {
         clock.endRewind()
         wake()
+    }
+
+    /// A touch was cancelled or the app left the foreground: never stay in rewind.
+    func interrupt() {
+        clock.endRewind()
+        lastTimestamp = nil
+        wake()
+    }
+
+    /// Accessible rewind: one jump back, no gesture needed.
+    func jumpBack() {
+        wake()
+        clock.jumpBack(seconds: Self.jumpBackSeconds)
     }
 }
 

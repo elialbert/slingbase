@@ -137,6 +137,65 @@ struct TimelineTests {
     }
 }
 
+extension TimelineTests {
+    @Test func sameStepCommitsAllApplyAndUndoRemovesTheLast() throws {
+        var t = Self.makeTimeline(.init(snapshotInterval: 50))
+        t.advance(steps: 70)
+        let a = Impulse(shipID: Self.ship, deltaV: Self.kick, atStep: 70)
+        let b = Impulse(shipID: Self.ship, deltaV: Vec2(0.1, 0.1), atStep: 70)
+        try t.commit(shipID: Self.ship, deltaV: a.deltaV)
+        try t.commit(shipID: Self.ship, deltaV: b.deltaV)
+        #expect(t.inputs == [a, b])
+        t.advance(steps: 100)
+        #expect(t.world == (try Self.reference(impulses: [a, b], to: 170)))
+        let ok = t.undo()
+        #expect(ok)
+        #expect(t.world == (try Self.reference(impulses: [a], to: 170)))
+    }
+
+    @Test func undoAtTheCurrentStepBeforeAdvancing() throws {
+        var t = Self.makeTimeline(.init(snapshotInterval: 50))
+        t.advance(steps: 70)
+        try t.commit(shipID: Self.ship, deltaV: Self.kick)
+        try t.commit(shipID: Self.ship, deltaV: Vec2(0.2, 0))
+        let ok = t.undo()
+        #expect(ok)
+        t.advance(steps: 30)
+        let a = Impulse(shipID: Self.ship, deltaV: Self.kick, atStep: 70)
+        #expect(t.world == (try Self.reference(impulses: [a], to: 100)))
+    }
+
+    @Test func sameStepCommitAfterRewindKeepsTheNewOne() throws {
+        var t = Self.makeTimeline(.init(snapshotInterval: 50))
+        t.advance(steps: 200)
+        let r = t.rewind(to: 100)
+        #expect(r)
+        try t.commit(shipID: Self.ship, deltaV: Self.kick)
+        try t.commit(shipID: Self.ship, deltaV: Vec2(0, 0.1))
+        #expect(t.inputs.count == 2)
+    }
+
+    @Test func defaultPolicyBoundsHistoryAndInputsOverALongSession() throws {
+        var t = Self.makeTimeline()   // default policy: 30-minute window
+        let window = t.policy.historySteps
+        // Two game hours, one impulse every 10 game seconds.
+        for _ in 0..<720 {
+            t.advance(steps: 1200)
+            try t.commit(shipID: Self.ship, deltaV: Vec2(0, 1e-6))
+            #expect(t.snapshots.count <= t.policy.maxSnapshots)
+            #expect(t.earliestStep >= t.step - window - 1)
+            #expect(t.inputs.allSatisfy { $0.atStep >= t.earliestStep })
+        }
+        #expect(t.inputs.count <= window / 1200 + 1)
+        // Rewinding to the oldest kept step still works; before it is refused.
+        let before = t.earliestStep - 1
+        let refused = t.rewind(to: before)
+        #expect(!refused)
+        let ok = t.rewind(to: t.earliestStep)
+        #expect(ok)
+    }
+}
+
 struct SimClockTests {
     static func clock() -> SimClock {
         SimClock(timeline: Timeline(initial: TimeControlsModel.demoWorld(), policy: .init(snapshotInterval: 60)))
@@ -206,5 +265,38 @@ struct SimClockTests {
         var ref = TimeControlsModel.demoWorld()
         try ref.advance(to: c.world.step)
         #expect(c.world == ref)
+    }
+
+    @Test func jumpBackMovesBackByGameSeconds() {
+        var c = Self.clock()
+        for _ in 0..<60 { c.update(frameSeconds: 1.0 / 60) }
+        let now = c.world.step
+        c.jumpBack(seconds: 0.25)
+        #expect(c.world.step == now - 30)
+        c.jumpBack(seconds: 1000)
+        #expect(c.world.step == 0)
+    }
+}
+
+@MainActor
+struct TimeControlsModelTests {
+    @Test func interruptAndStopClearRewind() {
+        let model = TimeControlsModel(clock: SimClock(timeline: Timeline(initial: TimeControlsModel.demoWorld())))
+        model.beginRewind()
+        #expect(model.clock.isRewinding)
+        model.interrupt()   // cancelled touch or backgrounding
+        #expect(!model.clock.isRewinding)
+        model.beginRewind()
+        model.stop()
+        #expect(!model.clock.isRewinding)
+    }
+
+    @Test func accessibleJumpBackRewinds() {
+        let model = TimeControlsModel(clock: SimClock(timeline: Timeline(initial: TimeControlsModel.demoWorld())))
+        model.frame(0); model.frame(0.1); model.frame(0.2); model.frame(0.3)
+        let now = model.clock.world.step
+        #expect(now > 0)
+        model.jumpBack()
+        #expect(model.clock.world.step < now)
     }
 }

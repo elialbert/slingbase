@@ -27,12 +27,16 @@ struct Timeline: Sendable {
     private(set) var inputs: [Impulse] = []
     /// Ascending by step; clean (no pending inputs).
     private(set) var snapshots: [World]
+    /// The furthest step the world has reached. Below it (after a rewind),
+    /// logged inputs at or after `step` are an abandoned-to-be future.
+    private(set) var horizon: Int
 
     init(initial: World, policy: Policy = Policy()) {
         precondition(policy.snapshotInterval > 0 && policy.maxSnapshots >= 4)
         self.policy = policy
         world = initial
         snapshots = [initial]
+        horizon = initial.step
     }
 
     var step: Int { world.step }
@@ -56,6 +60,7 @@ struct Timeline: Sendable {
                 snapshots.append(world)
             }
         }
+        horizon = max(horizon, world.step)
         thin()
         return events
     }
@@ -72,29 +77,39 @@ struct Timeline: Sendable {
 
     // MARK: Inputs
 
-    /// Commits an impulse at the current step. Anything logged at or after this
-    /// step (an abandoned future, after a rewind) is dropped: this is the
-    /// alternative future. Throws the engine's error for a bad impulse.
+    /// Commits an impulse at the current step. Several can be committed at the
+    /// same step (they apply in commit order). After a rewind, anything logged
+    /// at or after this step is an abandoned future and is dropped: this is
+    /// the alternative future. Throws the engine's error for a bad impulse.
     mutating func commit(shipID: BodyID, deltaV: Vec2) throws(SimError) {
         let impulse = Impulse(shipID: shipID, deltaV: deltaV, atStep: world.step)
         var probe = world
         try probe.schedule(impulse)
-        inputs.removeAll { $0.atStep >= world.step }
+        if world.step < horizon {
+            inputs.removeAll { $0.atStep >= world.step }
+            horizon = world.step
+        }
         snapshots.removeAll { $0.step > world.step }
         inputs.append(impulse)
     }
 
     /// Whether `undo()` would do anything.
-    var canUndo: Bool { inputs.last.map { $0.atStep >= earliestStep } ?? false }
+    var canUndo: Bool { undoIndex != nil }
 
-    /// Removes the last committed impulse and re-simulates to the current
-    /// step without it. Returns false (changing nothing) if there is none, or
-    /// its step is older than the oldest snapshot.
+    /// The last input at or before the current step and inside kept history.
+    private var undoIndex: Int? {
+        inputs.lastIndex { $0.atStep <= world.step && $0.atStep >= earliestStep }
+    }
+
+    /// Removes the last committed impulse (at or before the current step) and
+    /// re-simulates to the current step without it. Returns false (changing
+    /// nothing) if there is none within kept history.
     @discardableResult
     mutating func undo() -> Bool {
-        guard let last = inputs.last, last.atStep >= earliestStep else { return false }
+        guard let index = undoIndex else { return false }
+        let last = inputs[index]
         let target = world.step
-        inputs.removeLast()
+        inputs.remove(at: index)
         snapshots.removeAll { $0.step > last.atStep }
         // Snapshots at or before the input's step don't include its effect.
         var w = snapshots[snapshots.count - 1]
@@ -123,11 +138,13 @@ struct Timeline: Sendable {
     // MARK: Memory
 
     private mutating func thin() {
-        // Drop history beyond the window (always keeping one snapshot).
+        // Drop history older than the window, so the floor moves with the
+        // present however coarse thinning has made the old snapshots. The
+        // newest snapshot always stays.
         let oldestWanted = world.step - policy.historySteps
-        let firstKept = snapshots.lastIndex { $0.step <= oldestWanted } ?? 0
-        if firstKept > 0 {
-            snapshots.removeFirst(firstKept)
+        let dropCount = min(snapshots.prefix { $0.step < oldestWanted }.count, snapshots.count - 1)
+        if dropCount > 0 {
+            snapshots.removeFirst(dropCount)
             let floor = snapshots[0].step
             inputs.removeAll { $0.atStep < floor }
         }
