@@ -194,6 +194,36 @@ extension TimelineTests {
         let ok = t.rewind(to: t.earliestStep)
         #expect(ok)
     }
+
+    @Test func commitAheadAppliesAtThatStepAndCanBeUndoneBeforeIt() throws {
+        var t = Self.makeTimeline(.init(snapshotInterval: 50))
+        t.advance(steps: 100)
+        try t.commit(shipID: Self.ship, deltaV: Self.kick, atStep: 106)
+        #expect(t.canUndo)
+        t.advance(steps: 50)
+        #expect(t.world == (try Self.reference(impulses: [Impulse(shipID: Self.ship, deltaV: Self.kick, atStep: 106)], to: 150)))
+        // Not yet reached: undo takes it back and nothing changed in the world.
+        var u = Self.makeTimeline(.init(snapshotInterval: 50))
+        u.advance(steps: 100)
+        try u.commit(shipID: Self.ship, deltaV: Self.kick, atStep: 104)
+        let before = u.world
+        let undone = u.undo(); #expect(undone)
+        #expect(u.world == before)
+        #expect(u.inputs.isEmpty)
+        // Past steps are refused.
+        var v = u
+        #expect(throws: SimError.self) { try v.commit(shipID: Self.ship, deltaV: Self.kick, atStep: 99) }
+    }
+
+    @Test func commitsStayInStepOrder() throws {
+        var t = Self.makeTimeline()
+        t.advance(steps: 10)
+        try t.commit(shipID: Self.ship, deltaV: Self.kick, atStep: 14)
+        try t.commit(shipID: Self.ship, deltaV: Vec2(0, 1), atStep: 10)
+        try t.commit(shipID: Self.ship, deltaV: Vec2(1, 0), atStep: 14)
+        #expect(t.inputs.map(\.atStep) == [10, 14, 14])
+        #expect(t.inputs[1].deltaV == Self.kick)   // same step: commit order
+    }
 }
 
 struct SimClockTests {

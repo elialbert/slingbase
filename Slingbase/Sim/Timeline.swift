@@ -23,7 +23,7 @@ struct Timeline: Sendable {
 
     let policy: Policy
     private(set) var world: World
-    /// Committed impulses, in commit order (which is also step order).
+    /// Committed impulses, in step order; same-step impulses in commit order.
     private(set) var inputs: [Impulse] = []
     /// Ascending by step; clean (no pending inputs).
     private(set) var snapshots: [World]
@@ -77,12 +77,14 @@ struct Timeline: Sendable {
 
     // MARK: Inputs
 
-    /// Commits an impulse at the current step. Several can be committed at the
-    /// same step (they apply in commit order). After a rewind, anything logged
-    /// at or after this step is an abandoned future and is dropped: this is
-    /// the alternative future. Throws the engine's error for a bad impulse.
-    mutating func commit(shipID: BodyID, deltaV: Vec2) throws(SimError) {
-        let impulse = Impulse(shipID: shipID, deltaV: deltaV, atStep: world.step)
+    /// Commits an impulse at `step` (default: the current step; a later step
+    /// is allowed, for an impulse aimed slightly ahead while the world runs).
+    /// Several can be committed at the same step (they apply in commit
+    /// order). After a rewind, anything logged at or after the current step
+    /// is an abandoned future and is dropped: this is the alternative future.
+    /// Throws the engine's error for a bad impulse or a past step.
+    mutating func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil) throws(SimError) {
+        let impulse = Impulse(shipID: shipID, deltaV: deltaV, atStep: step ?? world.step)
         var probe = world
         try probe.schedule(impulse)
         if world.step < horizon {
@@ -90,7 +92,10 @@ struct Timeline: Sendable {
             horizon = world.step
         }
         snapshots.removeAll { $0.step > world.step }
-        inputs.append(impulse)
+        // After every input due at the same or an earlier step: step order.
+        var at = inputs.count
+        while at > 0, inputs[at - 1].atStep > impulse.atStep { at -= 1 }
+        inputs.insert(impulse, at: at)
     }
 
     /// The logged inputs that would still be due from the current step on if
@@ -107,12 +112,14 @@ struct Timeline: Sendable {
     /// Whether `undo()` would do anything.
     var canUndo: Bool { undoIndex != nil }
 
-    /// The last input at or before the current step and inside kept history.
+    /// The last input inside kept history that is either at or before the
+    /// current step, or committed ahead of it and not yet reached (not the
+    /// replayable future after a rewind).
     private var undoIndex: Int? {
-        inputs.lastIndex { $0.atStep <= world.step && $0.atStep >= earliestStep }
+        inputs.lastIndex { $0.atStep >= earliestStep && ($0.atStep <= world.step || world.step >= horizon) }
     }
 
-    /// Removes the last committed impulse (at or before the current step) and
+    /// Removes the last committed impulse (see `undoIndex`) and
     /// re-simulates to the current step without it. Returns false (changing
     /// nothing) if there is none within kept history.
     @discardableResult
