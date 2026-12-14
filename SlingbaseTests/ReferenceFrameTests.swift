@@ -403,3 +403,51 @@ struct FrameMarkerTests {
         #expect((Self.project(m.position, m.step) - onPath).length > 0.5)
     }
 }
+
+/// 0008: a frame switch while bodies move, and while rewinding or undoing in
+/// the middle of it, never makes anything jump at either end.
+@MainActor
+struct FrameTransitionPolishTests {
+    /// Largest frame-to-frame move of Atlas and its moon on screen while
+    /// everything plays at 1× on 120 Hz frames (the existing switch test's
+    /// 40 pt bound, in `switchingFramesNeverJumps`).
+    static let maxLeap = 40.0
+
+    @Test func switchWhileMovingThenRewindAndUndoMidTransition() throws {
+        let scene = SystemSceneTests.makeScene()
+        scene.update(10)
+        let atlas = try FrameSceneTests.index(scene, DemoSystem.atlas)
+        let moon = try FrameSceneTests.index(scene, DemoSystem.atlasMoon)
+        var t = 10.0
+        for _ in 0..<30 { t += 1.0 / 120; scene.update(t) }
+        scene.switchFrame(to: DemoSystem.atlas)
+        t += 1.0 / 120
+        scene.update(t)
+        var previous = scene.screenPositionsForTesting
+        var leaps: [Double] = []
+        func frame() {
+            t += 1.0 / 120
+            scene.update(t)
+            let now = scene.screenPositionsForTesting
+            for i in [atlas, moon] { leaps.append((now[i] - previous[i]).length) }
+            previous = now
+        }
+        for _ in 0..<20 { frame() }                  // switching, bodies moving
+        #expect(scene.frameCamera.isSwitching)
+
+        try scene.time.commit(shipID: DemoSystem.shipInner, deltaV: Vec2(0.1, 0))
+        scene.time.beginRewind()                     // rewind starts mid-transition
+        for _ in 0..<20 { frame() }
+        scene.time.undo()                            // undo while the rewind is held
+        for _ in 0..<10 { frame() }
+        scene.time.endRewind()                       // and ends mid-transition
+        for _ in 0..<10 { frame() }
+        #expect(scene.frameCamera.isSwitching)
+        while scene.frameCamera.isSwitching { frame() }
+        for _ in 0..<5 { frame() }
+
+        #expect(scene.screenPositionsForTesting[atlas] == .zero)
+        // 4× rewind moves bodies 4× further per frame than forward play.
+        #expect((leaps.max() ?? 0) < Self.maxLeap * SimClock.rewindMultiplier)
+    }
+}
