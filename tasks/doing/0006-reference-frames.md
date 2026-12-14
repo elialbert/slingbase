@@ -1,10 +1,10 @@
 ---
 id: 0006
 title: Reference frames and follow camera
-owner: TBD
+owner: eli-desktop/t1c (coordinator t1c)
 depends-on: 0004
 model: opus
-branch: TBD
+branch: task/0006-reference-frames
 ---
 
 # 0006 — Reference frames and follow camera
