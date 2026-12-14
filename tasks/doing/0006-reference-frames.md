@@ -1,7 +1,7 @@
 ---
 id: 0006
 title: Reference frames and follow camera
-owner: eli-desktop/t1c (coordinator t1c)
+owner: mini/slingbase-0006 (worker, coordinator eli-desktop/t1c)
 depends-on: 0004
 model: opus
 branch: task/0006-reference-frames
