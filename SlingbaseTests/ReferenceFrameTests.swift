@@ -160,6 +160,13 @@ struct EphemerisTests {
 
 @MainActor
 struct FrameSceneTests {
+    /// The star's tide (the moon sits at ~0.3 of Atlas's Hill radius) makes
+    /// the pair's separation swing between 8.87 and 9.67 units around the
+    /// nominal 9.18 (±5.4 %, measured over 100 game s of the demo system);
+    /// 8 % covers that with margin and is still far below the star-frame
+    /// spread the trail test contrasts it with (> 5 orbit radii).
+    static let moonTolerance = 0.08
+
     static func index(_ scene: SystemScene, _ id: BodyID) throws -> Int {
         try #require(scene.time.clock.world.index(of: id))
     }
@@ -180,10 +187,9 @@ struct FrameSceneTests {
             if k == 120 { scene.time.faster(); scene.time.faster() }
             scene.update(t)
             #expect(scene.screenPositionsForTesting[atlas] == .zero)
-            // The moon circles it: its distance stays at the orbit radius
-            // (star tides perturb the pair by well under 2 %).
+            // The moon circles it: its distance stays near the orbit radius.
             let r = scene.screenPositionsForTesting[moon].length / scale
-            #expect(abs(r - DemoSystem.moonOrbitRadius) < 0.02 * DemoSystem.moonOrbitRadius)
+            #expect(abs(r - DemoSystem.moonOrbitRadius) < Self.moonTolerance * DemoSystem.moonOrbitRadius)
         }
     }
 
@@ -207,7 +213,7 @@ struct FrameSceneTests {
         #expect(points.count > TrailRecorder.capacity / 2)
         let scale = scene.viewCamera.scale
         for p in points {
-            #expect(abs(p.length / scale - DemoSystem.moonOrbitRadius) < 0.02 * DemoSystem.moonOrbitRadius)
+            #expect(abs(p.length / scale - DemoSystem.moonOrbitRadius) < Self.moonTolerance * DemoSystem.moonOrbitRadius)
         }
         // Atlas's own trail keeps its star-frame shape, ending at Atlas.
         let own = try #require(scene.trailScreenPointsForTesting[atlas].last)
@@ -306,12 +312,12 @@ struct FrameSceneTests {
     @Test func predictionIsReExpressedInAPlanetFrame() async throws {
         let scene = SystemSceneTests.makeScene()
         scene.update(10)
-        scene.select(DemoSystem.shipOuter)
+        scene.select(DemoSystem.shipInner)
         scene.switchFrame(to: DemoSystem.atlas, animated: false)
-        scene.setCameraForTesting(Camera(center: .zero, scale: 0.6))
+        scene.setCameraForTesting(Camera(center: .zero, scale: 0.25))   // Ship 1 is ≤ ~470 units from Atlas: on screen
         scene.time.togglePause()
-        #expect(scene.impulse.begin(shipID: DemoSystem.shipOuter, in: scene.time.clock.world))
-        scene.impulse.move(to: Vec2(0, 60))
+        #expect(scene.impulse.begin(shipID: DemoSystem.shipInner, in: scene.time.clock.world))
+        scene.impulse.move(to: Vec2(8, 0))   // a nudge: stays clear of everything
         var t = 10.0
         for _ in 0..<6 { t += 1.0 / 120; scene.update(t) }   // fills the ephemeris, submits the preview
         try await PreviewSchedulerTests.waitUntil("preview") { scene.impulse.scheduler.latest != nil }
@@ -323,7 +329,7 @@ struct FrameSceneTests {
         let e = scene.ephemerisForTesting
         let cam = scene.viewCamera
         let step = scene.time.clock.world.step
-        let ship = try Self.index(scene, DemoSystem.shipOuter)
+        let ship = try Self.index(scene, DemoSystem.shipInner)
         var expected: [Vec2] = [scene.screenPositionsForTesting[ship]]   // the path starts at the ship
         for (p, s) in zip(result.positions, result.steps) where s > step {
             let o = try #require(e.position(atlas, at: s))
