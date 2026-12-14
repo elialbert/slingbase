@@ -1,7 +1,7 @@
 ---
 id: 0005
 title: Time controls, rewind and undo
-owner: claude-sonnet (coordinator t1c)
+owner: claude-sonnet (worker 0005)
 depends-on: 0002
 model: sonnet
 branch: task/0005-time-controls
