@@ -1,0 +1,405 @@
+import Foundation
+import SlingCore
+import Synchronization
+import Testing
+@testable import Slingbase
+
+// MARK: Drag → Δv
+
+struct ThrustMappingTests {
+    @Test func zeroAndDeadZoneGiveNoThrust() {
+        for style in ThrustStyle.allCases {
+            #expect(ThrustMapping.deltaV(forDrag: .zero, style: style) == .zero)
+            #expect(ThrustMapping.deltaV(forDrag: Vec2(ThrustMapping.deadZone, 0), style: style) == .zero)
+            #expect(ThrustMapping.deltaV(forDrag: Vec2(3, -4), style: style) == .zero)
+        }
+    }
+
+    @Test func directThrustsAlongTheDragAndSlingshotAgainstIt() {
+        let drag = Vec2(60, 80)   // 100 pt, up and to the right
+        let direct = ThrustMapping.deltaV(forDrag: drag, style: .direct)
+        let sling = ThrustMapping.deltaV(forDrag: drag, style: .slingshot)
+        #expect(direct.x > 0 && direct.y > 0)
+        #expect(sling == direct * -1)
+        // Same direction as the drag: cross product zero (to rounding), dot positive.
+        #expect(abs(direct.x * drag.y - direct.y * drag.x) < 1e-9)
+        let expected = ThrustMapping.maxDeltaV
+            * Foundation.pow((100 - ThrustMapping.deadZone) / ThrustMapping.fullScale, ThrustMapping.exponent)
+        #expect(abs(direct.length - expected) < 1e-9)
+    }
+
+    @Test func magnitudeGrowsWithDragAndCapsAtMax() {
+        var last = 0.0
+        for length in stride(from: ThrustMapping.deadZone + 1, through: 400, by: 7) {
+            let dv = ThrustMapping.deltaV(forDrag: Vec2(0, -length), style: .direct).length
+            // Past the cap the magnitude is constant; |direction·max| can differ in the last ulp.
+            #expect(dv >= last - 1e-12)
+            #expect(dv <= ThrustMapping.maxDeltaV + 1e-12)
+            last = dv
+        }
+        let full = ThrustMapping.deadZone + ThrustMapping.fullScale
+        #expect(abs(ThrustMapping.deltaV(forDrag: Vec2(full, 0), style: .direct).length - ThrustMapping.maxDeltaV) < 1e-12)
+        #expect(abs(ThrustMapping.deltaV(forDrag: Vec2(1e9, 0), style: .slingshot).length - ThrustMapping.maxDeltaV) < 1e-9)
+    }
+
+    @Test func nonFiniteDragGivesNoThrust() {
+        #expect(ThrustMapping.deltaV(forDrag: Vec2(.infinity, 0), style: .direct) == .zero)
+        #expect(ThrustMapping.deltaV(forDrag: Vec2(.nan, 1), style: .slingshot) == .zero)
+    }
+}
+
+// MARK: Preview == commit
+
+@MainActor
+struct PreviewCommitTests {
+    static let ship = DemoSystem.shipInner
+
+    static func makeTime(policy: Timeline.Policy = .init()) -> TimeControlsModel {
+        TimeControlsModel(clock: SimClock(timeline: Timeline(initial: DemoSystem.makeWorld(), policy: policy)))
+    }
+
+    /// Plays frames until the clock has advanced at least `steps` steps.
+    static func play(_ time: TimeControlsModel, steps: Int, from t0: Double = 100) -> Double {
+        var t = t0
+        let target = time.clock.world.step + steps
+        time.frame(t)
+        while time.clock.world.step < target {
+            t += 1.0 / 120
+            time.frame(t)
+        }
+        return t
+    }
+
+    /// Advances a copy of the clock's timeline (the authoritative run the
+    /// clock performs) one step at a time and checks every sample bit for bit.
+    static func expectRealRunMatches(_ preview: PreviewResult, timeline: Timeline) {
+        var t = timeline
+        var checked = 0
+        for (k, step) in preview.steps.enumerated() {
+            if step > t.step { t.advance(steps: step - t.step) }
+            #expect(t.step == step)
+            let real = t.world.body(preview.shipID)?.position
+            #expect(real == preview.positions[k], "sample \(k) at step \(step)")
+            checked += 1
+        }
+        #expect(checked == preview.steps.count)
+        #expect(checked > 100)
+    }
+
+    static func waitForPreview(_ c: ImpulseController, _ time: TimeControlsModel) async throws -> PreviewResult {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
+            if let p = c.preview(for: time.clock), p.startStep == time.clock.world.step, p.deltaV == c.deltaV {
+                return p
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        Issue.record("no preview before the deadline")
+        throw CancellationError()
+    }
+
+    static func controller() -> (ImpulseController, Counter) {
+        let commits = Counter()
+        return (ImpulseController(defaults: nil, onCommit: { commits.value += 1 }), commits)
+    }
+
+    @MainActor final class Counter { var value = 0 }
+
+    @Test func committedPathEqualsPreviewExactly() async throws {
+        // Snapshot interval 50: the real run crosses several snapshots.
+        let time = Self.makeTime(policy: .init(snapshotInterval: 50))
+        _ = Self.play(time, steps: 333)
+        time.togglePause()  // paused: the preview and the commit are at the same step
+        let (c, commits) = Self.controller()
+        c.style = .direct
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(70, 40))
+        c.frame(time.clock)
+        let preview = try await Self.waitForPreview(c, time)
+        #expect(preview.deltaV != .zero)
+
+        let step = time.clock.world.step
+        let dv = c.end(time: time)
+        #expect(dv == preview.deltaV)
+        #expect(commits.value == 1)
+        #expect(time.clock.timeline.inputs.last == Impulse(shipID: Self.ship, deltaV: preview.deltaV, atStep: step))
+        Self.expectRealRunMatches(preview, timeline: time.clock.timeline)
+    }
+
+    @Test func previewIncludesEarlierCommitsAtTheSameStep() throws {
+        let time = Self.makeTime()
+        _ = Self.play(time, steps: 200)
+        time.togglePause()
+        try time.commit(shipID: Self.ship, deltaV: Vec2(1.5, -0.5))
+        try time.commit(shipID: DemoSystem.shipOuter, deltaV: Vec2(-2, 0))
+        let base = time.clock.previewBase
+        #expect(base.inputs.count == 2)
+        let candidate = Impulse(shipID: Self.ship, deltaV: Vec2(-0.7, 2.2), atStep: base.world.step)
+        let preview = try PreviewResult.compute(PreviewRequest(world: base.world, keptInputs: base.inputs,
+                                                               candidate: candidate, revision: base.revision,
+                                                               horizonSteps: 1_200, sampleEvery: 3))
+        try time.commit(shipID: Self.ship, deltaV: candidate.deltaV)
+        Self.expectRealRunMatches(preview, timeline: time.clock.timeline)
+    }
+
+    @Test func previewAfterRewindIgnoresTheAbandonedFuture() throws {
+        let time = Self.makeTime(policy: .init(snapshotInterval: 60))
+        _ = Self.play(time, steps: 100)
+        try time.commit(shipID: Self.ship, deltaV: Vec2(0, 3))   // at ~100
+        let t = Self.play(time, steps: 600, from: 500)
+        try time.commit(shipID: Self.ship, deltaV: Vec2(4, 0))   // at ~700: will be abandoned
+        let abandonedAt = time.clock.world.step
+        _ = Self.play(time, steps: 50, from: t + 1)
+        time.jumpBack()                                          // 600 steps back, to ~150
+        #expect(time.clock.world.step < abandonedAt && time.clock.world.step > 100)
+        let base = time.clock.previewBase
+        #expect(base.inputs.isEmpty)
+        let candidate = Impulse(shipID: Self.ship, deltaV: Vec2(-1, 1), atStep: base.world.step)
+        let preview = try PreviewResult.compute(PreviewRequest(world: base.world, keptInputs: base.inputs,
+                                                               candidate: candidate, revision: base.revision,
+                                                               horizonSteps: 600, sampleEvery: 5))
+        try time.commit(shipID: Self.ship, deltaV: candidate.deltaV)
+        Self.expectRealRunMatches(preview, timeline: time.clock.timeline)
+    }
+
+    @Test func undoRemovesTheCommittedImpulse() async throws {
+        let time = Self.makeTime()
+        _ = Self.play(time, steps: 150)
+        time.togglePause()
+        let before = time.clock.world
+        let (c, _) = Self.controller()
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(-120, 30))
+        #expect(c.end(time: time) != nil)
+        #expect(time.canUndo)
+        time.togglePause()
+        let t = Self.play(time, steps: 240)
+        var reference = before
+        try reference.advance(to: time.clock.world.step)
+        #expect(time.clock.world != reference)
+        time.undo()
+        #expect(time.clock.world == reference)
+        #expect(!time.canUndo)
+        _ = t
+    }
+
+    @Test func zeroLengthAndCancelledDragsCommitNothing() {
+        let time = Self.makeTime()
+        let (c, commits) = Self.controller()
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(2, -3))   // inside the dead zone
+        #expect(c.end(time: time) == nil)
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(150, 0))
+        c.cancel()
+        #expect(c.end(time: time) == nil)
+        #expect(commits.value == 0)
+        #expect(time.clock.timeline.inputs.isEmpty)
+        #expect(c.drag == nil)
+    }
+
+    @Test func onlyLiveShipsCanBeAimed() throws {
+        let time = Self.makeTime()
+        let (c, _) = Self.controller()
+        #expect(!c.begin(shipID: DemoSystem.atlas, in: time.clock.world))
+        #expect(!c.begin(shipID: BodyID(999), in: time.clock.world))
+        let star = Body.massive(id: BodyID(1), position: .zero, mass: 1000, radius: 5, pinned: true)
+        let crashed = try World(bodies: [star, .ship(id: BodyID(2), position: Vec2(1, 0))])
+        var w = crashed
+        try w.advance(steps: 1)
+        #expect(!c.begin(shipID: BodyID(2), in: w))
+        #expect(c.drag == nil)
+    }
+
+    @Test func previewStopsAtACrashAndMarksIt() throws {
+        let time = Self.makeTime()
+        let base = time.clock.previewBase
+        let ship = try #require(base.world.body(Self.ship))
+        // Cancel the orbital velocity and push straight at the star.
+        let toStar = ship.position * (-1 / ship.position.length)
+        let candidate = Impulse(shipID: Self.ship, deltaV: ship.velocity * -1 + toStar * 20, atStep: base.world.step)
+        let p = try PreviewResult.compute(PreviewRequest(world: base.world, keptInputs: [], candidate: candidate,
+                                                         revision: base.revision))
+        let hit = try #require(p.markers.first { $0.kind == .collision })
+        #expect(hit.body == DemoSystem.star)
+        #expect(p.steps.count < PreviewTuning.horizonSteps / PreviewTuning.sampleEvery + 1)
+        #expect(p.steps.last.map { $0 >= hit.step && $0 < hit.step + PreviewTuning.sampleEvery } == true)
+        #expect(p.positions.count == p.steps.count)
+    }
+
+    @Test func styleIsPersisted() throws {
+        let suite = "slingbase.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = ImpulseController(defaults: defaults, onCommit: {})
+        #expect(a.style == ThrustStyle.defaultStyle)
+        a.style = a.style.toggled
+        let b = ImpulseController(defaults: defaults, onCommit: {})
+        #expect(b.style == a.style)
+    }
+}
+
+// MARK: Scheduling and stale work
+
+/// A stand-in for the engine run that blocks until released, so tests can
+/// hold a computation "in flight".
+final class GatedCompute: Sendable {
+    private struct State {
+        var open = false
+        var started: [Int] = []
+        var finished: [Int] = []
+        var sawCancellation = false
+    }
+    private let state = Mutex(State())
+
+    var started: [Int] { state.withLock { $0.started } }
+    var finished: [Int] { state.withLock { $0.finished } }
+    var sawCancellation: Bool { state.withLock { $0.sawCancellation } }
+    func open() { state.withLock { $0.open = true } }
+
+    /// Request steps identify requests. Waits (deadline 10 s) for `open()`.
+    func run(_ r: PreviewRequest) throws -> PreviewResult {
+        state.withLock { $0.started.append(r.step) }
+        let deadline = Date().addingTimeInterval(10)
+        while !state.withLock({ $0.open }), Date() < deadline {
+            if Task.isCancelled {
+                state.withLock { $0.sawCancellation = true; $0.finished.append(r.step) }
+                throw CancellationError()
+            }
+            Thread.sleep(forTimeInterval: 0.001)
+        }
+        state.withLock { $0.finished.append(r.step) }
+        return PreviewResult(shipID: r.shipID, revision: r.revision, steps: [r.step], positions: [.zero],
+                             markers: [], deltaV: r.candidate.deltaV)
+    }
+}
+
+@MainActor
+struct PreviewSchedulerTests {
+    static let world = DemoSystem.makeWorld()
+
+    static func request(step: Int, dv: Double = 1) -> PreviewRequest {
+        PreviewRequest(world: world, keptInputs: [],
+                       candidate: Impulse(shipID: DemoSystem.shipInner, deltaV: Vec2(dv, 0), atStep: step),
+                       revision: 0)
+    }
+
+    static func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("timed out waiting for \(what)")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    @Test func newestRequestWinsAndSupersededOnesAreNeverComputed() async throws {
+        let gate = GatedCompute()
+        let s = PreviewScheduler(compute: { try gate.run($0) })
+        var delivered: [Int] = []
+        s.onResult = { delivered.append($0.startStep) }
+        s.submit(Self.request(step: 1))
+        try await Self.waitUntil("first run to start") { gate.started == [1] }
+        s.submit(Self.request(step: 2))
+        s.submit(Self.request(step: 3))   // replaces 2 in the pending slot
+        #expect(s.droppedCount == 1)
+        gate.open()
+        try await Self.waitUntil("both results") { delivered.count == 2 }
+        #expect(delivered == [1, 3])
+        #expect(gate.started == [1, 3])
+        #expect(s.latest?.startStep == 3)
+        #expect(!s.isBusy)
+    }
+
+    @Test func cancelStopsTheRunAndDropsItsResult() async throws {
+        let gate = GatedCompute()
+        let s = PreviewScheduler(compute: { try gate.run($0) })
+        var delivered = 0
+        s.onResult = { _ in delivered += 1 }
+        s.submit(Self.request(step: 7))
+        try await Self.waitUntil("run to start") { gate.started == [7] }
+        s.submit(Self.request(step: 8))   // pending
+        s.cancel()
+        #expect(s.latest == nil)
+        #expect(!s.isBusy)
+        try await Self.waitUntil("cancelled run to stop") { gate.finished == [7] }
+        #expect(gate.sawCancellation)
+        // A fresh request after the cancel still works, and nothing stale lands.
+        gate.open()
+        s.submit(Self.request(step: 9))
+        try await Self.waitUntil("fresh result") { s.latest != nil }
+        #expect(s.latest?.startStep == 9)
+        #expect(delivered == 1)
+        #expect(gate.started == [7, 9])   // 8 was never computed
+    }
+
+    @Test func identicalRequestIsNotRecomputed() async throws {
+        let gate = GatedCompute()
+        gate.open()
+        let s = PreviewScheduler(compute: { try gate.run($0) })
+        s.submit(Self.request(step: 4))
+        try await Self.waitUntil("result") { s.latest != nil }
+        s.submit(Self.request(step: 4))
+        #expect(!s.isBusy)
+        s.submit(Self.request(step: 4, dv: 2))
+        try await Self.waitUntil("second result") { s.computedCount == 2 }
+        #expect(gate.started == [4, 4])
+    }
+
+    @Test func staleRevisionIsNotShown() async throws {
+        let time = PreviewCommitTests.makeTime()
+        _ = PreviewCommitTests.play(time, steps: 400)
+        let c = ImpulseController(defaults: nil, onCommit: {})
+        #expect(c.begin(shipID: DemoSystem.shipInner, in: time.clock.world))
+        c.move(to: Vec2(80, 0))
+        c.frame(time.clock)
+        try await Self.waitUntil("preview") { c.scheduler.latest != nil }
+        #expect(c.preview(for: time.clock) != nil)
+        time.jumpBack()   // rewind bumps the revision
+        #expect(c.preview(for: time.clock) == nil)
+    }
+}
+
+// MARK: Scene
+
+@MainActor
+struct ImpulseSceneTests {
+    @Test func dragOnSelectedShipAimsElsewherePans() throws {
+        let scene = SystemSceneTests.makeScene()
+        scene.renderForTesting()
+        let world = scene.time.clock.world
+        let i = try #require(world.index(of: DemoSystem.shipInner))
+        let ship = scene.screenPositionsForTesting[i]
+        #expect(!scene.grabsSelectedShip(at: ship))      // nothing selected yet
+        scene.select(DemoSystem.shipInner)
+        #expect(scene.grabsSelectedShip(at: ship + Vec2(20, -15)))
+        #expect(!scene.grabsSelectedShip(at: ship + Vec2(120, 0)))
+        scene.select(DemoSystem.atlas)                    // planets can't be thrust
+        let j = try #require(world.index(of: DemoSystem.atlas))
+        #expect(!scene.grabsSelectedShip(at: scene.screenPositionsForTesting[j]))
+    }
+
+    @Test func previewIsDrawnFromTheShipWhileAiming() async throws {
+        let scene = SystemSceneTests.makeScene()
+        scene.update(10)
+        scene.select(DemoSystem.shipInner)
+        scene.time.togglePause()
+        #expect(scene.impulse.begin(shipID: DemoSystem.shipInner, in: scene.time.clock.world))
+        scene.impulse.move(to: Vec2(0, 90))
+        scene.update(10 + 1.0 / 120)   // submits the preview request
+        try await PreviewSchedulerTests.waitUntil("preview") { scene.impulse.scheduler.latest != nil }
+        scene.update(10 + 2.0 / 120)
+        let dots = scene.predictionDotsForTesting
+        #expect(dots.count > 20)
+        let i = try #require(scene.time.clock.world.index(of: DemoSystem.shipInner))
+        let ship = scene.screenPositionsForTesting[i]
+        #expect(dots.first.map { ($0 - ship).length < 2 * PredictionRenderer.Look.dotSpacing } == true)
+        // Selecting something else abandons the drag and the preview.
+        scene.select(DemoSystem.atlas)
+        #expect(scene.impulse.drag == nil)
+        scene.update(10 + 3.0 / 120)
+        #expect(scene.predictionDotsForTesting.isEmpty)
+    }
+}
