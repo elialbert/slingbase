@@ -8,10 +8,11 @@ import UIKit
 /// and lifting the finger commits the impulse into the timeline's input log
 /// (so undo and rewind cover it).
 ///
-/// The impulse applies at the step the finger lifts. While dragging, each
-/// frame asks for a fresh preview from the current step with the candidate
-/// Δv, so the preview stays anchored to where the impulse will really apply,
-/// whether the world is running or paused.
+/// What you see is what you get: each frame asks for a preview from the
+/// current step with the impulse aimed a short lead ahead (none when paused;
+/// `PreviewTuning`), and a preview is drawn only while the world hasn't
+/// passed that step. Release commits exactly the drawn preview's impulse
+/// (its Δv at its step), so the committed path equals the path on screen.
 @MainActor @Observable
 final class ImpulseController {
     static let styleDefaultsKey = "SBThrustStyle"
@@ -103,69 +104,79 @@ final class ImpulseController {
 
     /// Once per frame while dragging: asks for a preview from the clock's
     /// current step. Identical requests (paused, finger still) are skipped.
+    /// If the ship can no longer take an impulse (it crashed), the drag ends
+    /// without committing.
     func frame(_ clock: SimClock) {
+        guard let drag else { return }
+        guard Self.canThrust(drag.shipID, in: clock.world) else {
+            cancel()
+            return
+        }
         if let request = request(for: clock) { scheduler.submit(request) }
     }
 
-    /// The request a commit right now would correspond to: this drag's Δv,
-    /// applied at the clock's current step, after the inputs a commit keeps.
-    func request(for clock: SimClock) -> PreviewRequest? {
+    /// The request for this drag's current Δv, predicted from the clock's
+    /// current step with the impulse applied `lead` steps ahead (default:
+    /// `PreviewTuning`'s lead for the measured latency; none when paused).
+    func request(for clock: SimClock, lead: Int? = nil) -> PreviewRequest? {
         guard let drag else { return nil }
         let base = clock.previewBase
         guard Self.canThrust(drag.shipID, in: base.world) else { return nil }
-        let candidate = Impulse(shipID: drag.shipID, deltaV: deltaV, atStep: base.world.step)
+        let running = !clock.isPaused && !clock.isRewinding
+        let stepsPerRealSecond = running ? base.world.config.stepsPerSecond * clock.speed.multiplier : 0
+        let ahead = lead ?? PreviewTuning.leadSteps(latency: scheduler.latency, stepsPerRealSecond: stepsPerRealSecond)
+        let candidate = Impulse(shipID: drag.shipID, deltaV: deltaV, atStep: base.world.step + max(0, ahead))
         return PreviewRequest(world: base.world, keptInputs: base.inputs, candidate: candidate,
-                              revision: base.revision)
+                              revision: base.revision, inputVersion: base.inputVersion)
     }
 
-    /// The valid preview: computed for exactly the request a release now
-    /// would commit (same step, Δv, inputs and revision). Nil while that one
-    /// is still being computed.
+    /// The preview to draw, and the one a release commits: the newest result
+    /// for this ship that is still exactly what committing it would do. That
+    /// holds while the world hasn't passed its impulse's step and nothing
+    /// else changed (no rewind or undo, no other commit). Between its start
+    /// step and the impulse the world runs the same steps the prediction ran.
     func preview(for clock: SimClock) -> PreviewResult? {
-        guard let request = request(for: clock), let latest = scheduler.latest,
-              latest.key == request.key else { return nil }
-        return latest
+        guard let drag, let r = scheduler.latest, r.shipID == drag.shipID,
+              r.revision == clock.revision, r.key.inputVersion == clock.inputVersion,
+              r.startStep <= clock.world.step, clock.world.step <= r.applyStep else { return nil }
+        return r
     }
 
-    /// What to draw while aiming: the valid preview, or else the newest one
-    /// for this ship and revision while the current request computes (one
-    /// frame behind the finger or the clock, normally). Display only: a
-    /// release never commits or keeps this one.
-    func displayPreview(for clock: SimClock) -> PreviewResult? {
-        if let exact = preview(for: clock) { return exact }
-        guard let drag, let latest = scheduler.latest, latest.shipID == drag.shipID,
-              latest.revision == clock.revision, latest.startStep <= clock.world.step else { return nil }
-        return latest
-    }
-
-    /// The finger lifted: commits the impulse at the current step unless the
-    /// drag ended inside the dead zone. Returns the committed Δv, if any.
-    ///
-    /// What is committed is exactly `request(for:)`: the current Δv at the
-    /// current step. The afterglow is that request's own preview: the valid
-    /// one if it is ready, otherwise it is computed now and shown when it
-    /// lands. A preview of an older step or vector is never kept.
+    /// The finger lifted. Commits nothing if the finger ended inside the dead
+    /// zone. Otherwise, if a preview is on screen (`preview(for:)`), commits
+    /// exactly its impulse (its Δv at its step) and keeps it as the
+    /// afterglow: what was shown is what happens. With nothing valid on
+    /// screen, commits the finger's Δv at the current step and shows that
+    /// request's own preview when it has been computed.
     @discardableResult
     func end(time: TimeControlsModel) -> Vec2? {
-        guard drag != nil else { return nil }
-        let request = request(for: time.clock)
-        let exact = preview(for: time.clock)
-        drag = nil
+        guard let drag else { return nil }
+        let shown = preview(for: time.clock)
+        let now = request(for: time.clock, lead: 0)
+        self.drag = nil
         scheduler.cancel()
-        guard let request, request.candidate.deltaV != .zero else { return nil }
+        guard ThrustMapping.deltaV(forDrag: drag.offset, style: style) != .zero else { return nil }
+        if let shown, shown.deltaV != .zero {
+            do {
+                try time.commit(shipID: shown.shipID, deltaV: shown.deltaV, atStep: shown.applyStep)
+            } catch {
+                return nil
+            }
+            afterglow = Afterglow(result: shown)
+            onCommit()
+            return shown.deltaV
+        }
+        guard let now else { return nil }
         do {
-            try time.commit(shipID: request.shipID, deltaV: request.candidate.deltaV)
+            try time.commit(shipID: now.shipID, deltaV: now.candidate.deltaV, atStep: now.candidate.atStep)
         } catch {
             return nil
         }
-        if let exact {
-            afterglow = Afterglow(result: exact)
-        } else {
-            awaitedAfterglow = request.key
-            scheduler.submit(request)
-        }
+        // The commit bumped the input version; the afterglow is matched by key.
+        awaitedAfterglow = now.key
+        scheduler.submit(now)
         onCommit()
-        return request.candidate.deltaV
+        return now.candidate.deltaV
     }
 
     /// The drag was abandoned (gesture cancelled, second finger, selection

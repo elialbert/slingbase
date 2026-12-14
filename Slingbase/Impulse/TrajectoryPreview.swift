@@ -12,6 +12,24 @@ enum PreviewTuning {
     /// One sample every this many steps (1/30 game s): 1 801 samples, smooth
     /// enough for a close moon flyby at full zoom.
     static let sampleEvery = 4
+
+    /// While the world runs, an aimed impulse applies a little ahead of the
+    /// step its preview starts from, so the preview on screen stays exactly
+    /// what a release would commit while the next one computes. The lead is
+    /// `leadLatencyFactor ×` the measured preview latency plus a frame,
+    /// clamped to these bounds (real seconds; paused: no lead). The impulse
+    /// therefore lands at most `maxLeadSeconds` after the finger lifts.
+    static let minLeadSeconds = 1.0 / 30
+    static let maxLeadSeconds = 0.25
+    static let leadLatencyFactor = 2.0
+
+    /// Lead in steps for a preview latency of `latency` real seconds at
+    /// `stepsPerRealSecond` (0 when paused).
+    static func leadSteps(latency: Double, stepsPerRealSecond: Double) -> Int {
+        guard stepsPerRealSecond > 0, latency.isFinite else { return 0 }
+        let seconds = min(max(leadLatencyFactor * latency + 1.0 / 120, minLeadSeconds), maxLeadSeconds)
+        return Int((seconds * stepsPerRealSecond).rounded(.up))
+    }
 }
 
 /// One preview to compute: a copy of the world, the inputs a commit now
@@ -23,17 +41,20 @@ struct PreviewRequest: Equatable, Sendable {
     let candidate: Impulse
     /// `SimClock.revision` when the request was made (rewind/undo bump it).
     let revision: Int
+    /// `SimClock.inputVersion` when the request was made (commit/undo bump it).
+    var inputVersion = 0
     var horizonSteps = PreviewTuning.horizonSteps
     var sampleEvery = PreviewTuning.sampleEvery
 
     var shipID: BodyID { candidate.shipID }
-    var step: Int { candidate.atStep }
+    /// The step the prediction starts from (the world's step).
+    var step: Int { world.step }
 
     /// What identifies this request's outcome without comparing worlds: within
     /// one clock revision, the world at a given step is fixed, so step +
     /// revision + inputs + candidate (+ sampling) pin the result.
     var key: PreviewKey {
-        PreviewKey(candidate: candidate, keptInputs: keptInputs, revision: revision,
+        PreviewKey(candidate: candidate, keptInputs: keptInputs, revision: revision, inputVersion: inputVersion,
                    horizonSteps: horizonSteps, sampleEvery: sampleEvery)
     }
 
@@ -42,12 +63,12 @@ struct PreviewRequest: Equatable, Sendable {
 }
 
 /// The full identity of a preview: application step, Δv, ship, the inputs it
-/// assumed, the clock revision and the sampling. A preview is valid for a
-/// drag only when its key equals the key of the request the drag makes now.
+/// assumed, the clock and input-log versions and the sampling.
 struct PreviewKey: Equatable, Sendable {
     let candidate: Impulse
     let keptInputs: [Impulse]
     let revision: Int
+    let inputVersion: Int
     let horizonSteps: Int
     let sampleEvery: Int
 }
@@ -69,6 +90,8 @@ struct PreviewResult: Equatable, Sendable {
     var revision: Int { key.revision }
     /// The Δv this preview was computed for.
     var deltaV: Vec2 { key.candidate.deltaV }
+    /// The step its impulse applies at (≥ `startStep`).
+    var applyStep: Int { key.candidate.atStep }
     /// Step of each sample; the first is the request's step.
     let steps: [Int]
     /// The ship's predicted position at each of `steps`.
@@ -143,6 +166,10 @@ final class PreviewScheduler {
     /// Bumped by `cancel()`: results from an older epoch are discarded.
     private var epoch = 0
 
+    /// Smoothed real time from submitting a run to its result landing
+    /// (seconds), for sizing the impulse lead. Starts at one 120 Hz frame.
+    private(set) var latency = 1.0 / 120
+
     /// Counters, for tests and the debug overlay.
     private(set) var computedCount = 0
     private(set) var droppedCount = 0
@@ -185,14 +212,18 @@ final class PreviewScheduler {
         // directly (a detached task doesn't inherit its parent's cancellation).
         let work = Task.detached(priority: .userInitiated) { try compute(request) }
         inFlight = work
+        let started = ContinuousClock.now
         Task { [weak self] in
             let outcome = try? await work.value
-            self?.finish(outcome, epoch: myEpoch)
+            let elapsed = ContinuousClock.now - started
+            self?.finish(outcome, epoch: myEpoch, elapsed: elapsed)
         }
     }
 
-    private func finish(_ result: PreviewResult?, epoch finished: Int) {
+    private func finish(_ result: PreviewResult?, epoch finished: Int, elapsed: Duration) {
         guard finished == epoch else { return }  // cancelled meanwhile
+        let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
+        latency += (seconds - latency) * 0.25
         inFlight = nil
         if let result {
             computedCount += 1

@@ -74,6 +74,11 @@ struct PreviewCommitTests {
     /// clock performs) one step at a time and checks every sample bit for bit.
     static func expectRealRunMatches(_ preview: PreviewResult, timeline: Timeline) {
         var t = timeline
+        // Already past the start: replay the committed log from there.
+        if let first = preview.steps.first, t.step > first {
+            let ok = t.rewind(to: first)
+            #expect(ok)
+        }
         var checked = 0
         for (k, step) in preview.steps.enumerated() {
             if step > t.step { t.advance(steps: step - t.step) }
@@ -136,57 +141,98 @@ struct PreviewCommitTests {
         throw CancellationError()
     }
 
-    /// Regression (PR7 review P1): the world advances between the last
-    /// preview and the release. The old preview is no longer valid, the
-    /// release commits at the new step, and what is kept afterwards is the
-    /// preview of exactly that commit.
-    @Test func advancingBetweenPreviewAndReleaseKeepsOnlyTheCommittedPath() async throws {
-        let time = Self.makeTime()
-        var t = Self.play(time, steps: 120)
-        let (c, _) = Self.controller()
+    /// Regression (PR7 review rounds 1–2, P1): the clock keeps running and
+    /// the preview's computation is delayed, so the frames between request and
+    /// release show an older preview, and the finger moves again just before
+    /// lifting. What was last displayed must be exactly what is committed:
+    /// replaying the committed log reproduces every displayed sample.
+    @Test func lastDisplayedPathEqualsCommittedReplayWithDelayedComputation() async throws {
+        let gate = DelayedCompute()
+        let c = ImpulseController(defaults: nil, scheduler: PreviewScheduler(compute: { try gate.run($0) }),
+                                  onCommit: {})
         c.style = .direct
+        let time = Self.makeTime(policy: .init(snapshotInterval: 50))
+        var t = Self.play(time, steps: 130)
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(-50, 90))
+        c.move(to: Vec2(60, -70))
+        c.frame(time.clock)
+        let start = time.clock.world.step
+        // Two frames pass while the first preview is still computing.
+        while time.clock.world.step < start + 2 {
+            t += 1.0 / 120
+            time.frame(t)
+            c.frame(time.clock)
+        }
+        #expect(c.preview(for: time.clock) == nil)           // nothing valid yet
+        gate.openFirst()
+        try await PreviewSchedulerTests.waitUntil("first preview") { c.scheduler.latest?.startStep == start }
+        let shown = try #require(c.preview(for: time.clock))  // what the scene draws now
+        #expect(shown.applyStep > time.clock.world.step - 1)
+        #expect(shown.applyStep >= start + 2)                 // aimed ahead: still valid
+        // The finger moves once more and lifts before that vector is computed.
+        c.move(to: Vec2(-90, 20))
+        let dv = c.end(time: time)
+        #expect(dv == shown.deltaV)
+        #expect(time.clock.timeline.inputs.last
+                == Impulse(shipID: Self.ship, deltaV: shown.deltaV, atStep: shown.applyStep))
+        #expect(c.afterglow?.result == shown)
+        // Play on past the impulse, then replay the committed log from the
+        // preview's start and compare every displayed sample.
+        _ = Self.play(time, steps: 30, from: t + 1)
+        Self.expectRealRunMatches(shown, timeline: time.clock.timeline)
+    }
+
+    /// Once the world has passed a preview's impulse step it is no longer
+    /// shown or committed; a release then commits the finger's vector now
+    /// and shows that request's own path once computed.
+    @Test func previewExpiresOnceTheWorldPassesItsImpulseStep() async throws {
+        let time = Self.makeTime()
+        var t = Self.play(time, steps: 60)
+        let (c, commits) = Self.controller()
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(0, 120))
         c.frame(time.clock)
         let old = try await Self.waitForPreview(c, time)
-        // Three more steps, no new preview requested.
-        let target = time.clock.world.step + 3
-        while time.clock.world.step < target { t += 1.0 / 120; time.frame(t) }
-        #expect(c.preview(for: time.clock) == nil)          // stale: wrong step
-        #expect(c.displayPreview(for: time.clock) == old)   // still drawn until the new one lands
+        while time.clock.world.step <= old.applyStep {      // no new requests meanwhile
+            t += 1.0 / 120
+            time.frame(t)
+        }
+        #expect(c.preview(for: time.clock) == nil)
         time.togglePause()
         let step = time.clock.world.step
         let dv = try #require(c.end(time: time))
+        #expect(commits.value == 1)
         #expect(time.clock.timeline.inputs.last == Impulse(shipID: Self.ship, deltaV: dv, atStep: step))
+        #expect(c.afterglow == nil)                          // never the expired one
         let glow = try await Self.waitForAfterglow(c)
-        #expect(glow.startStep == step && glow.startStep != old.startStep)
-        #expect(glow.deltaV == dv)
+        #expect(glow.startStep == step && glow.applyStep == step && glow.deltaV == dv)
         Self.expectRealRunMatches(glow, timeline: time.clock.timeline)
     }
 
-    /// Regression (PR7 review P1): the finger moves and lifts before the
-    /// preview for the final vector is computed. The final vector is
-    /// committed and the older vector's preview is never kept.
-    @Test func releaseBeforeTheFinalVectorIsComputedCommitsAndShowsTheFinalOne() async throws {
-        let time = Self.makeTime()
-        _ = Self.play(time, steps: 90)
-        time.togglePause()
+    /// Regression (PR7 review round 2, P2): the ship crashes mid-drag. The
+    /// interaction ends at once (no preview, no tether), and nothing commits.
+    @Test func crashDuringDragCancelsTheInteraction() async throws {
+        let star = Body.massive(id: BodyID(1), position: .zero, mass: 1000, radius: 5, pinned: true)
+        let ship = Body.ship(id: BodyID(2), position: Vec2(12, 0), velocity: Vec2(-30, 0))
+        let time = TimeControlsModel(clock: SimClock(timeline: Timeline(initial: try World(bodies: [star, ship]))))
         let (c, commits) = Self.controller()
-        c.style = .slingshot
-        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(40, 40))
+        #expect(c.begin(shipID: BodyID(2), in: time.clock.world))
+        c.move(to: Vec2(100, 0))
+        var t = 50.0
+        time.frame(t)
         c.frame(time.clock)
-        let first = try await Self.waitForPreview(c, time)
-        c.move(to: Vec2(-110, 25))                           // no frame: never requested
+        let deadline = time.clock.world.step + 120
+        while ImpulseController.canThrust(BodyID(2), in: time.clock.world), time.clock.world.step < deadline {
+            t += 1.0 / 120
+            time.frame(t)
+            c.frame(time.clock)
+        }
+        #expect(!ImpulseController.canThrust(BodyID(2), in: time.clock.world))   // it crashed
+        #expect(c.drag == nil)
         #expect(c.preview(for: time.clock) == nil)
-        let finalDV = ThrustMapping.deltaV(forDrag: Vec2(-110, 25), style: .slingshot)
-        let dv = c.end(time: time)
-        #expect(dv == finalDV && dv != first.deltaV)
-        #expect(commits.value == 1)
-        #expect(c.afterglow == nil)                          // not the old preview
-        let glow = try await Self.waitForAfterglow(c)
-        #expect(glow.deltaV == finalDV)
-        Self.expectRealRunMatches(glow, timeline: time.clock.timeline)
+        #expect(c.end(time: time) == nil)
+        #expect(commits.value == 0)
+        #expect(time.clock.timeline.inputs.isEmpty)
     }
 
     @Test func previewIncludesEarlierCommitsAtTheSameStep() throws {
@@ -322,17 +368,35 @@ final class GatedCompute: Sendable {
 
     /// Request steps identify requests. Waits (deadline 10 s) for `open()`.
     func run(_ r: PreviewRequest) throws -> PreviewResult {
-        state.withLock { $0.started.append(r.step) }
+        state.withLock { $0.started.append(r.candidate.atStep) }
         let deadline = Date().addingTimeInterval(10)
         while !state.withLock({ $0.open }), Date() < deadline {
             if Task.isCancelled {
-                state.withLock { $0.sawCancellation = true; $0.finished.append(r.step) }
+                state.withLock { $0.sawCancellation = true; $0.finished.append(r.candidate.atStep) }
                 throw CancellationError()
             }
             Thread.sleep(forTimeInterval: 0.001)
         }
-        state.withLock { $0.finished.append(r.step) }
-        return PreviewResult(key: r.key, steps: [r.step], positions: [.zero], markers: [])
+        state.withLock { $0.finished.append(r.candidate.atStep) }
+        return PreviewResult(key: r.key, steps: [r.candidate.atStep], positions: [.zero], markers: [])
+    }
+}
+
+/// The real engine run, held back: the first request waits until
+/// `openFirst()`; later ones wait until cancelled (deadline 10 s each).
+final class DelayedCompute: Sendable {
+    private let state = Mutex((firstOpen: false, calls: 0))
+    func openFirst() { state.withLock { $0.firstOpen = true } }
+
+    func run(_ r: PreviewRequest) throws -> PreviewResult {
+        let n = state.withLock { s -> Int in s.calls += 1; return s.calls }
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if n == 1, state.withLock({ $0.firstOpen }) { return try PreviewResult.compute(r) }
+            if Task.isCancelled { throw CancellationError() }
+            Thread.sleep(forTimeInterval: 0.001)
+        }
+        throw CancellationError()
     }
 }
 
@@ -421,7 +485,6 @@ struct PreviewSchedulerTests {
         #expect(c.preview(for: time.clock) != nil)
         time.jumpBack()   // rewind bumps the revision
         #expect(c.preview(for: time.clock) == nil)
-        #expect(c.displayPreview(for: time.clock) == nil)
     }
 }
 
@@ -492,7 +555,7 @@ struct PredictionRendererTests {
     /// A straight path along +x: `count` samples `stepLength` world units apart.
     static func straightPath(count: Int, stepLength: Double) -> PreviewResult {
         let key = PreviewKey(candidate: Impulse(shipID: BodyID(1), deltaV: .zero, atStep: 0), keptInputs: [],
-                             revision: 0, horizonSteps: count - 1, sampleEvery: 1)
+                             revision: 0, inputVersion: 0, horizonSteps: count - 1, sampleEvery: 1)
         return PreviewResult(key: key, steps: Array(0..<count),
                              positions: (0..<count).map { Vec2(Double($0) * stepLength, 0) }, markers: [])
     }
