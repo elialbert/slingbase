@@ -1,0 +1,161 @@
+import SlingCore
+
+/// Authoritative history of a run: the current world, the log of committed
+/// impulses, and periodic snapshots. Rewind and undo are "restore the nearest
+/// snapshot, replay the logged inputs" (AGENTS.md); nothing here touches the
+/// engine's step.
+///
+/// Invariant: `world` and every snapshot have an empty pending-input queue.
+/// Logged inputs are scheduled just-in-time, only for the span being advanced,
+/// so a snapshot never holds inputs that replay would then schedule twice.
+struct Timeline: Sendable {
+    /// Tuning for snapshot spacing and memory.
+    struct Policy: Sendable {
+        /// A snapshot is taken every this many steps (120 = one game second).
+        var snapshotInterval = 120
+        /// Most snapshots kept. Beyond this the older half is thinned to every
+        /// other one, so memory is bounded and old history gets coarser.
+        var maxSnapshots = 256
+        /// How far back (in steps) history is kept at all: 30 game minutes.
+        /// Older snapshots and inputs are dropped; rewinding past them is refused.
+        var historySteps = 120 * 60 * 30
+    }
+
+    let policy: Policy
+    private(set) var world: World
+    /// Committed impulses, in commit order (which is also step order).
+    private(set) var inputs: [Impulse] = []
+    /// Ascending by step; clean (no pending inputs).
+    private(set) var snapshots: [World]
+    /// The furthest step the world has reached. Below it (after a rewind),
+    /// logged inputs at or after `step` are an abandoned-to-be future.
+    private(set) var horizon: Int
+
+    init(initial: World, policy: Policy = Policy()) {
+        precondition(policy.snapshotInterval > 0 && policy.maxSnapshots >= 4)
+        self.policy = policy
+        world = initial
+        snapshots = [initial]
+        horizon = initial.step
+    }
+
+    var step: Int { world.step }
+    /// The oldest step rewind can reach.
+    var earliestStep: Int { snapshots[0].step }
+
+    // MARK: Advance
+
+    /// Advances `count` steps, snapshotting at interval boundaries.
+    @discardableResult
+    mutating func advance(steps count: Int) -> [Event] {
+        guard count > 0 else { return [] }
+        var events: [Event] = []
+        var remaining = count
+        while remaining > 0 {
+            let toBoundary = policy.snapshotInterval - (world.step % policy.snapshotInterval)
+            let chunk = min(remaining, toBoundary)
+            events += run(&world, to: world.step + chunk, from: inputs)
+            remaining -= chunk
+            if world.step % policy.snapshotInterval == 0, world.step > snapshots[snapshots.count - 1].step {
+                snapshots.append(world)
+            }
+        }
+        horizon = max(horizon, world.step)
+        thin()
+        return events
+    }
+
+    /// Schedules the logged inputs due in `[world.step, target)` and advances.
+    private func run(_ w: inout World, to target: Int, from log: [Impulse]) -> [Event] {
+        for impulse in log where impulse.atStep >= w.step && impulse.atStep < target {
+            // Validated when committed; a ship that crashed since is reported
+            // by the engine as a discarded impulse, not an error.
+            try? w.schedule(impulse)
+        }
+        return (try? w.advance(to: target)) ?? []
+    }
+
+    // MARK: Inputs
+
+    /// Commits an impulse at the current step. Several can be committed at the
+    /// same step (they apply in commit order). After a rewind, anything logged
+    /// at or after this step is an abandoned future and is dropped: this is
+    /// the alternative future. Throws the engine's error for a bad impulse.
+    mutating func commit(shipID: BodyID, deltaV: Vec2) throws(SimError) {
+        let impulse = Impulse(shipID: shipID, deltaV: deltaV, atStep: world.step)
+        var probe = world
+        try probe.schedule(impulse)
+        if world.step < horizon {
+            inputs.removeAll { $0.atStep >= world.step }
+            horizon = world.step
+        }
+        snapshots.removeAll { $0.step > world.step }
+        inputs.append(impulse)
+    }
+
+    /// Whether `undo()` would do anything.
+    var canUndo: Bool { undoIndex != nil }
+
+    /// The last input at or before the current step and inside kept history.
+    private var undoIndex: Int? {
+        inputs.lastIndex { $0.atStep <= world.step && $0.atStep >= earliestStep }
+    }
+
+    /// Removes the last committed impulse (at or before the current step) and
+    /// re-simulates to the current step without it. Returns false (changing
+    /// nothing) if there is none within kept history.
+    @discardableResult
+    mutating func undo() -> Bool {
+        guard let index = undoIndex else { return false }
+        let last = inputs[index]
+        let target = world.step
+        inputs.remove(at: index)
+        snapshots.removeAll { $0.step > last.atStep }
+        // Snapshots at or before the input's step don't include its effect.
+        var w = snapshots[snapshots.count - 1]
+        _ = run(&w, to: max(target, w.step), from: inputs)
+        world = w
+        return true
+    }
+
+    // MARK: Rewind
+
+    /// Restores the world at `target`: nearest snapshot at or before it, then
+    /// replay. Logged inputs after `target` stay logged, so playing forward
+    /// reproduces the original run. Refused (false, nothing changed) for a
+    /// step before the oldest snapshot or after the current step.
+    @discardableResult
+    mutating func rewind(to target: Int) -> Bool {
+        guard target >= earliestStep, target <= world.step else { return false }
+        guard target < world.step else { return true }
+        snapshots.removeAll { $0.step > target }
+        var w = snapshots[snapshots.count - 1]
+        _ = run(&w, to: target, from: inputs)
+        world = w
+        return true
+    }
+
+    // MARK: Memory
+
+    private mutating func thin() {
+        // Drop history older than the window, so the floor moves with the
+        // present however coarse thinning has made the old snapshots. The
+        // newest snapshot always stays.
+        let oldestWanted = world.step - policy.historySteps
+        let dropCount = min(snapshots.prefix { $0.step < oldestWanted }.count, snapshots.count - 1)
+        if dropCount > 0 {
+            snapshots.removeFirst(dropCount)
+            let floor = snapshots[0].step
+            inputs.removeAll { $0.atStep < floor }
+        }
+        // Over budget: keep the newest half, halve the density of the rest.
+        while snapshots.count > policy.maxSnapshots {
+            let recent = policy.maxSnapshots / 2
+            let olderCount = snapshots.count - recent
+            var kept: [World] = []
+            for i in 0..<olderCount where i % 2 == 0 { kept.append(snapshots[i]) }
+            kept += snapshots[olderCount...]
+            snapshots = kept
+        }
+    }
+}
