@@ -80,8 +80,13 @@ struct PreviewResult: Equatable, Sendable {
         enum Kind: Equatable, Sendable { case collision, closestApproach }
         let kind: Kind
         let body: BodyID
+        /// The step the event happened at.
         let step: Int
+        /// Where to draw it: a sample of the path, not the exact event point.
         let position: Vec2
+        /// The step `position` was sampled at (a reference frame must be
+        /// subtracted at this step, not at `step`, to land on the path).
+        let sampleStep: Int
     }
 
     /// The request this preview was computed for.
@@ -117,10 +122,11 @@ struct PreviewResult: Equatable, Sendable {
         var positions = p.track(r.shipID)?.positions ?? []
         var markers: [Marker] = []
 
-        func position(at step: Int) -> Vec2? {
+        /// The sample nearest `step`: its step and position.
+        func sample(near step: Int) -> (step: Int, position: Vec2)? {
             guard !steps.isEmpty else { return nil }
             let k = min(max(0, (step - steps[0] + r.sampleEvery / 2) / r.sampleEvery), steps.count - 1)
-            return positions[k]
+            return (steps[k], positions[k])
         }
 
         var crashStep: Int?
@@ -133,12 +139,14 @@ struct PreviewResult: Equatable, Sendable {
                 let keep = min(steps.count, (event.step - steps[0] + r.sampleEvery - 1) / r.sampleEvery + 1)
                 steps.removeSubrange(keep...)
                 positions.removeSubrange(keep...)
-                if let last = positions.last {
-                    markers.append(Marker(kind: .collision, body: with, step: event.step, position: last))
+                if let last = positions.last, let lastStep = steps.last {
+                    markers.append(Marker(kind: .collision, body: with, step: event.step, position: last,
+                                          sampleStep: lastStep))
                 }
             case let .closestApproach(ship, body, _) where ship == r.shipID && crashStep == nil:
-                if let at = position(at: event.step) {
-                    markers.append(Marker(kind: .closestApproach, body: body, step: event.step, position: at))
+                if let at = sample(near: event.step) {
+                    markers.append(Marker(kind: .closestApproach, body: body, step: event.step, position: at.position,
+                                          sampleStep: at.step))
                 }
             default:
                 break

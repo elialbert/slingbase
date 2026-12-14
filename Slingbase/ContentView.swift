@@ -29,6 +29,7 @@ struct ContentView: View {
             .accessibilityElement()
             .accessibilityLabel("Solar system")
             .accessibilityHint("Drag to pan, pinch to zoom, tap an object to select it. "
+                + "Double-tap an object to follow it; double-tap empty space to return to the star. "
                 + "Drag from a selected ship to aim a thrust; lift to fire.")
             .accessibilityAddTraits(.allowsDirectInteraction)
             .overlay(alignment: .trailing) { TimeControlsView(model: time) }

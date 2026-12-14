@@ -736,8 +736,8 @@ struct PredictionRendererTests {
         let result = Self.straightPath(count: 40, stepLength: 125)
         let clock = ContinuousClock()
         let elapsed = clock.measure {
-            renderer.update(path: .init(result: result, currentStep: 0, head: .zero), tether: nil,
-                            camera: cam, viewSize: CGSize(width: 400, height: 800))
+            renderer.update(path: .init(result: result, currentStep: 0, head: cam.worldToScreen(.zero)), tether: nil,
+                            viewSize: CGSize(width: 400, height: 800)) { p, _ in cam.worldToScreen(p) }
         }
         let dots = renderer.dotPositions
         let halfW = 200 + PredictionRenderer.Look.cullMargin
