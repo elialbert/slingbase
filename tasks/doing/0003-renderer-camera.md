@@ -1,7 +1,7 @@
 ---
 id: 0003
 title: Solar system renderer and camera
-owner: claude-opus (coordinator t1c)
+owner: claude-opus (worker slingbase-0003)
 depends-on: 0002
 model: opus
 branch: task/0003-renderer-camera
