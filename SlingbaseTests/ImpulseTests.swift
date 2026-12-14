@@ -126,6 +126,69 @@ struct PreviewCommitTests {
         Self.expectRealRunMatches(preview, timeline: time.clock.timeline)
     }
 
+    static func waitForAfterglow(_ c: ImpulseController) async throws -> PreviewResult {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
+            if let glow = c.afterglow { return glow.result }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        Issue.record("no afterglow before the deadline")
+        throw CancellationError()
+    }
+
+    /// Regression (PR7 review P1): the world advances between the last
+    /// preview and the release. The old preview is no longer valid, the
+    /// release commits at the new step, and what is kept afterwards is the
+    /// preview of exactly that commit.
+    @Test func advancingBetweenPreviewAndReleaseKeepsOnlyTheCommittedPath() async throws {
+        let time = Self.makeTime()
+        var t = Self.play(time, steps: 120)
+        let (c, _) = Self.controller()
+        c.style = .direct
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(-50, 90))
+        c.frame(time.clock)
+        let old = try await Self.waitForPreview(c, time)
+        // Three more steps, no new preview requested.
+        let target = time.clock.world.step + 3
+        while time.clock.world.step < target { t += 1.0 / 120; time.frame(t) }
+        #expect(c.preview(for: time.clock) == nil)          // stale: wrong step
+        #expect(c.displayPreview(for: time.clock) == old)   // still drawn until the new one lands
+        time.togglePause()
+        let step = time.clock.world.step
+        let dv = try #require(c.end(time: time))
+        #expect(time.clock.timeline.inputs.last == Impulse(shipID: Self.ship, deltaV: dv, atStep: step))
+        let glow = try await Self.waitForAfterglow(c)
+        #expect(glow.startStep == step && glow.startStep != old.startStep)
+        #expect(glow.deltaV == dv)
+        Self.expectRealRunMatches(glow, timeline: time.clock.timeline)
+    }
+
+    /// Regression (PR7 review P1): the finger moves and lifts before the
+    /// preview for the final vector is computed. The final vector is
+    /// committed and the older vector's preview is never kept.
+    @Test func releaseBeforeTheFinalVectorIsComputedCommitsAndShowsTheFinalOne() async throws {
+        let time = Self.makeTime()
+        _ = Self.play(time, steps: 90)
+        time.togglePause()
+        let (c, commits) = Self.controller()
+        c.style = .slingshot
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(40, 40))
+        c.frame(time.clock)
+        let first = try await Self.waitForPreview(c, time)
+        c.move(to: Vec2(-110, 25))                           // no frame: never requested
+        #expect(c.preview(for: time.clock) == nil)
+        let finalDV = ThrustMapping.deltaV(forDrag: Vec2(-110, 25), style: .slingshot)
+        let dv = c.end(time: time)
+        #expect(dv == finalDV && dv != first.deltaV)
+        #expect(commits.value == 1)
+        #expect(c.afterglow == nil)                          // not the old preview
+        let glow = try await Self.waitForAfterglow(c)
+        #expect(glow.deltaV == finalDV)
+        Self.expectRealRunMatches(glow, timeline: time.clock.timeline)
+    }
+
     @Test func previewIncludesEarlierCommitsAtTheSameStep() throws {
         let time = Self.makeTime()
         _ = Self.play(time, steps: 200)
@@ -269,8 +332,7 @@ final class GatedCompute: Sendable {
             Thread.sleep(forTimeInterval: 0.001)
         }
         state.withLock { $0.finished.append(r.step) }
-        return PreviewResult(shipID: r.shipID, revision: r.revision, steps: [r.step], positions: [.zero],
-                             markers: [], deltaV: r.candidate.deltaV)
+        return PreviewResult(key: r.key, steps: [r.step], positions: [.zero], markers: [])
     }
 }
 
@@ -359,6 +421,7 @@ struct PreviewSchedulerTests {
         #expect(c.preview(for: time.clock) != nil)
         time.jumpBack()   // rewind bumps the revision
         #expect(c.preview(for: time.clock) == nil)
+        #expect(c.displayPreview(for: time.clock) == nil)
     }
 }
 
@@ -381,6 +444,24 @@ struct ImpulseSceneTests {
         #expect(!scene.grabsSelectedShip(at: scene.screenPositionsForTesting[j]))
     }
 
+    /// Regression (PR7 review P2): the touch-down decision wins when known;
+    /// a fresh hit test is only the fallback when there was none.
+    @Test func touchDownDecisionWinsOverTheStartPoint() throws {
+        let scene = SystemSceneTests.makeScene()
+        scene.renderForTesting()
+        scene.select(DemoSystem.shipInner)
+        let i = try #require(scene.time.clock.world.index(of: DemoSystem.shipInner))
+        let ship = scene.screenPositionsForTesting[i]
+        let far = ship + Vec2(200, 0)
+        scene.noteTouchDown(at: far)                         // touched empty space…
+        #expect(!scene.dragAimsImpulse(startingAt: ship))    // …so it pans, even if the ship is at the start now
+        scene.noteTouchDown(at: ship)                        // touched the ship…
+        #expect(scene.dragAimsImpulse(startingAt: far))      // …so it aims, even if the ship moved away
+        // Unknown (no touch-down seen; the last decision was consumed): hit test.
+        #expect(scene.dragAimsImpulse(startingAt: ship))
+        #expect(!scene.dragAimsImpulse(startingAt: far))
+    }
+
     @Test func previewIsDrawnFromTheShipWhileAiming() async throws {
         let scene = SystemSceneTests.makeScene()
         scene.update(10)
@@ -401,5 +482,53 @@ struct ImpulseSceneTests {
         #expect(scene.impulse.drag == nil)
         scene.update(10 + 3.0 / 120)
         #expect(scene.predictionDotsForTesting.isEmpty)
+    }
+}
+
+// MARK: Renderer bounds
+
+@MainActor
+struct PredictionRendererTests {
+    /// A straight path along +x: `count` samples `stepLength` world units apart.
+    static func straightPath(count: Int, stepLength: Double) -> PreviewResult {
+        let key = PreviewKey(candidate: Impulse(shipID: BodyID(1), deltaV: .zero, atStep: 0), keptInputs: [],
+                             revision: 0, horizonSteps: count - 1, sampleEvery: 1)
+        return PreviewResult(key: key, steps: Array(0..<count),
+                             positions: (0..<count).map { Vec2(Double($0) * stepLength, 0) }, markers: [])
+    }
+
+    /// Regression (PR7 review P2): huge off-screen spans cost nothing per dot,
+    /// and the dots that are drawn stay on the path's spacing rhythm.
+    @Test func offScreenSpansAreClippedAndKeepTheRhythm() {
+        let renderer = PredictionRenderer()
+        let spacing = PredictionRenderer.Look.dotSpacing
+        // Zoomed far in: each segment is 10 000 points long, the view 400 wide.
+        let cam = Camera(center: Vec2(25_000 / 80.0, 0), scale: 80)
+        let result = Self.straightPath(count: 40, stepLength: 125)
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            renderer.update(path: .init(result: result, currentStep: 0, head: .zero), tether: nil,
+                            camera: cam, viewSize: CGSize(width: 400, height: 800))
+        }
+        let dots = renderer.dotPositions
+        let halfW = 200 + PredictionRenderer.Look.cullMargin
+        #expect(!dots.isEmpty)
+        #expect(Double(dots.count) <= (2 * halfW) / spacing + 1)
+        #expect(dots.allSatisfy { abs($0.x) <= halfW + 1e-6 && abs($0.y) < 1e-6 })
+        // On the rhythm: distance from the head is spacing/2 + n·spacing.
+        let head = cam.worldToScreen(.zero)
+        for p in dots {
+            let along = (p.x - head.x - spacing / 2) / spacing
+            #expect(abs(along - along.rounded()) < 1e-6)
+        }
+        // Without clipping this walk would visit ~57 000 dots; it must be quick.
+        #expect(elapsed < .milliseconds(50))
+    }
+
+    @Test func clipKeepsOnlyTheVisibleSpan() {
+        let span = PredictionRenderer.clip(Vec2(-300, 0), Vec2(600, 0), halfW: 100, halfH: 100)
+        #expect(span.map { abs($0.0 - 1.0 / 3) < 1e-12 && abs($0.1 - 2.0 / 3) < 1e-12 } == true)
+        #expect(PredictionRenderer.clip(Vec2(-300, 150), Vec2(600, 0), halfW: 100, halfH: 100) == nil)
+        #expect(PredictionRenderer.clip(Vec2(0, 0), Vec2(10, 10), halfW: 100, halfH: 100).map { $0 == (0, 1) } == true)
     }
 }
