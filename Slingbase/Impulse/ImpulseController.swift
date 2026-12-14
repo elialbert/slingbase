@@ -93,6 +93,7 @@ final class ImpulseController {
         scheduler.cancel()
         afterglow = nil
         awaitedAfterglow = nil
+        drawn = nil
         drag = Drag(shipID: shipID, offset: .zero)
         return true
     }
@@ -136,14 +137,40 @@ final class ImpulseController {
     /// else changed (no rewind or undo, no other commit). Between its start
     /// step and the impulse the world runs the same steps the prediction ran.
     func preview(for clock: SimClock) -> PreviewResult? {
-        guard let drag, let r = scheduler.latest, r.shipID == drag.shipID,
-              r.revision == clock.revision, r.key.inputVersion == clock.inputVersion,
-              r.startStep <= clock.world.step, clock.world.step <= r.applyStep else { return nil }
-        return r
+        scheduler.latest.flatMap { isValid($0, clock) ? $0 : nil }
+    }
+
+    /// The preview drawn by the scene's last frame (`drawPreview(for:)`).
+    /// Release commits this one, never a result that landed after the draw.
+    @ObservationIgnored private(set) var drawn: PreviewResult?
+
+    /// For the scene, once per frame: the preview to draw, latched as the
+    /// one a release will commit.
+    func drawPreview(for clock: SimClock) -> PreviewResult? {
+        drawn = preview(for: clock)
+        return drawn
+    }
+
+    /// Whether committing `r` now does exactly what it predicted.
+    /// - same ship as the drag, same clock revision and input-log version;
+    /// - the world is between its start step and its impulse step;
+    /// - playback since its start applied exactly the logged inputs it
+    ///   assumed. After a rewind a preview assumes none (a commit drops the
+    ///   abandoned future), but playback still replays that future until the
+    ///   commit, so crossing a logged input invalidates it.
+    func isValid(_ r: PreviewResult, _ clock: SimClock) -> Bool {
+        guard let drag, r.shipID == drag.shipID, r.revision == clock.revision,
+              r.key.inputVersion == clock.inputVersion else { return false }
+        let now = clock.world.step
+        guard r.startStep <= now, now <= r.applyStep else { return false }
+        guard now > r.startStep else { return true }
+        let applied = clock.timeline.inputs(appliedOver: r.startStep..<now)
+        let assumed = r.key.keptInputs.filter { $0.atStep < now }
+        return applied == assumed
     }
 
     /// The finger lifted. Commits nothing if the finger ended inside the dead
-    /// zone. Otherwise, if a preview is on screen (`preview(for:)`), commits
+    /// zone. Otherwise, if the preview last drawn (`drawPreview(for:)`) is still valid, commits
     /// exactly its impulse (its Δv at its step) and keeps it as the
     /// afterglow: what was shown is what happens. With nothing valid on
     /// screen, commits the finger's Δv at the current step and shows that
@@ -151,7 +178,9 @@ final class ImpulseController {
     @discardableResult
     func end(time: TimeControlsModel) -> Vec2? {
         guard let drag else { return nil }
-        let shown = preview(for: time.clock)
+        // The preview actually on screen, if it is still exactly right.
+        let shown = drawn.flatMap { isValid($0, time.clock) ? $0 : nil }
+        drawn = nil
         let now = request(for: time.clock, lead: 0)
         self.drag = nil
         scheduler.cancel()
@@ -183,6 +212,7 @@ final class ImpulseController {
     /// lost). Commits nothing.
     func cancel() {
         drag = nil
+        drawn = nil
         awaitedAfterglow = nil
         scheduler.cancel()
     }

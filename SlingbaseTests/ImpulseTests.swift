@@ -95,7 +95,8 @@ struct PreviewCommitTests {
         let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
             if let p = c.preview(for: time.clock), p.startStep == time.clock.world.step, p.deltaV == c.deltaV {
-                return p
+                // The frame that draws it: this is what a release commits.
+                return try #require(c.drawPreview(for: time.clock))
             }
             try await Task.sleep(for: .milliseconds(2))
         }
@@ -166,7 +167,7 @@ struct PreviewCommitTests {
         #expect(c.preview(for: time.clock) == nil)           // nothing valid yet
         gate.openFirst()
         try await PreviewSchedulerTests.waitUntil("first preview") { c.scheduler.latest?.startStep == start }
-        let shown = try #require(c.preview(for: time.clock))  // what the scene draws now
+        let shown = try #require(c.drawPreview(for: time.clock))  // what the scene draws now
         #expect(shown.applyStep > time.clock.world.step - 1)
         #expect(shown.applyStep >= start + 2)                 // aimed ahead: still valid
         // The finger moves once more and lifts before that vector is computed.
@@ -206,6 +207,82 @@ struct PreviewCommitTests {
         #expect(c.afterglow == nil)                          // never the expired one
         let glow = try await Self.waitForAfterglow(c)
         #expect(glow.startStep == step && glow.applyStep == step && glow.deltaV == dv)
+        Self.expectRealRunMatches(glow, timeline: time.clock.timeline)
+    }
+
+    /// Regression (PR7 review round 3, P1): a newer result lands after the
+    /// scene drew a preview but before the finger lifts. The release commits
+    /// the drawn preview, not the newer one nobody saw.
+    @Test func resultLandingBetweenDrawAndReleaseIsNotCommitted() async throws {
+        let gate = CountingGate()
+        let c = ImpulseController(defaults: nil, scheduler: PreviewScheduler(compute: { try gate.run($0) }),
+                                  onCommit: {})
+        c.style = .direct
+        let time = Self.makeTime()
+        _ = Self.play(time, steps: 80)
+        time.togglePause()
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(50, 50))
+        c.frame(time.clock)
+        gate.allow(1)
+        let drawnA = try await Self.waitForPreview(c, time)       // drawn by a frame
+        c.move(to: Vec2(-80, 140))
+        c.frame(time.clock)                                        // B requested…
+        gate.allow(2)
+        try await PreviewSchedulerTests.waitUntil("B lands") { c.scheduler.latest?.deltaV == c.deltaV }
+        let b = try #require(c.preview(for: time.clock))           // …valid, but never drawn
+        #expect(b.deltaV != drawnA.deltaV)
+        let dv = c.end(time: time)
+        #expect(dv == drawnA.deltaV)
+        #expect(time.clock.timeline.inputs.last
+                == Impulse(shipID: Self.ship, deltaV: drawnA.deltaV, atStep: drawnA.applyStep))
+        #expect(c.afterglow?.result == drawnA)
+        Self.expectRealRunMatches(drawnA, timeline: time.clock.timeline)
+    }
+
+    /// Regression (PR7 review round 3, P1): after a rewind the preview leaves
+    /// out the abandoned future (a commit drops it), but playback still runs
+    /// it until then. Advancing across a logged input between the preview
+    /// and the release must invalidate the preview; the release then commits
+    /// what really happens and shows that path.
+    @Test func crossingALoggedInputAfterRewindInvalidatesThePreview() async throws {
+        let time = Self.makeTime(policy: .init(snapshotInterval: 50))
+        var t = Self.play(time, steps: 100)
+        try time.commit(shipID: Self.ship, deltaV: Vec2(2, -1))       // the logged future, at P
+        let p = time.clock.world.step
+        t = Self.play(time, steps: 60, from: t + 1.0 / 120)
+        // Scrub back to just before P, one step per frame.
+        time.beginRewind()
+        while time.clock.world.step > p - 2 {
+            t += 1.0 / 480
+            time.frame(t)
+        }
+        time.endRewind()
+        let start = time.clock.world.step
+        #expect(start < p && start >= p - 3)
+        let (c, _) = Self.controller()
+        c.style = .direct
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(0, 110))
+        c.frame(time.clock)
+        let shown = try await Self.waitForPreview(c, time)
+        #expect(shown.key.keptInputs.isEmpty)                         // abandoned future left out
+        #expect(shown.applyStep > p)                                  // aimed past P
+        // Play across P (still before the preview's impulse step), a
+        // quarter step per frame so no frame overshoots.
+        while time.clock.world.step <= p {
+            t += 1.0 / 480
+            time.frame(t)
+        }
+        #expect(time.clock.world.step <= shown.applyStep)
+        #expect(c.preview(for: time.clock) == nil)                    // crossed a logged input
+        time.togglePause()
+        let step = time.clock.world.step
+        let dv = try #require(c.end(time: time))
+        #expect(time.clock.timeline.inputs.last == Impulse(shipID: Self.ship, deltaV: dv, atStep: step))
+        #expect(time.clock.timeline.inputs.contains { $0.atStep == p })   // P happened and stays
+        let glow = try await Self.waitForAfterglow(c)
+        #expect(glow.startStep == step)
         Self.expectRealRunMatches(glow, timeline: time.clock.timeline)
     }
 
@@ -393,6 +470,24 @@ final class DelayedCompute: Sendable {
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if n == 1, state.withLock({ $0.firstOpen }) { return try PreviewResult.compute(r) }
+            if Task.isCancelled { throw CancellationError() }
+            Thread.sleep(forTimeInterval: 0.001)
+        }
+        throw CancellationError()
+    }
+}
+
+/// The real engine run, released call by call: call n waits until
+/// `allow(n)` (deadline 10 s), or throws when cancelled.
+final class CountingGate: Sendable {
+    private let state = Mutex((allowed: 0, calls: 0))
+    func allow(_ n: Int) { state.withLock { $0.allowed = max($0.allowed, n) } }
+
+    func run(_ r: PreviewRequest) throws -> PreviewResult {
+        let n = state.withLock { s -> Int in s.calls += 1; return s.calls }
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if state.withLock({ $0.allowed >= n }) { return try PreviewResult.compute(r) }
             if Task.isCancelled { throw CancellationError() }
             Thread.sleep(forTimeInterval: 0.001)
         }

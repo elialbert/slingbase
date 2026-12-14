@@ -545,7 +545,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         var path: PredictionRenderer.Path?
         var tether: (from: Vec2, offset: Vec2, strength: Double)?
         if let drag = impulse.drag, let i = world.index(of: drag.shipID) {
-            if let result = impulse.preview(for: clock) {
+            if let result = impulse.drawPreview(for: clock) {
                 path = .init(result: result, currentStep: world.step, head: Self.displayPosition(i, clock))
             }
             tether = (screenPositions[i], drag.offset, ThrustMapping.curve(drag.offset.length))
