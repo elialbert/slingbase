@@ -84,7 +84,8 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     private let bodyLayer = SKNode()
     private let selectionRing = SKShapeNode()
     private let prediction = PredictionRenderer()
-    /// How the current one-finger drag is being used.
+    /// How the current one-finger drag is being used (`none`: not at all,
+    /// e.g. the rest of a drag whose impulse a second finger abandoned).
     private enum DragMode { case none, pan, impulse }
     private var dragMode = DragMode.none
     /// Whether the last touch-down landed on the selected ship (decided at
@@ -339,16 +340,18 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             switch dragMode {
             case .impulse:
                 impulse.move(to: translation)
-            case .pan, .none:
+            case .pan:
                 r.setTranslation(.zero, in: view)
                 viewCamera.pan(byScreen: translation)
+            case .none:
+                break
             }
         case .ended:
             if dragMode == .impulse {
                 impulse.move(to: translation)
                 // Frame time, so the afterglow fades on the scene's clock.
                 impulse.end(time: time, now: lastUpdateTime ?? 0)
-            } else {
+            } else if dragMode == .pan {
                 let v = r.velocity(in: view)
                 panVelocity = pinchState == nil ? Vec2(Double(v.x), -Double(v.y)) : .zero
             }
@@ -370,7 +373,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             // A second finger abandons an aimed impulse: it becomes a zoom.
             if dragMode == .impulse {
                 impulse.cancel()
-                dragMode = .pan
+                dragMode = .none
             }
             pinchState = (r.scale, scenePoint(r))
         case .changed:
