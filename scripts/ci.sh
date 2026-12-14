@@ -3,7 +3,8 @@
 # mini, heavy steps go through buildq (used only when it is on PATH).
 #
 #   scripts/ci.sh
-# Optional isolation: SIM_NAME, SIM_TYPE, DERIVED_DATA_PATH, XCODE_JOBS.
+# Optional isolation: SIM_NAME, SIM_TYPE, DERIVED_DATA_PATH, XCODE_JOBS, PARALLEL_TESTING_ENABLED
+# (default NO: the one booted simulator is reused, no clone simulators are cold-booted).
 #
 # 1. SlingCore tests (swift test, on macOS).
 # 2. The app's unit tests on a throwaway iPhone simulator, deleted afterwards.
@@ -46,9 +47,7 @@ queued xcodebuild test \
   -destination "platform=iOS Simulator,id=$UDID" \
   -derivedDataPath "$DERIVED" \
   -jobs "$JOBS" \
-  -parallel-testing-enabled YES \
-  -maximum-concurrent-test-simulator-destinations 1 \
-  -maximum-parallel-testing-workers 2 \
+  -parallel-testing-enabled "${PARALLEL_TESTING_ENABLED:-NO}" \
   CODE_SIGNING_ALLOWED=NO
 
 step "Unsigned build for iPhone"

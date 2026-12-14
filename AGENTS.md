@@ -54,6 +54,8 @@ game rules, economy, opponents, menus or tutorials until a ticket asks.
   simulator named after your worktree (e.g. `slingbase-0003`) and keep
   DerivedData inside the worktree (`.derived/`). Never touch other workers'
   simulators.
+- Simulator tests run with `-parallel-testing-enabled NO` (the default in
+  `ci.sh`) so the one booted simulator is reused and no clone sims cold-boot.
 - Workers don't install on the phone or upload to TestFlight; the
   coordinator does.
 
