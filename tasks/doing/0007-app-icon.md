@@ -1,7 +1,7 @@
 ---
 id: 0007
 title: App icon (unblocks TestFlight)
-owner: claude-sonnet (coordinator t1c)
+owner: claude-sonnet (worker slingbase-0007)
 depends-on: 0001
 model: sonnet
 branch: task/0007-app-icon
