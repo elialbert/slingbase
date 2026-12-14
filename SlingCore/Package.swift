@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "SlingCore",
-    platforms: [.iOS("27.0"), .macOS("26.0")],
+    platforms: [.iOS("26.0"), .macOS("26.0")],
     products: [.library(name: "SlingCore", targets: ["SlingCore"])],
     targets: [
         .target(name: "SlingCore"),

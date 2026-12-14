@@ -5,7 +5,7 @@ name: Slingbase
 options:
   bundleIdPrefix: com.elialbert
   deploymentTarget:
-    iOS: "27.0"
+    iOS: "26.0"
   createIntermediateGroups: true
 
 settings:
