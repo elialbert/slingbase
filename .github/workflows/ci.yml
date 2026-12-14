@@ -1,0 +1,25 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  ci:
+    name: ci
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: |
+          latest="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$latest"
+          xcodebuild -version
+      - uses: actions/cache@v4
+        with:
+          path: build/slingcore
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('SlingCore/Package.swift') }}
+      - run: brew install xcodegen
+      - run: scripts/ci.sh
