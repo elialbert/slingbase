@@ -288,4 +288,59 @@ struct RewindPolishTests {
             #expect((0..<trail.count).allSatisfy { trail.step(at: $0) > resumedFrom })
         }
     }
+
+    // MARK: Drawn state across hold boundaries
+
+    static func drawn(_ clock: SimClock) -> [Vec2] {
+        clock.world.bodies.indices.map { SystemScene.displayPosition($0, clock) }
+    }
+
+    static func expectSame(_ a: [Vec2], _ b: [Vec2], _ what: String) {
+        #expect(a.count == b.count, Comment(rawValue: what))
+        for (p, q) in zip(a, b) { #expect((p - q).length < 1e-9, Comment(rawValue: what)) }
+    }
+
+    /// Pressing and releasing the rewind control moves nothing on screen, at
+    /// any point in a step, playing or paused, and at the history's ends.
+    @Test(arguments: [false, true])
+    func beginAndEndRewindKeepTheDrawnPositions(paused: Bool) throws {
+        var clock = Self.playedClock(faster: 0, steps: 400)
+        clock.update(frameSeconds: 2.5 / 120)            // ends mid-step
+        if paused { clock.pause() }
+        #expect(clock.alpha > 0.05 && clock.alpha < 0.95)
+        let before = Self.drawn(clock)
+        clock.beginRewind()
+        Self.expectSame(before, Self.drawn(clock), "just after beginRewind")
+
+        // Rewind frames that end mid-step; release after each.
+        for k in 0..<12 {
+            clock.update(frameSeconds: (1.3 + 0.37 * Double(k % 3)) / (120 * SimClock.rewindMultiplier))
+            let held = Self.drawn(clock)
+            var released = clock
+            released.endRewind()
+            Self.expectSame(held, Self.drawn(released), "just after endRewind (frame \(k))")
+        }
+        let held = Self.drawn(clock)
+        clock.endRewind()
+        Self.expectSame(held, Self.drawn(clock), "after endRewind")
+
+        // Playing on from the release continues from the same drawn point.
+        clock.resume()
+        let step = clock.world.step
+        clock.update(frameSeconds: 1.0 / 120)
+        #expect(clock.world.step <= step + 2)
+    }
+
+    /// With nothing to blend from (just after a jump back) both boundaries
+    /// leave the drawn state alone too.
+    @Test func beginAndEndRewindAfterAJumpKeepTheDrawnPositions() throws {
+        var clock = Self.playedClock(faster: 0, steps: 600)
+        clock.jumpBack(seconds: 1)
+        let before = Self.drawn(clock)
+        clock.beginRewind()
+        Self.expectSame(before, Self.drawn(clock), "begin after jump")
+        let held = Self.drawn(clock)
+        clock.endRewind()
+        Self.expectSame(held, Self.drawn(clock), "end after jump")
+    }
 }

@@ -131,23 +131,31 @@ struct SimClock: Sendable {
     mutating func faster() { speed = speed.faster }
     mutating func slower() { speed = speed.slower }
 
+    /// Starts a rewind hold without moving what is drawn: the forward
+    /// fraction `a` (drawn `a` of the way from the previous step to the
+    /// current) becomes rewind leftover `1 − a`, since a rewind frame draws
+    /// `1 − leftover` of the way. With nothing to blend from (previous equals
+    /// current, e.g. just after a jump) the drawn point is the current step.
     mutating func beginRewind() {
         guard !isRewinding else { return }
+        let dt = world.config.dt
+        let blends = previousPositions.indices.contains { previousPositions[$0] != timeline.world.bodies[$0].position }
+        accumulator = blends ? (1 - min(max(accumulator / dt, 0), 1)) * dt : 0
         isRewinding = true
-        accumulator = 0
         rewindPreviousStep = nil
     }
+
     /// Ends a rewind hold. With no rewind active it changes nothing (an
     /// interruption while paused or playing keeps the step fraction, so the
-    /// drawn position doesn't move).
+    /// drawn position doesn't move). Otherwise the drawn point is kept: the
+    /// rewind's `1 − leftover` becomes the forward fraction, with the
+    /// previous positions (the step before `world`) as they are.
     mutating func endRewind() {
         guard isRewinding else { return }
+        let dt = world.config.dt
         isRewinding = false
-        accumulator = 0
+        accumulator = (1 - min(max(accumulator / dt, 0), 1)) * dt
         rewindPreviousStep = nil
-        // Forward play draws previous → world: nothing to blend from yet.
-        let bodies = timeline.world.bodies
-        for i in previousPositions.indices { previousPositions[i] = bodies[i].position }
     }
 
     /// Jumps back `seconds` of game time (clamped to the oldest kept step):

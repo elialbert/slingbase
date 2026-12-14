@@ -418,27 +418,45 @@ struct FrameTransitionPolishTests {
         scene.update(10)
         let atlas = try FrameSceneTests.index(scene, DemoSystem.atlas)
         let moon = try FrameSceneTests.index(scene, DemoSystem.atlasMoon)
+        let ship = try FrameSceneTests.index(scene, DemoSystem.shipInner)
         var t = 10.0
-        for _ in 0..<30 { t += 1.0 / 120; scene.update(t) }
+        func tick() { t += 1.0 / 120; scene.update(t) }
+        for _ in 0..<10 { tick() }
+
+        // The impulse goes in first, ~30 steps before the rewind starts:
+        // undo must still find it at or behind the rewound step.
+        try scene.time.commit(shipID: DemoSystem.shipInner, deltaV: Vec2(0.3, 0))
+        let committedAt = scene.time.clock.world.step
+        #expect(scene.time.clock.timeline.canUndo)
+        for _ in 0..<20 { tick() }
         scene.switchFrame(to: DemoSystem.atlas)
-        t += 1.0 / 120
-        scene.update(t)
+        tick()
         var previous = scene.screenPositionsForTesting
         var leaps: [Double] = []
+        var shipLeaps: [Double] = []
         func frame() {
-            t += 1.0 / 120
-            scene.update(t)
+            tick()
             let now = scene.screenPositionsForTesting
             for i in [atlas, moon] { leaps.append((now[i] - previous[i]).length) }
+            shipLeaps.append((now[ship] - previous[ship]).length)
             previous = now
         }
-        for _ in 0..<20 { frame() }                  // switching, bodies moving
+        for _ in 0..<10 { frame() }                  // switching, bodies moving
         #expect(scene.frameCamera.isSwitching)
 
-        try scene.time.commit(shipID: DemoSystem.shipInner, deltaV: Vec2(0.1, 0))
         scene.time.beginRewind()                     // rewind starts mid-transition
-        for _ in 0..<20 { frame() }
-        scene.time.undo()                            // undo while the rewind is held
+        for _ in 0..<5 { frame() }                   // ~20 steps back, still past the commit
+        #expect(scene.time.clock.world.step > committedAt)
+        let undoCount = scene.time.clock.undoCount
+        let shipBefore = scene.screenPositionsForTesting[ship]
+        scene.time.undo()                   // undo while the rewind is held
+        #expect(scene.time.clock.undoCount == undoCount + 1)
+        #expect(!scene.time.clock.timeline.canUndo)    // the impulse is gone
+        tick()
+        // The undo itself legitimately changes the ship's future; it must not
+        // change where it is drawn this frame by more than the rewind moves it.
+        #expect((scene.screenPositionsForTesting[ship] - shipBefore).length < Self.maxLeap * SimClock.rewindMultiplier)
+        previous = scene.screenPositionsForTesting
         for _ in 0..<10 { frame() }
         scene.time.endRewind()                       // and ends mid-transition
         for _ in 0..<10 { frame() }
@@ -449,5 +467,6 @@ struct FrameTransitionPolishTests {
         #expect(scene.screenPositionsForTesting[atlas] == .zero)
         // 4× rewind moves bodies 4× further per frame than forward play.
         #expect((leaps.max() ?? 0) < Self.maxLeap * SimClock.rewindMultiplier)
+        #expect((shipLeaps.max() ?? 0) < Self.maxLeap * SimClock.rewindMultiplier)
     }
 }
