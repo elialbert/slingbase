@@ -19,3 +19,8 @@ public struct Vec2: Equatable, Hashable, Sendable {
     public var lengthSquared: Double { dot(self) }
     public var length: Double { lengthSquared.squareRoot() }
 }
+
+extension Vec2 {
+    /// z component of the 3D cross product.
+    public func cross(_ other: Vec2) -> Double { x * other.y - y * other.x }
+}
