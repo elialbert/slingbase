@@ -1,0 +1,75 @@
+# The source of truth for the Xcode project. Slingbase.xcodeproj and
+# Slingbase/Info.plist are generated from it and aren't checked in:
+# run `xcodegen generate` after cloning and after editing this file.
+name: Slingbase
+options:
+  bundleIdPrefix: com.elialbert
+  deploymentTarget:
+    iOS: "27.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    # Same team as commandcenter-ios (automatic signing; no provisioning files committed).
+    DEVELOPMENT_TEAM: W4Y247UA65
+    CODE_SIGN_STYLE: Automatic
+
+packages:
+  SlingCore:
+    path: SlingCore
+
+targets:
+  Slingbase:
+    type: application
+    platform: iOS
+    sources:
+      - path: Slingbase
+    dependencies:
+      - package: SlingCore
+        product: SlingCore
+    info:
+      path: Slingbase/Info.plist
+      properties:
+        CFBundleDisplayName: slingbase
+        UILaunchScreen:
+          UIColorName: ""
+        UIStatusBarHidden: true
+        UIViewControllerBasedStatusBarAppearance: false
+        UIRequiredDeviceCapabilities: [arm64]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.elialbert.slingbase
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Slingbase/Info.plist
+        SUPPORTS_MACCATALYST: NO
+
+  SlingbaseTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SlingbaseTests
+    dependencies:
+      - target: Slingbase
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.elialbert.slingbase.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  Slingbase:
+    build:
+      targets:
+        Slingbase: all
+    test:
+      targets:
+        - SlingbaseTests
