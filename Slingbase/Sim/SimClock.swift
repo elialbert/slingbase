@@ -96,6 +96,12 @@ struct SimClock: Sendable {
         try timeline.commit(shipID: shipID, deltaV: deltaV)
     }
 
+    /// Everything a preview needs to reproduce a commit made now: the world,
+    /// the inputs a commit would keep, and the revision it belongs to.
+    var previewBase: (world: World, inputs: [Impulse], revision: Int) {
+        (timeline.world, timeline.inputsKeptByCommit, revision)
+    }
+
     @discardableResult
     mutating func undo() -> Bool {
         let undone = timeline.undo()

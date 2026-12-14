@@ -62,6 +62,12 @@ final class TimeControlsModel {
     func slower() { clock.slower() }
     func undo() { clock.undo() }
 
+    /// Commits an impulse at the current step (the impulse gesture's release).
+    func commit(shipID: BodyID, deltaV: Vec2) throws(SimError) {
+        wake()
+        try clock.commit(shipID: shipID, deltaV: deltaV)
+    }
+
     func beginRewind() {
         guard !clock.isRewinding else { return }
         wake()

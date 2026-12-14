@@ -93,6 +93,17 @@ struct Timeline: Sendable {
         inputs.append(impulse)
     }
 
+    /// The logged inputs that would still be due from the current step on if
+    /// an impulse were committed now, in application order. A preview
+    /// schedules these, then its candidate, on a copy of `world`, so it runs
+    /// exactly what `commit` followed by `advance` will run: earlier commits
+    /// at this same step stay (and apply first); after a rewind, the abandoned
+    /// future that `commit` would drop is left out.
+    var inputsKeptByCommit: [Impulse] {
+        guard world.step >= horizon else { return [] }
+        return inputs.filter { $0.atStep >= world.step }
+    }
+
     /// Whether `undo()` would do anything.
     var canUndo: Bool { undoIndex != nil }
 
