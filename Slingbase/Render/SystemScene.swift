@@ -560,7 +560,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         // A local copy, gone by the end of the frame: holding it across frames
         // would force the clock's arrays to copy on its next step.
         let clock = time.clock
-        trailRecorder.observe(clock.world, revision: clock.revision)
+        trailRecorder.observe(clock.world, revision: clock.revision, undoCount: clock.undoCount, steps: clock.stepLog)
         // At most one preview request per frame, from the step just reached.
         impulse.frame(clock)
 

@@ -29,6 +29,47 @@ enum SimSpeed: Int, CaseIterable, Sendable {
     }
 }
 
+/// Body positions after each step of the clock's last `update`, in step
+/// order, so a trail recorder can sample at fixed steps (not at the chord
+/// between display frames). Storage is reused: nothing allocates per frame.
+struct StepLog: Sendable {
+    /// The step of the first entry.
+    private(set) var firstStep = 0
+    /// Steps logged.
+    private(set) var count = 0
+    private var bodyCount = 0
+    /// `count × bodyCount` positions, one row per step.
+    private var positions: [Vec2] = []
+
+    var lastStep: Int { firstStep + count - 1 }
+
+    mutating func reserve(steps: Int, bodies: Int) { positions.reserveCapacity(steps * bodies) }
+
+    mutating func reset() {
+        count = 0
+        positions.removeAll(keepingCapacity: true)
+    }
+
+    /// Logs `world` (the step just reached). A world that isn't the next
+    /// step, or has a different body count, starts the log over.
+    mutating func append(_ world: World) {
+        let bodies = world.bodies
+        if count > 0, world.step != lastStep + 1 || bodies.count != bodyCount { reset() }
+        if count == 0 { firstStep = world.step; bodyCount = bodies.count }
+        for b in bodies { positions.append(b.position) }
+        count += 1
+    }
+
+    func contains(step: Int, bodies: Int) -> Bool {
+        count > 0 && bodies == bodyCount && step >= firstStep && step <= lastStep
+    }
+
+    /// Where body `j` was after `step` (needs `contains(step:bodies:)`).
+    func position(ofBody j: Int, atStep step: Int) -> Vec2 {
+        positions[(step - firstStep) * bodyCount + j]
+    }
+}
+
 /// Turns frame time into simulation steps and owns the pause / speed /
 /// rewind-hold state. Frame rate and simulation rate stay independent: the
 /// leftover fraction of a step is `alpha`, for render interpolation.
@@ -56,15 +97,32 @@ struct SimClock: Sendable {
     /// Bumped whenever the world changes other than by stepping forward
     /// (rewind, jump, undo), so renderers can drop derived history.
     private(set) var revision = 0
+    /// Bumped by every undo that took effect. Undo changes history without
+    /// changing the step, which `revision` alone can't tell apart from a
+    /// rewind when both happen between two observations (undo during a rewind hold).
+    private(set) var undoCount = 0
+    /// Positions after each step of the last `update` (empty after a frame
+    /// that didn't step forward).
+    private(set) var stepLog = StepLog()
+    /// While rewinding: the step `previousPositions` were loaded for.
+    private var rewindPreviousStep: Int?
 
     init(timeline: Timeline) {
         self.timeline = timeline
         previousPositions = timeline.world.bodies.map(\.position)
+        stepLog.reserve(steps: Self.maxStepsPerFrame, bodies: previousPositions.count)
     }
 
     var world: World { timeline.world }
-    /// Fraction (0..<1) of the way to the next step, for interpolation.
-    var alpha: Double { accumulator / world.config.dt }
+    /// Where between `previousPositions` and `world` to draw, 0...1. Playing
+    /// forward, the fraction of the way to the next step. While rewinding,
+    /// `previousPositions` are the step before `world` and the leftover
+    /// fraction is progress back towards them, so the draw point is
+    /// `1 − leftover` of the way from them to `world`.
+    var alpha: Double {
+        let f = accumulator / world.config.dt
+        return isRewinding ? 1 - f : f
+    }
 
     /// Keeps the step fraction, so a paused frame doesn't snap back by up to a step.
     mutating func pause() { isPaused = true }
@@ -73,14 +131,31 @@ struct SimClock: Sendable {
     mutating func faster() { speed = speed.faster }
     mutating func slower() { speed = speed.slower }
 
-    mutating func beginRewind() { guard !isRewinding else { return }; isRewinding = true; accumulator = 0 }
+    /// Starts a rewind hold without moving what is drawn: the forward
+    /// fraction `a` (drawn `a` of the way from the previous step to the
+    /// current) becomes rewind leftover `1 − a`, since a rewind frame draws
+    /// `1 − leftover` of the way. With nothing to blend from (previous equals
+    /// current, e.g. just after a jump) the drawn point is the current step.
+    mutating func beginRewind() {
+        guard !isRewinding else { return }
+        let dt = world.config.dt
+        let blends = previousPositions.indices.contains { previousPositions[$0] != timeline.world.bodies[$0].position }
+        accumulator = blends ? (1 - min(max(accumulator / dt, 0), 1)) * dt : 0
+        isRewinding = true
+        rewindPreviousStep = nil
+    }
+
     /// Ends a rewind hold. With no rewind active it changes nothing (an
     /// interruption while paused or playing keeps the step fraction, so the
-    /// drawn position doesn't move).
+    /// drawn position doesn't move). Otherwise the drawn point is kept: the
+    /// rewind's `1 − leftover` becomes the forward fraction, with the
+    /// previous positions (the step before `world`) as they are.
     mutating func endRewind() {
         guard isRewinding else { return }
+        let dt = world.config.dt
         isRewinding = false
-        accumulator = 0
+        accumulator = (1 - min(max(accumulator / dt, 0), 1)) * dt
+        rewindPreviousStep = nil
     }
 
     /// Jumps back `seconds` of game time (clamped to the oldest kept step):
@@ -112,6 +187,7 @@ struct SimClock: Sendable {
         let undone = timeline.undo()
         if undone {
             inputVersion &+= 1
+            undoCount &+= 1
             discontinuity()
         }
         return undone
@@ -120,6 +196,7 @@ struct SimClock: Sendable {
     /// The world jumped: no previous step to interpolate from.
     private mutating func discontinuity() {
         revision &+= 1
+        rewindPreviousStep = nil
         let bodies = timeline.world.bodies
         for i in previousPositions.indices { previousPositions[i] = bodies[i].position }
     }
@@ -127,6 +204,7 @@ struct SimClock: Sendable {
     /// Advances by one rendered frame of `seconds`. Returns the events produced.
     @discardableResult
     mutating func update(frameSeconds: Double) -> [Event] {
+        stepLog.reset()
         guard frameSeconds > 0, frameSeconds.isFinite else { return [] }
         let dt = world.config.dt
         let seconds = min(frameSeconds, Self.maxFrameSeconds)
@@ -141,6 +219,7 @@ struct SimClock: Sendable {
                 timeline.rewind(to: max(timeline.earliestStep, before - n))
                 if timeline.step != before { discontinuity() }
             }
+            loadRewindPrevious()
             return []
         }
         guard !isPaused else { return [] }
@@ -149,11 +228,36 @@ struct SimClock: Sendable {
         // At the cap, drop the backlog rather than carrying it forward.
         accumulator = n == Self.maxStepsPerFrame ? 0 : accumulator - Double(n) * dt
         guard n > 0 else { return [] }
-        // Step to one before the end, note positions, take the last step.
-        var events = timeline.advance(steps: n - 1)
-        let bodies = timeline.world.bodies
-        for i in previousPositions.indices { previousPositions[i] = bodies[i].position }
-        events += timeline.advance(steps: 1)
+        // Step one at a time, logging each state; note the positions one
+        // step before the end for interpolation.
+        var events: [Event] = []
+        for k in 0..<n {
+            if k == n - 1 {
+                let bodies = timeline.world.bodies
+                for i in previousPositions.indices { previousPositions[i] = bodies[i].position }
+            }
+            events += timeline.advance(steps: 1)
+            stepLog.append(timeline.world)
+        }
         return events
+    }
+
+    /// While rewinding, keeps `previousPositions` at the step before `world`
+    /// (so scrubbing draws between steps like forward play). Replays from
+    /// the nearest snapshot to that step and one step forward again; done
+    /// once per step reached, not per frame.
+    private mutating func loadRewindPrevious() {
+        let s = timeline.step
+        guard rewindPreviousStep != s else { return }
+        rewindPreviousStep = s
+        if s > timeline.earliestStep {
+            timeline.rewind(to: s - 1)
+            let bodies = timeline.world.bodies
+            for i in previousPositions.indices { previousPositions[i] = bodies[i].position }
+            timeline.advance(steps: 1)
+        } else {
+            let bodies = timeline.world.bodies
+            for i in previousPositions.indices { previousPositions[i] = bodies[i].position }
+        }
     }
 }

@@ -1,10 +1,10 @@
 ---
 id: 0008
 title: Rewind and trail polish (parked review findings)
-owner: TBD
+owner: slingbase-0008
 depends-on: 0006
 model: sonnet
-branch: TBD
+branch: task/0008-rewind-trail-polish
 ---
 
 # 0008 — Rewind and trail polish
