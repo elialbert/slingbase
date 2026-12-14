@@ -5,18 +5,19 @@ import SlingCore
 ///
 /// A sample is due whenever the step crosses a multiple of the trail's
 /// interval. One frame can take several steps (up to
-/// `SimClock.maxStepsPerFrame`); samples inside that span are placed on the
-/// chord between the frame's start and end positions. That's at most a few
-/// degrees of arc at 16×, far below a pixel at any zoom where the trail
-/// matters.
+/// `SimClock.maxStepsPerFrame`); the clock's `StepLog` holds the state after
+/// each of them, so samples are the exact step states and the trail is
+/// identical at any frame rate and speed. Without a log covering a step
+/// (a caller that skipped frames), the sample falls back to the chord
+/// between the frame's start and end positions.
 ///
 /// Rewinding drops samples newer than the new step, so the trail shrinks
-/// back with time. Undo (same step, different history) clears the trails.
+/// back with time. Undo (same step, different history) clears the trails,
+/// including an undo during a rewind hold (`undoCount` tells it apart from
+/// the rewind steps).
 ///
-/// Every sample also records where all the bodies were at its step (on the
-/// same chord), so a trail can be redrawn relative to any body (0006
-/// reference frames). Both ends of that subtraction share the chord, so its
-/// small error mostly cancels in the relative trail.
+/// Every sample also records where all the bodies were at its step, so a
+/// trail can be redrawn relative to any body (0006 reference frames).
 struct TrailRecorder: Sendable {
     /// Samples per trail. Fixed, so trail memory never grows.
     static let capacity = 96
@@ -25,8 +26,9 @@ struct TrailRecorder: Sendable {
     private var lastStep: Int
     private var lastPositions: [Vec2]
     private var lastRevision: Int
+    private var lastUndoCount: Int
 
-    init(world: World, revision: Int = 0, trailSeconds: (BodyID) -> Double) {
+    init(world: World, revision: Int = 0, undoCount: Int = 0, trailSeconds: (BodyID) -> Double) {
         let stepsPerSecond = world.config.stepsPerSecond
         let bodyCount = world.bodies.count
         trails = world.bodies.map {
@@ -40,19 +42,23 @@ struct TrailRecorder: Sendable {
         let positions = world.bodies.map(\.position)
         lastPositions = positions
         lastRevision = revision
+        lastUndoCount = undoCount
         for i in trails.indices where trails[i].sampleInterval != Int.max {
             trails[i].append(positions[i], step: lastStep) { positions[$0] }
         }
     }
 
-    /// Takes in the world as of this frame. `revision` is `SimClock.revision`.
-    mutating func observe(_ world: World, revision: Int) {
+    /// Takes in the world as of this frame. `revision`, `undoCount` and
+    /// `steps` are the clock's.
+    mutating func observe(_ world: World, revision: Int, undoCount: Int = 0, steps: StepLog = StepLog()) {
         let n = world.step
         let bodies = world.bodies
         guard bodies.count == lastPositions.count else { return }
-        if revision != lastRevision {
+        if revision != lastRevision || undoCount != lastUndoCount {
+            let undone = undoCount != lastUndoCount
             lastRevision = revision
-            if n < lastStep {
+            lastUndoCount = undoCount
+            if n < lastStep, !undone {
                 for i in trails.indices { trails[i].removeNewer(than: n) }
             } else {
                 for i in trails.indices { trails[i].removeAll() }
@@ -71,9 +77,15 @@ struct TrailRecorder: Sendable {
                     var s = (lastStep / k + 1) * k
                     s = max(s, n - (n % k) - (Self.capacity - 1) * k)
                     while s <= n {
-                        let t = Double(s - lastStep) / span
-                        trails[i].append(Interpolation.lerp(previous[i], bodies[i].position, t), step: s) {
-                            Interpolation.lerp(previous[$0], bodies[$0].position, t)
+                        if steps.contains(step: s, bodies: bodies.count) {
+                            trails[i].append(steps.position(ofBody: i, atStep: s), step: s) {
+                                steps.position(ofBody: $0, atStep: s)
+                            }
+                        } else {
+                            let t = Double(s - lastStep) / span
+                            trails[i].append(Interpolation.lerp(previous[i], bodies[i].position, t), step: s) {
+                                Interpolation.lerp(previous[$0], bodies[$0].position, t)
+                            }
                         }
                         s += k
                     }

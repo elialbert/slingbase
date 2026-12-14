@@ -155,3 +155,137 @@ struct TrailRecorderTests {
         }
     }
 }
+
+/// 0008: rewind draws between steps; trails sample fixed steps; undo during a
+/// rewind hold clears stale trails.
+@MainActor
+struct RewindPolishTests {
+    /// (frame seconds, forward speed-ups): 60 Hz and 120 Hz at 1×, 60 Hz at 16×, 90 Hz at 8×.
+    nonisolated static let trailCases: [[Double]] = [[1.0 / 60, 0], [1.0 / 120, 0], [1.0 / 60, 4], [1.0 / 90, 3]]
+
+    /// Every body's position at each step of a plain, never-rewound run.
+    static func reference(steps: Int) throws -> [[Vec2]] {
+        var w = DemoSystem.makeWorld()
+        var states = [w.bodies.map(\.position)]
+        for _ in 0..<steps {
+            try w.advance(steps: 1)
+            states.append(w.bodies.map(\.position))
+        }
+        return states
+    }
+
+    /// Plays forward at `faster` speed-ups over 60 Hz frames until `steps` are reached.
+    static func playedClock(faster: Int, steps: Int) -> SimClock {
+        var c = SimClock(timeline: Timeline(initial: DemoSystem.makeWorld()))
+        for _ in 0..<faster { c.faster() }
+        while c.world.step < steps { c.update(frameSeconds: 1.0 / 60) }
+        return c
+    }
+
+    /// While the rewind is held, bodies are drawn at `alpha` between the
+    /// states of steps n − 1 and n (exactly, and strictly inside for a moving
+    /// body), whatever speed forward play had selected.
+    @Test(arguments: [0, 4])   // 1× and 16×
+    func rewindDrawsBetweenSteps(faster: Int) throws {
+        var clock = Self.playedClock(faster: faster, steps: 600)
+        let states = try Self.reference(steps: clock.world.step)
+        let ship = try #require(clock.world.index(of: DemoSystem.shipInner))
+        clock.beginRewind()
+        var fractional = 0
+        for _ in 0..<150 {
+            // 1.7 steps of rewind per frame: most frames end between steps.
+            clock.update(frameSeconds: 1.7 / (120 * SimClock.rewindMultiplier))
+            let n = clock.world.step
+            guard n > clock.timeline.earliestStep else { break }
+            #expect(clock.previousPositions == states[n - 1])
+            #expect(clock.world.bodies.map(\.position) == states[n])
+            let alpha = clock.alpha
+            #expect(alpha >= 0 && alpha <= 1)
+            for i in clock.world.bodies.indices {
+                let drawn = Interpolation.lerp(states[n - 1][i], states[n][i], alpha)
+                #expect(SystemScene.displayPosition(i, clock) == drawn)
+            }
+            if alpha > 0.01 && alpha < 0.99 {   // clear of the step states themselves
+                fractional += 1
+                let a = states[n - 1][ship], b = states[n][ship], d = SystemScene.displayPosition(ship, clock)
+                #expect((d - a).length > 0 && (d - b).length > 0)
+                #expect(abs((d - a).length + (d - b).length - (b - a).length) < 1e-9)
+            }
+        }
+        #expect(fractional > 50)
+    }
+
+    /// Scrubbing back leaves the draw point moving smoothly: no frame moves a
+    /// body by more than the steps it rewound plus one.
+    @Test func rewindMotionIsContinuousAcrossFrames() throws {
+        var clock = Self.playedClock(faster: 0, steps: 600)
+        let ship = try #require(clock.world.index(of: DemoSystem.shipInner))
+        clock.beginRewind()
+        clock.update(frameSeconds: 1.0 / 480)
+        var last = SystemScene.displayPosition(ship, clock)
+        let perStep = clock.world.bodies[ship].velocity.length * clock.world.config.dt
+        for _ in 0..<100 {
+            clock.update(frameSeconds: 1.0 / 480)   // 1 step of rewind per frame
+            let now = SystemScene.displayPosition(ship, clock)
+            #expect((now - last).length < perStep * 1.5)
+            last = now
+        }
+    }
+
+    /// Trail samples are the exact step states however the frames slice time.
+    @Test(arguments: RewindPolishTests.trailCases)
+    func trailsAreBitIdenticalAtAnyFrameRateAndSpeed(_ c: [Double]) throws {
+        let frame = c[0], faster = Int(c[1])
+        let states = try Self.reference(steps: 4_000)
+        var clock = SimClock(timeline: Timeline(initial: DemoSystem.makeWorld()))
+        for _ in 0..<faster { clock.faster() }
+        var recorder = TrailRecorder(world: clock.world) { DemoSystem.look($0)?.trailSeconds ?? 0 }
+        while clock.world.step < 3_000 {
+            clock.update(frameSeconds: frame)
+            recorder.observe(clock.world, revision: clock.revision, undoCount: clock.undoCount, steps: clock.stepLog)
+        }
+        var checked = 0
+        for (i, trail) in recorder.trails.enumerated() where trail.sampleInterval != Int.max {
+            for k in 0..<trail.count {
+                let s = trail.step(at: k)
+                #expect(trail[k] == states[s][i])
+                for j in 0..<trail.bodyCount { #expect(trail.position(ofBody: j, atSample: k) == states[s][j]) }
+                #expect(s % trail.sampleInterval == 0)
+                checked += 1
+            }
+        }
+        #expect(checked > 100)
+    }
+
+    /// Undo while the rewind is held (undo and rewind steps seen in one
+    /// observation) clears the trails, as a plain undo does; nothing stale is left.
+    @Test func undoDuringARewindHoldClearsTrails() throws {
+        var clock = SimClock(timeline: Timeline(initial: DemoSystem.makeWorld()))
+        var recorder = TrailRecorder(world: clock.world) { DemoSystem.look($0)?.trailSeconds ?? 0 }
+        func observe() {
+            recorder.observe(clock.world, revision: clock.revision, undoCount: clock.undoCount, steps: clock.stepLog)
+        }
+        // Real history for the trails, then a commit to undo.
+        while clock.world.step < 300 { clock.update(frameSeconds: 1.0 / 60); observe() }
+        try clock.commit(shipID: DemoSystem.shipInner, deltaV: Vec2(0.2, 0))
+        while clock.world.step < 360 { clock.update(frameSeconds: 1.0 / 60); observe() }
+        #expect(recorder.trails.contains { $0.count > 0 })
+
+        clock.beginRewind()
+        clock.update(frameSeconds: 1.0 / 60)          // rewind steps...
+        let undone = clock.undo()                      // ...and an undo, before the next observation
+        #expect(undone)
+        observe()
+        #expect(recorder.trails.allSatisfy { $0.count == 0 })
+
+        // Rewinding on keeps them empty; playing forward regrows exact trails.
+        clock.update(frameSeconds: 1.0 / 60); observe()
+        #expect(recorder.trails.allSatisfy { $0.count == 0 })
+        clock.endRewind()
+        let resumedFrom = clock.world.step
+        while clock.world.step < resumedFrom + 400 { clock.update(frameSeconds: 1.0 / 60); observe() }
+        for trail in recorder.trails where trail.count > 0 {
+            #expect((0..<trail.count).allSatisfy { trail.step(at: $0) > resumedFrom })
+        }
+    }
+}
