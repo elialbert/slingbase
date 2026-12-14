@@ -11,13 +11,14 @@ public enum Scenario {
     /// in a circular orbit of radius `radius` around `primary`, at polar
     /// angle `angle` (radians, from +x). The speed accounts for softening, so
     /// the orbit is circular in this engine; the primary's velocity is added.
-    /// The primary is not given any recoil.
+    /// The primary is not given any recoil. For a pinned primary the
+    /// satellite's mass is ignored (see `gravitationalParameter`).
     public static func circularOrbit(
         around primary: Body, radius: Double, angle: Double = 0,
         direction: Direction = .counterclockwise, satelliteMass: Double = 0,
         config: Config = .standard
     ) -> (position: Vec2, velocity: Vec2) {
-        let mu = config.gravitationalConstant * (primary.mass + satelliteMass)
+        let mu = gravitationalParameter(primary, satelliteMass, config)
         let eps2 = config.softening * config.softening
         let d2 = radius * radius + eps2
         let speed = (mu * radius * radius / (d2 * d2.squareRoot())).squareRoot()
@@ -34,7 +35,7 @@ public enum Scenario {
         direction: Direction = .counterclockwise, satelliteMass: Double = 0,
         config: Config = .standard
     ) -> (position: Vec2, velocity: Vec2) {
-        let mu = config.gravitationalConstant * (primary.mass + satelliteMass)
+        let mu = gravitationalParameter(primary, satelliteMass, config)
         let rp = a * (1 - e)
         let speed = (mu * (1 + e) / rp).squareRoot()
         let radial = Vec2(cos(angle), sin(angle))
@@ -50,6 +51,13 @@ public enum Scenario {
     /// Kepler period of an orbit with semi-major axis `a` around `primary`.
     public static func period(around primary: Body, semiMajorAxis a: Double, satelliteMass: Double = 0,
                               config: Config = .standard) -> Double {
-        2 * Double.pi * (a * a * a / (config.gravitationalConstant * (primary.mass + satelliteMass))).squareRoot()
+        2 * Double.pi * (a * a * a / gravitationalParameter(primary, satelliteMass, config)).squareRoot()
+    }
+
+    /// μ for the relative orbit. A free primary recoils, so the two-body
+    /// problem uses G·(M + m). A pinned primary never moves, so the satellite
+    /// only feels G·M and its own mass doesn't enter.
+    static func gravitationalParameter(_ primary: Body, _ satelliteMass: Double, _ config: Config) -> Double {
+        config.gravitationalConstant * (primary.pinned ? primary.mass : primary.mass + satelliteMass)
     }
 }
