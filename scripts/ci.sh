@@ -12,7 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-DERIVED="${DERIVED_DATA_PATH:-$PWD/build/DerivedData}"
+DERIVED="${DERIVED_DATA_PATH:-$PWD/.derived}"
 SIM_NAME="${SIM_NAME:-slingbase-ci-${GITHUB_RUN_ID:-local}-$$}"
 JOBS="${XCODE_JOBS:-4}"
 

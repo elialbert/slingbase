@@ -3,23 +3,15 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main, 'task/**']
+    branches: [main]
 
 jobs:
   ci:
     name: ci
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, slingbase]
+    # Don't run fork PRs on the self-hosted runner.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Select newest Xcode
-        run: |
-          latest="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
-          sudo xcode-select -s "$latest"
-          xcodebuild -version
-      - uses: actions/cache@v4
-        with:
-          path: build/slingcore
-          key: swiftpm-${{ runner.os }}-${{ hashFiles('SlingCore/Package.swift') }}
-      - run: brew install xcodegen
       - run: scripts/ci.sh

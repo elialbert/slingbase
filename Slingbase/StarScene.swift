@@ -61,6 +61,8 @@ final class StarScene: SKScene {
         return SKTexture(image: image)
     }
 
+    #if DEBUG
     /// The star node, for tests.
     var starNode: SKNode { star }
+    #endif
 }

@@ -45,13 +45,13 @@ guirun buildq xcodebuild archive \
   -project Slingbase.xcodeproj -scheme Slingbase -configuration Release \
   -destination "generic/platform=iOS" \
   -archivePath "$ARCHIVE" \
-  -derivedDataPath "$PWD/build/DerivedData-release" \
+  -derivedDataPath "$PWD/.derived/release" \
   -jobs 4 \
   -allowProvisioningUpdates "${AUTH[@]}" \
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
 
 export_archive() { # <options plist> <output dir>
-  guirun xcodebuild -exportArchive -archivePath "$ARCHIVE" \
+  guirun buildq xcodebuild -exportArchive -archivePath "$ARCHIVE" \
     -exportOptionsPlist "$1" -exportPath "$2" \
     -allowProvisioningUpdates "${AUTH[@]}"
 }

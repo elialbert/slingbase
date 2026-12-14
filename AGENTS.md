@@ -11,7 +11,7 @@ game rules, economy, opponents, menus or tutorials until a ticket asks.
   `.xcodeproj` is generated and untracked: run `xcodegen generate` after
   cloning and after editing `project.yml`.
 - `Slingbase/`: the app. SwiftUI shell hosting a SpriteKit scene.
-  Rendering, camera, gestures, haptics. iOS 27, Swift 6.
+  Rendering, camera, gestures, haptics. iOS 26 deployment target, Swift 6.
 - `SlingbaseTests/`: app-level unit tests (Swift Testing), run in the simulator.
 - `SlingCore/`: a standalone Swift package, the simulation engine. Pure
   Swift: imports Foundation at most. **Never UIKit, SwiftUI, SpriteKit,
