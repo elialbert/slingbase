@@ -101,7 +101,7 @@ final class PredictionRenderer {
 
     /// Hides everything.
     func hide() {
-        update(path: nil, tether: nil, camera: Camera(scale: 1), viewSize: .zero)
+        update(path: nil, tether: nil, viewSize: .zero) { _, _ in nil }
     }
 
     /// What to draw for the path.
@@ -109,7 +109,7 @@ final class PredictionRenderer {
         let result: PreviewResult
         /// The step the ship is drawn at (samples before it are behind the ship).
         let currentStep: Int
-        /// The ship's display position, in world units: the path starts here.
+        /// The ship's display position on screen (points): the path starts here.
         let head: Vec2
         /// Overall opacity (1 while dragging; fades after release).
         var opacity = 1.0
@@ -133,8 +133,11 @@ final class PredictionRenderer {
 
     /// Lays out the preview for this frame. `tether` is the ship's screen
     /// position and the drag offset (points), or nil for none.
+    /// `project(p, step)` maps a predicted world position at `step` to the
+    /// screen, in the current reference frame (0006); nil where the frame's
+    /// origin isn't known that far ahead, which ends the path there.
     func update(path: Path?, tether t: (from: Vec2, offset: Vec2, strength: Double)?,
-                camera: Camera, viewSize: CGSize) {
+                viewSize: CGSize, project: (Vec2, Int) -> Vec2?) {
         var used = 0
         var markersUsed = 0
         var collisionShown = false
@@ -151,14 +154,14 @@ final class PredictionRenderer {
             var k = 0
             while k < r.steps.count, r.steps[k] <= path.currentStep { k += 1 }
 
-            var a = camera.worldToScreen(path.head)
+            var a = path.head
             var aStep = base
             // Distance along the path from `a` to the next dot: the dot rhythm
             // runs along the whole path, on screen or not.
             var untilDot = Look.dotSpacing * 0.5
             var attempts = 0
             while k < r.steps.count, used < dots.count, attempts < Look.maxDotAttempts {
-                let b = camera.worldToScreen(r.positions[k])
+                guard let b = project(r.positions[k], r.steps[k]) else { break }
                 let bStep = Double(r.steps[k])
                 let d = b - a
                 let len = d.length
@@ -198,7 +201,7 @@ final class PredictionRenderer {
             }
 
             for m in r.markers where m.step > path.currentStep {
-                let p = camera.worldToScreen(m.position)
+                guard let p = project(m.position, m.step) else { continue }
                 let ahead = (Double(m.step) - base) / horizon
                 let alpha = CGFloat(path.opacity * max(0.35, 1 - ahead))
                 switch m.kind {

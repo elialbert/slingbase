@@ -15,6 +15,21 @@ import UIKit
 /// clears the selection. A drag that starts on or near the selected ship
 /// aims an impulse instead of panning (`ImpulseController`): the predicted
 /// path follows the finger and lifting it commits.
+///
+/// Reference frames (0006, `FrameCamera`): double-tap an object to make it
+/// the frame (it eases to the centre and stays fixed there; everything else,
+/// trails and the predicted path included, is drawn relative to it);
+/// double-tap empty space to return to the star. The first tap of a
+/// double-tap selects as usual, so single taps keep no delay. A pan moves the
+/// view within the frame (`FrameTuning.panLeavesBodyFrame`: owner-may-flip).
+///
+/// Paths in a frame: a sample taken at step `s` is drawn relative to where
+/// the frame body was at `s` (trail samples carry every body's position;
+/// predictions use `Ephemeris` for massive bodies). Two exceptions, where
+/// that would collapse a path to a point or needs a future nobody computed:
+/// the frame body's own trail and predicted path, and any predicted path in
+/// a ship frame, are drawn relative to the body's current position (their
+/// star-frame shape, carried along with it).
 @MainActor
 final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// The time source. The scene drives its frame loop (so stepping and
@@ -25,8 +40,14 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// The impulse gesture: aim, live preview, commit.
     let impulse: ImpulseController
 
-    /// The world-to-screen transform.
-    private(set) var viewCamera: Camera
+    /// The frame of reference and the camera within it.
+    private(set) var frameCamera: FrameCamera
+    /// The camera within the current frame (frame coordinates).
+    var viewCamera: Camera { frameCamera.camera }
+    /// The frame the app opens in and returns to: the star.
+    let homeFrame: BodyID
+    /// The frame (the one being switched to, during a switch).
+    var frameID: BodyID { frameCamera.frame }
     /// The selected body, if any (read by later tickets: impulses, frames).
     private(set) var selectedID: BodyID? {
         didSet {
@@ -70,6 +91,8 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         static let grabRadius = 44.0
         /// After a commit, the preview fades out over this many seconds.
         static let afterglowSeconds = 0.6
+        /// Frame name shown briefly after a switch: hold, then fade (seconds).
+        static let frameLabelHold = 0.9, frameLabelFade = 0.8
     }
 
     // Per body, same indices as `world.bodies`.
@@ -78,6 +101,24 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     private var screenPositions: [Vec2] = []
     private var screenRadii: [Double] = []
     private var starIndex: Int?
+
+    /// One body's share of the frame origin this frame, resolved to an index.
+    private struct OriginPart {
+        let index: Int
+        let weight: Double
+        /// Its display position now.
+        let now: Vec2
+        /// Paths are drawn relative to its current position, not its
+        /// position at each sample (it doesn't move, or its future is unknown).
+        let held: Bool
+    }
+    /// The frame origin, resolved once per frame (capacity kept).
+    private var originParts: [OriginPart] = []
+    /// The frame origin at display time (world coordinates).
+    private(set) var originNow = Vec2.zero
+    /// Future positions of massive bodies, for predicted paths in their frames.
+    private var ephemeris = Ephemeris()
+    private let frameLabel = SKLabelNode(fontNamed: "HelveticaNeue-Light")
 
     private let starfield = Starfield()
     private let trailLayer = SKNode()
@@ -104,8 +145,6 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     #if DEBUG
     private var frameStats = FrameStats()
     private let statsLabel = SKLabelNode(fontNamed: "Menlo")
-    /// Screenshot hook: keep this body centred (launch argument `-SBFocus <name>`).
-    private var debugFocus: BodyID?
     #endif
 
     private enum BodyVisual {
@@ -119,7 +158,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         self.time = time
         trailRecorder = trails
         self.impulse = impulse
-        viewCamera = Camera(scale: 1)
+        let world = time.clock.world
+        homeFrame = DemoSystem.looks.first { $0.role == .star }?.id
+            ?? world.bodies.first { !$0.isShip }?.id ?? world.bodies.first?.id ?? BodyID(0)
+        frameCamera = FrameCamera(frame: homeFrame, camera: Camera(scale: 1))
         super.init(size: size)
         scaleMode = .resizeFill
         anchorPoint = CGPoint(x: 0.5, y: 0.5)
@@ -213,6 +255,14 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
                                                     .fadeAlpha(to: 0.9, duration: 1.6)])))
         addChild(selectionRing)
 
+        frameLabel.fontSize = 13
+        frameLabel.fontColor = SKColor(white: 1, alpha: 0.6)
+        frameLabel.verticalAlignmentMode = .center
+        frameLabel.zPosition = 90
+        frameLabel.alpha = 0
+        addChild(frameLabel)
+        layoutFrameLabel()
+
         #if DEBUG
         statsLabel.fontSize = 10
         statsLabel.fontColor = SKColor(white: 1, alpha: 0.55)
@@ -245,15 +295,28 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
     /// Frames the opening view around the star.
     private func frameHome() {
-        viewCamera = Camera.fitting(radius: Look.homeRadius,
-                                    viewSize: (Double(size.width), Double(size.height)))
-        homeScale = viewCamera.scale
+        let home = homeCamera()
+        frameCamera.set(homeFrame, camera: home)
+        homeScale = home.scale
+    }
+
+    /// The whole system, centred on the star.
+    private func homeCamera() -> Camera {
+        Camera.fitting(radius: Look.homeRadius, viewSize: (Double(size.width), Double(size.height)))
+    }
+
+    /// How a frame frames its body on arrival: centred, at a zoom that suits it.
+    private func arrivalCamera(for id: BodyID) -> Camera {
+        guard id != homeFrame, let body = time.clock.world.body(id) else { return homeCamera() }
+        let radius = FrameTuning.frameRadius(body, role: DemoSystem.look(id)?.role)
+        return Camera.fitting(radius: radius, viewSize: (Double(size.width), Double(size.height)))
     }
 
     override func didChangeSize(_ oldSize: CGSize) {
         super.didChangeSize(oldSize)
         guard size.width > 0, size.height > 0, !visuals.isEmpty else { return }
         starfield.layout(viewSize: size)
+        layoutFrameLabel()
         if userMovedCamera {
             homeScale = Camera.fitting(radius: Look.homeRadius,
                                        viewSize: (Double(size.width), Double(size.height))).scale
@@ -274,11 +337,15 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         pan.maximumNumberOfTouches = 1
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-        for r in [pan, pinch, tap] as [UIGestureRecognizer] {
+        // Not `tap.require(toFail:)`: single taps select at once, and the
+        // first tap of a double-tap selects what the second makes the frame.
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        for r in [pan, pinch, tap, doubleTap] as [UIGestureRecognizer] {
             r.delegate = self
             view.addGestureRecognizer(r)
         }
-        recognizers = [pan, pinch, tap]
+        recognizers = [pan, pinch, tap, doubleTap]
     }
 
     override func willMove(from view: SKView) {
@@ -347,9 +414,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             } else {
                 dragMode = .pan
                 userMovedCamera = true
-                clearDebugFocus()
+                if FrameTuning.panLeavesBodyFrame, frameID != homeFrame { leaveForFreeCamera() }
                 r.setTranslation(.zero, in: view)
-                viewCamera.pan(byScreen: translation)
+                frameCamera.pan(byScreen: translation)
             }
         case .changed:
             switch dragMode {
@@ -357,7 +424,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
                 impulse.move(to: translation)
             case .pan:
                 r.setTranslation(.zero, in: view)
-                viewCamera.pan(byScreen: translation)
+                frameCamera.pan(byScreen: translation)
             case .none:
                 break
             }
@@ -394,9 +461,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             guard let state = pinchState, r.numberOfTouches >= 2 else { return }
             let centroid = scenePoint(r)
             let anchor = state.centroid
-            if state.scale > 0 { viewCamera.zoom(by: Double(r.scale / state.scale), about: anchor) }
+            if state.scale > 0 { frameCamera.zoom(by: Double(r.scale / state.scale), about: anchor) }
             // Two fingers moving together also pan.
-            viewCamera.pan(byScreen: centroid - anchor)
+            frameCamera.pan(byScreen: centroid - anchor)
             pinchState = (r.scale, centroid)
         default:
             pinchState = nil
@@ -425,6 +492,65 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         selectedID = id.flatMap { time.clock.world.index(of: $0) != nil ? $0 : nil }
     }
 
+    @objc private func handleDoubleTap(_ r: UITapGestureRecognizer) {
+        guard r.state == .ended else { return }
+        chooseFrame(at: scenePoint(r))
+    }
+
+    /// A double-tap at `point` (scene coordinates): the object there becomes
+    /// the frame (and stays selected); empty space returns to the star.
+    func chooseFrame(at point: Vec2) {
+        var targets: [HitTest.Target] = []
+        targets.reserveCapacity(screenPositions.count)
+        for (i, body) in time.clock.world.bodies.enumerated() {
+            targets.append(HitTest.Target(id: body.id, position: screenPositions[i], radius: screenRadii[i]))
+        }
+        if let id = HitTest.pick(point, among: targets) {
+            selectedID = id
+            switchFrame(to: id)
+        } else {
+            switchFrame(to: homeFrame)
+        }
+    }
+
+    /// Eases into `id`'s frame (centred, at its framing zoom). Again on the
+    /// current frame, it re-centres and re-zooms.
+    func switchFrame(to id: BodyID, animated: Bool = true) {
+        guard time.clock.world.index(of: id) != nil else { return }
+        panVelocity = .zero
+        time.wake()
+        let target = arrivalCamera(for: id)
+        if animated {
+            frameCamera.switchTo(id, camera: target)
+        } else {
+            frameCamera.set(id, camera: target)
+        }
+        userMovedCamera = id != homeFrame
+        showFrameLabel(for: id)
+    }
+
+    /// `panLeavesBodyFrame`: eases to the star frame with the camera holding
+    /// the world point now at the centre, so the view stops following.
+    private func leaveForFreeCamera() {
+        let cam = viewCamera
+        let starNow = starIndex.map { Self.displayPosition($0, time.clock) } ?? .zero
+        frameCamera.switchTo(homeFrame, camera: Camera(center: originNow + cam.center - starNow, scale: cam.scale))
+        showFrameLabel(for: homeFrame)
+    }
+
+    private func showFrameLabel(for id: BodyID) {
+        frameLabel.removeAllActions()
+        frameLabel.text = DemoSystem.look(id)?.name ?? "\(id)"
+        frameLabel.alpha = 1
+        frameLabel.run(.sequence([.wait(forDuration: Look.frameLabelHold),
+                                  .fadeOut(withDuration: Look.frameLabelFade)]))
+    }
+
+    private func layoutFrameLabel() {
+        // Below the status bar / Dynamic Island.
+        frameLabel.position = CGPoint(x: 0, y: size.height / 2 - 72)
+    }
+
     // MARK: Frame
 
     override func update(_ currentTime: TimeInterval) {
@@ -443,16 +569,11 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         if delta > Look.inertiaMaxGap { panVelocity = .zero }
         if panVelocity != .zero {
             let dt = min(max(delta, 0), 0.05)
-            viewCamera.pan(byScreen: panVelocity * dt)
+            frameCamera.pan(byScreen: panVelocity * dt)
             panVelocity = panVelocity * exp(-Look.inertiaDecay * dt)
             if panVelocity.length < 8 { panVelocity = .zero }
         }
-
-        #if DEBUG
-        if let focus = debugFocus, let i = clock.world.index(of: focus) {
-            viewCamera.center = Self.displayPosition(i, clock)
-        }
-        #endif
+        frameCamera.advance(to: currentTime)
 
         render(clock)
         renderPrediction(clock, now: currentTime)
@@ -484,15 +605,70 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         return count
     }
 
+    /// Resolves the frame origin for this frame: each part's body index,
+    /// weight and display position, and their weighted sum.
+    private func resolveOrigin(_ clock: SimClock) {
+        let world = clock.world
+        originParts.removeAll(keepingCapacity: true)
+        var origin = Vec2.zero
+        for part in frameCamera.mix {
+            guard let i = world.index(of: part.body) else { continue }
+            let body = world.bodies[i]
+            let now = Self.displayPosition(i, clock)
+            originParts.append(OriginPart(index: i, weight: part.weight, now: now, held: body.isShip || body.pinned))
+            origin = origin + now * part.weight
+        }
+        originNow = origin
+    }
+
+    /// Where the frame origin was when sample `k` of trail `i` was taken.
+    /// The trail's own body is held at its current position (see the type doc).
+    private func trailOrigin(_ trail: TrailBuffer, sample k: Int, of i: Int) -> Vec2 {
+        var o = Vec2.zero
+        for part in originParts {
+            o = o + (part.index == i ? part.now : trail.position(ofBody: part.index, atSample: k)) * part.weight
+        }
+        return o
+    }
+
+    /// Where the frame origin will be at `step`, for ship `shipIndex`'s
+    /// predicted path; nil if the ephemeris doesn't reach that far yet.
+    private func predictionOrigin(at step: Int, ship shipIndex: Int) -> Vec2? {
+        var o = Vec2.zero
+        for part in originParts {
+            if part.held || part.index == shipIndex {
+                o = o + part.now * part.weight
+            } else if let p = ephemeris.position(part.index, at: step) {
+                o = o + p * part.weight
+            } else {
+                return nil
+            }
+        }
+        return o
+    }
+
+    /// Whether a predicted path may be drawn relative to a moving planet:
+    /// then the ephemeris has to cover the preview horizon.
+    private func needsEphemeris(_ clock: SimClock) -> Bool {
+        guard !clock.isRewinding, originParts.contains(where: { !$0.held }) else { return false }
+        let shipSelected = selectedID.flatMap { clock.world.body($0) }?.isShip == true
+        return shipSelected || impulse.drag != nil || impulse.afterglow != nil
+    }
+
     /// Places every node for the current interpolated state and camera.
     private func render(_ clock: SimClock) {
+        resolveOrigin(clock)
+        if needsEphemeris(clock) { ephemeris.sync(to: clock.world) }
         let cam = viewCamera
+        let origin = originNow
         let world = clock.world
         let count = world.bodies.count
-        for i in 0..<count { screenPositions[i] = cam.worldToScreen(Self.displayPosition(i, clock)) }
-        let starScreen = starIndex.map { screenPositions[$0] } ?? cam.worldToScreen(.zero)
+        for i in 0..<count { screenPositions[i] = cam.worldToScreen(Self.displayPosition(i, clock) - origin) }
+        let starScreen = starIndex.map { screenPositions[$0] } ?? cam.worldToScreen(.zero - origin)
 
-        starfield.update(camera: cam, referenceScale: homeScale)
+        // The starfield drifts with the camera's motion through space, so a
+        // body frame shows its body's travel against the stars.
+        starfield.update(camera: Camera(center: cam.center + origin, scale: cam.scale), referenceScale: homeScale)
 
         for i in 0..<count {
             let body = world.bodies[i]
@@ -531,7 +707,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             guard let renderer = trails[i] else { continue }
             let trail = trailRecorder.trails[i]
             renderer.update(sampleCount: Self.trailSamplesBehind(trail, clock),
-                            point: { cam.worldToScreen(trail[$0]) },
+                            point: { cam.worldToScreen(trail[$0] - self.trailOrigin(trail, sample: $0, of: i)) },
                             head: screenPositions[i],
                             emphasis: world.bodies[i].id == selectedID ? Look.selectedTrailEmphasis : 1)
         }
@@ -544,9 +720,11 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         let world = clock.world
         var path: PredictionRenderer.Path?
         var tether: (from: Vec2, offset: Vec2, strength: Double)?
+        var shipIndex = -1
         if let drag = impulse.drag, let i = world.index(of: drag.shipID) {
+            shipIndex = i
             if let result = impulse.drawPreview(for: clock) {
-                path = .init(result: result, currentStep: world.step, head: Self.displayPosition(i, clock))
+                path = .init(result: result, currentStep: world.step, head: screenPositions[i])
             }
             tether = (screenPositions[i], drag.offset, ThrustMapping.curve(drag.offset.length))
         } else if let glow = impulse.afterglow {
@@ -554,13 +732,18 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             let age = now - (glow.since ?? now)
             if age < Look.afterglowSeconds, glow.result.revision == clock.revision,
                let i = world.index(of: glow.result.shipID) {
-                path = .init(result: glow.result, currentStep: world.step, head: Self.displayPosition(i, clock),
+                shipIndex = i
+                path = .init(result: glow.result, currentStep: world.step, head: screenPositions[i],
                              opacity: 1 - age / Look.afterglowSeconds)
             } else {
                 impulse.clearAfterglow()
             }
         }
-        prediction.update(path: path, tether: tether, camera: viewCamera, viewSize: size)
+        // Drawn in the frame: each sample relative to the origin at its step.
+        let cam = viewCamera
+        prediction.update(path: path, tether: tether, viewSize: size) { p, step in
+            self.predictionOrigin(at: step, ship: shipIndex).map { cam.worldToScreen(p - $0) }
+        }
     }
 
     private func updateSelectionRing(_ world: World) {
@@ -579,19 +762,13 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
     // MARK: Debug
 
-    private func clearDebugFocus() {
-        #if DEBUG
-        debugFocus = nil
-        #endif
-    }
-
     #if DEBUG
     private func layoutStatsLabel() {
         statsLabel.position = CGPoint(x: -size.width / 2 + 12, y: -size.height / 2 + 30)
     }
 
-    /// Screenshot hooks: `-SBFocus <name>` keeps a body centred, `-SBScale <pt
-    /// per unit>` sets the zoom, `-SBSelect <name>` selects a body,
+    /// Screenshot hooks: `-SBFocus <name>` (or `-SBFrame <name>`) makes a body
+    /// the frame, `-SBScale <pt per unit>` sets the zoom, `-SBSelect <name>` selects a body,
     /// `-SBHideStats YES` hides the frame overlay, `-SBPause YES` starts
     /// paused, `-SBThrust direct|slingshot` picks the gesture, `-SBAim dx,dy`
     /// holds an impulse drag on the selected ship.
@@ -601,10 +778,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             guard let name = defaults.string(forKey: key) else { return nil }
             return DemoSystem.looks.first { $0.name.lowercased() == name.lowercased() }?.id
         }
-        debugFocus = id(named: "SBFocus")
+        if let frame = id(named: "SBFrame") ?? id(named: "SBFocus") { switchFrame(to: frame, animated: false) }
         let scale = defaults.double(forKey: "SBScale")
         if scale > 0 {
-            viewCamera = Camera(center: viewCamera.center, scale: scale)
+            frameCamera.setCamera(Camera(center: viewCamera.center, scale: scale))
             userMovedCamera = true
         }
         selectedID = id(named: "SBSelect")
@@ -625,7 +802,17 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
     /// Test hooks.
     var screenPositionsForTesting: [Vec2] { screenPositions }
-    func setCameraForTesting(_ camera: Camera) { viewCamera = camera }
+    func setCameraForTesting(_ camera: Camera) { frameCamera.setCamera(camera) }
+    var trailScreenPointsForTesting: [[Vec2]] {
+        let clock = time.clock
+        resolveOrigin(clock)
+        return trailRecorder.trails.enumerated().map { i, trail in
+            (0..<Self.trailSamplesBehind(trail, clock)).map {
+                viewCamera.worldToScreen(trail[$0] - trailOrigin(trail, sample: $0, of: i))
+            }
+        }
+    }
+    var ephemerisForTesting: Ephemeris { ephemeris }
     func setPanVelocityForTesting(_ v: Vec2) { panVelocity = v }
     func renderForTesting() { render(time.clock) }
     var predictionDotsForTesting: [Vec2] { prediction.dotPositions }
