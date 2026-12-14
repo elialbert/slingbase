@@ -12,6 +12,8 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var time: TimeControlsModel
     @State private var scene: SystemScene
+    /// Whether the selected object can take an impulse (shows the gesture toggle).
+    @State private var shipSelected = false
 
     init() {
         let start = DemoSystem.prewarmed()
@@ -26,11 +28,27 @@ struct ContentView: View {
             .background(Color.black)
             .accessibilityElement()
             .accessibilityLabel("Solar system")
-            .accessibilityHint("Drag to pan, pinch to zoom, tap an object to select it.")
+            .accessibilityHint("Drag to pan, pinch to zoom, tap an object to select it. "
+                + "Drag from a selected ship to aim a thrust; lift to fire.")
             .accessibilityAddTraits(.allowsDirectInteraction)
             .overlay(alignment: .trailing) { TimeControlsView(model: time) }
+            .overlay(alignment: .bottomLeading) {
+                if shipSelected {
+                    ThrustStyleToggle(impulse: scene.impulse, time: time)
+                        .padding([.leading, .bottom], 16)
+                        .opacity(time.controlsVisible ? 1 : 0)
+                        .allowsHitTesting(time.controlsVisible)
+                        .animation(.easeInOut(duration: 0.3), value: time.controlsVisible)
+                }
+            }
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { time.wake() })
+            .onAppear {
+                scene.onSelectionChange = { [time] id in
+                    shipSelected = id.map { time.clock.world.body($0)?.isShip == true } ?? false
+                }
+                shipSelected = scene.selectedID.map { time.clock.world.body($0)?.isShip == true } ?? false
+            }
             .onDisappear { time.stop() }
             .onChange(of: scenePhase) { _, phase in if phase != .active { time.interrupt() } }
     }

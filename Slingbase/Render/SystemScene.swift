@@ -12,7 +12,9 @@ import UIKit
 ///
 /// Gestures: one-finger drag pans (with a little inertia), pinch zooms around
 /// the pinch centre (and pans with it), tap selects the nearest object or
-/// clears the selection.
+/// clears the selection. A drag that starts on or near the selected ship
+/// aims an impulse instead of panning (`ImpulseController`): the predicted
+/// path follows the finger and lifting it commits.
 @MainActor
 final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// The time source. The scene drives its frame loop (so stepping and
@@ -20,12 +22,18 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     let time: TimeControlsModel
     /// Past trails, built from the worlds the clock reports.
     private(set) var trailRecorder: TrailRecorder
+    /// The impulse gesture: aim, live preview, commit.
+    let impulse: ImpulseController
 
     /// The world-to-screen transform.
     private(set) var viewCamera: Camera
     /// The selected body, if any (read by later tickets: impulses, frames).
     private(set) var selectedID: BodyID? {
-        didSet { if selectedID != oldValue { onSelectionChange?(selectedID) } }
+        didSet {
+            guard selectedID != oldValue else { return }
+            if let drag = impulse.drag, drag.shipID != selectedID { impulse.cancel() }
+            onSelectionChange?(selectedID)
+        }
     }
     /// Called on the main actor whenever `selectedID` changes.
     var onSelectionChange: ((BodyID?) -> Void)?
@@ -57,6 +65,11 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         static let inertiaDecay = 6.0
         /// A frame gap longer than this (seconds) cancels inertia.
         static let inertiaMaxGap = 0.25
+        /// A drag starting within this many points of the selected ship's
+        /// centre aims an impulse rather than panning (about a fingertip).
+        static let grabRadius = 44.0
+        /// After a commit, the preview fades out over this many seconds.
+        static let afterglowSeconds = 0.6
     }
 
     // Per body, same indices as `world.bodies`.
@@ -70,6 +83,15 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     private let trailLayer = SKNode()
     private let bodyLayer = SKNode()
     private let selectionRing = SKShapeNode()
+    private let prediction = PredictionRenderer()
+    /// How the current one-finger drag is being used (`none`: not at all,
+    /// e.g. the rest of a drag whose impulse a second finger abandoned).
+    private enum DragMode { case none, pan, impulse }
+    private var dragMode = DragMode.none
+    /// Whether the last touch-down landed on the selected ship, decided at
+    /// touch-down before the ship can move away from under the finger. Nil
+    /// when unknown (no single-touch touch-down seen for this drag).
+    private var touchDownOnShip: Bool?
     private var ringRadius = 0.0
 
     private var lastUpdateTime: TimeInterval?
@@ -92,9 +114,11 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         case ship(SKShapeNode)
     }
 
-    init(time: TimeControlsModel, trails: TrailRecorder, size: CGSize = CGSize(width: 390, height: 844)) {
+    init(time: TimeControlsModel, trails: TrailRecorder, impulse: ImpulseController = ImpulseController(),
+         size: CGSize = CGSize(width: 390, height: 844)) {
         self.time = time
         trailRecorder = trails
+        self.impulse = impulse
         viewCamera = Camera(scale: 1)
         super.init(size: size)
         scaleMode = .resizeFill
@@ -111,9 +135,11 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     private func build() {
         starfield.node.zPosition = -10
         trailLayer.zPosition = 0
+        prediction.node.zPosition = 5
         bodyLayer.zPosition = 10
         addChild(starfield.node)
         addChild(trailLayer)
+        addChild(prediction.node)
         addChild(bodyLayer)
         starfield.layout(viewSize: size)
 
@@ -272,22 +298,81 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         return Vec2(Double(p.x), Double(p.y))
     }
 
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        guard touches.count == 1, let touch = touches.first else {
+            touchDownOnShip = nil
+            return
+        }
+        let p = touch.location(in: self)
+        noteTouchDown(at: Vec2(Double(p.x), Double(p.y)))
+    }
+
+    /// Records whether a single-finger touch-down at `point` is on the selected ship.
+    func noteTouchDown(at point: Vec2) {
+        touchDownOnShip = grabsSelectedShip(at: point)
+    }
+
+    /// Whether a drag that started at `start` aims an impulse: the decision
+    /// made at touch-down when there was one (it wins, either way), else a
+    /// hit test of `start` now. Consumes the touch-down decision.
+    func dragAimsImpulse(startingAt start: Vec2) -> Bool {
+        defer { touchDownOnShip = nil }
+        return touchDownOnShip ?? grabsSelectedShip(at: start)
+    }
+
+    /// Whether a drag starting at `point` (scene coordinates) aims an impulse:
+    /// a ship that can thrust is selected and the point is on or near it.
+    func grabsSelectedShip(at point: Vec2) -> Bool {
+        let world = time.clock.world
+        guard let id = selectedID, ImpulseController.canThrust(id, in: world),
+              let i = world.index(of: id), i < screenPositions.count else { return false }
+        return (screenPositions[i] - point).length <= max(Look.grabRadius, screenRadii[i] + HitTest.slop)
+    }
+
     @objc private func handlePan(_ r: UIPanGestureRecognizer) {
         guard let view else { return }
+        // UIKit y points down, the scene's y points up.
+        let t = r.translation(in: view)
+        let translation = Vec2(Double(t.x), -Double(t.y))
         switch r.state {
         case .began:
             panVelocity = .zero
-            userMovedCamera = true
-            clearDebugFocus()
             time.wake()
+            // Where the finger went down: the recognizer begins after some movement.
+            let onShip = dragAimsImpulse(startingAt: scenePoint(r) - translation)
+            if onShip, pinchState == nil, let id = selectedID, impulse.begin(shipID: id, in: time.clock.world) {
+                dragMode = .impulse
+                impulse.move(to: translation)
+            } else {
+                dragMode = .pan
+                userMovedCamera = true
+                clearDebugFocus()
+                r.setTranslation(.zero, in: view)
+                viewCamera.pan(byScreen: translation)
+            }
         case .changed:
-            let t = r.translation(in: view)
-            r.setTranslation(.zero, in: view)
-            // UIKit y points down, the scene's y points up.
-            viewCamera.pan(byScreen: Vec2(Double(t.x), -Double(t.y)))
+            switch dragMode {
+            case .impulse:
+                impulse.move(to: translation)
+            case .pan:
+                r.setTranslation(.zero, in: view)
+                viewCamera.pan(byScreen: translation)
+            case .none:
+                break
+            }
         case .ended:
-            let v = r.velocity(in: view)
-            panVelocity = pinchState == nil ? Vec2(Double(v.x), -Double(v.y)) : .zero
+            if dragMode == .impulse {
+                impulse.move(to: translation)
+                impulse.end(time: time)
+            } else if dragMode == .pan {
+                let v = r.velocity(in: view)
+                panVelocity = pinchState == nil ? Vec2(Double(v.x), -Double(v.y)) : .zero
+            }
+            dragMode = .none
+        case .cancelled, .failed:
+            if dragMode == .impulse { impulse.cancel() }
+            dragMode = .none
         default:
             break
         }
@@ -299,6 +384,11 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             panVelocity = .zero
             userMovedCamera = true
             time.wake()
+            // A second finger abandons an aimed impulse: it becomes a zoom.
+            if dragMode == .impulse {
+                impulse.cancel()
+                dragMode = .none
+            }
             pinchState = (r.scale, scenePoint(r))
         case .changed:
             guard let state = pinchState, r.numberOfTouches >= 2 else { return }
@@ -345,6 +435,8 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         // would force the clock's arrays to copy on its next step.
         let clock = time.clock
         trailRecorder.observe(clock.world, revision: clock.revision)
+        // At most one preview request per frame, from the step just reached.
+        impulse.frame(clock)
 
         // Pan inertia, frame-rate independent. A long gap (back from the
         // background) stops it before it moves anything.
@@ -363,6 +455,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         #endif
 
         render(clock)
+        renderPrediction(clock, now: currentTime)
 
         #if DEBUG
         let maxFPS = Double(view?.window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
@@ -446,6 +539,30 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         updateSelectionRing(world)
     }
 
+    /// The live preview while aiming; after a commit, the last preview fading out.
+    private func renderPrediction(_ clock: SimClock, now: TimeInterval) {
+        let world = clock.world
+        var path: PredictionRenderer.Path?
+        var tether: (from: Vec2, offset: Vec2, strength: Double)?
+        if let drag = impulse.drag, let i = world.index(of: drag.shipID) {
+            if let result = impulse.drawPreview(for: clock) {
+                path = .init(result: result, currentStep: world.step, head: Self.displayPosition(i, clock))
+            }
+            tether = (screenPositions[i], drag.offset, ThrustMapping.curve(drag.offset.length))
+        } else if let glow = impulse.afterglow {
+            impulse.startAfterglow(at: now)
+            let age = now - (glow.since ?? now)
+            if age < Look.afterglowSeconds, glow.result.revision == clock.revision,
+               let i = world.index(of: glow.result.shipID) {
+                path = .init(result: glow.result, currentStep: world.step, head: Self.displayPosition(i, clock),
+                             opacity: 1 - age / Look.afterglowSeconds)
+            } else {
+                impulse.clearAfterglow()
+            }
+        }
+        prediction.update(path: path, tether: tether, camera: viewCamera, viewSize: size)
+    }
+
     private func updateSelectionRing(_ world: World) {
         guard let id = selectedID, let i = world.index(of: id) else {
             selectionRing.isHidden = true
@@ -475,7 +592,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
     /// Screenshot hooks: `-SBFocus <name>` keeps a body centred, `-SBScale <pt
     /// per unit>` sets the zoom, `-SBSelect <name>` selects a body,
-    /// `-SBHideStats YES` hides the frame overlay.
+    /// `-SBHideStats YES` hides the frame overlay, `-SBPause YES` starts
+    /// paused, `-SBThrust direct|slingshot` picks the gesture, `-SBAim dx,dy`
+    /// holds an impulse drag on the selected ship.
     private func applyDebugLaunchArguments() {
         let defaults = UserDefaults.standard
         func id(named key: String) -> BodyID? {
@@ -490,6 +609,18 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         }
         selectedID = id(named: "SBSelect")
         statsLabel.isHidden = defaults.bool(forKey: "SBHideStats")
+        if defaults.bool(forKey: "SBPause") { time.togglePause() }
+        if let name = defaults.string(forKey: "SBThrust"), let style = ThrustStyle(rawValue: name) {
+            impulse.style = style
+        }
+        // `-SBAim "dx,dy"`: hold an impulse drag on the selected ship with this
+        // offset (points, y up), for mid-drag screenshots.
+        if let aim = defaults.string(forKey: "SBAim"), let id = selectedID {
+            let parts = aim.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if parts.count == 2, impulse.begin(shipID: id, in: time.clock.world) {
+                impulse.move(to: Vec2(parts[0], parts[1]))
+            }
+        }
     }
 
     /// Test hooks.
@@ -497,5 +628,6 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     func setCameraForTesting(_ camera: Camera) { viewCamera = camera }
     func setPanVelocityForTesting(_ v: Vec2) { panVelocity = v }
     func renderForTesting() { render(time.clock) }
+    var predictionDotsForTesting: [Vec2] { prediction.dotPositions }
     #endif
 }

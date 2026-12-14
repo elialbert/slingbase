@@ -23,8 +23,13 @@ struct Timeline: Sendable {
 
     let policy: Policy
     private(set) var world: World
-    /// Committed impulses, in commit order (which is also step order).
+    /// Committed impulses, in step order; same-step impulses in commit order.
     private(set) var inputs: [Impulse] = []
+    /// Commit order of each entry of `inputs` (same indices): an increasing
+    /// counter, so undo can take back the latest commit even when an earlier
+    /// commit was aimed at a later step.
+    private var commitSequence: [Int] = []
+    private var nextSequence = 0
     /// Ascending by step; clean (no pending inputs).
     private(set) var snapshots: [World]
     /// The furthest step the world has reached. Below it (after a rewind),
@@ -77,31 +82,76 @@ struct Timeline: Sendable {
 
     // MARK: Inputs
 
-    /// Commits an impulse at the current step. Several can be committed at the
-    /// same step (they apply in commit order). After a rewind, anything logged
-    /// at or after this step is an abandoned future and is dropped: this is
-    /// the alternative future. Throws the engine's error for a bad impulse.
-    mutating func commit(shipID: BodyID, deltaV: Vec2) throws(SimError) {
-        let impulse = Impulse(shipID: shipID, deltaV: deltaV, atStep: world.step)
+    /// Commits an impulse at `step` (default: the current step; a later step
+    /// is allowed, for an impulse aimed slightly ahead while the world runs).
+    /// Several can be committed at the same step (they apply in commit
+    /// order). After a rewind, anything logged at or after the current step
+    /// is an abandoned future and is dropped: this is the alternative future.
+    /// Throws the engine's error for a bad impulse or a past step.
+    mutating func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil) throws(SimError) {
+        let impulse = Impulse(shipID: shipID, deltaV: deltaV, atStep: step ?? world.step)
         var probe = world
         try probe.schedule(impulse)
         if world.step < horizon {
-            inputs.removeAll { $0.atStep >= world.step }
+            let step = world.step
+            removeInputs { $0.atStep >= step }
             horizon = world.step
         }
         snapshots.removeAll { $0.step > world.step }
-        inputs.append(impulse)
+        // After every input due at the same or an earlier step: step order.
+        var at = inputs.count
+        while at > 0, inputs[at - 1].atStep > impulse.atStep { at -= 1 }
+        inputs.insert(impulse, at: at)
+        commitSequence.insert(nextSequence, at: at)
+        nextSequence += 1
+    }
+
+    /// Removes inputs (and their commit-order entries) matching `drop`.
+    private mutating func removeInputs(where drop: (Impulse) -> Bool) {
+        var keptInputs: [Impulse] = []
+        var keptSequence: [Int] = []
+        for (impulse, seq) in zip(inputs, commitSequence) where !drop(impulse) {
+            keptInputs.append(impulse)
+            keptSequence.append(seq)
+        }
+        inputs = keptInputs
+        commitSequence = keptSequence
+    }
+
+    /// Logged inputs that playback applies when advancing over `steps`
+    /// (those due at a step in the range), in application order.
+    func inputs(appliedOver steps: Range<Int>) -> [Impulse] {
+        inputs.filter { steps.contains($0.atStep) }
+    }
+
+    /// The logged inputs that would still be due from the current step on if
+    /// an impulse were committed now, in application order. A preview
+    /// schedules these, then its candidate, on a copy of `world`, so it runs
+    /// exactly what `commit` followed by `advance` will run: earlier commits
+    /// at this same step stay (and apply first); after a rewind, the abandoned
+    /// future that `commit` would drop is left out.
+    var inputsKeptByCommit: [Impulse] {
+        guard world.step >= horizon else { return [] }
+        return inputs.filter { $0.atStep >= world.step }
     }
 
     /// Whether `undo()` would do anything.
     var canUndo: Bool { undoIndex != nil }
 
-    /// The last input at or before the current step and inside kept history.
+    /// The last input inside kept history that is either at or before the
+    /// current step, or committed ahead of it and not yet reached (not the
+    /// replayable future after a rewind).
+    /// Of those, the most recently committed.
     private var undoIndex: Int? {
-        inputs.lastIndex { $0.atStep <= world.step && $0.atStep >= earliestStep }
+        var best: Int?
+        for (i, impulse) in inputs.enumerated()
+        where impulse.atStep >= earliestStep && (impulse.atStep <= world.step || world.step >= horizon) {
+            if best.map({ commitSequence[i] > commitSequence[$0] }) ?? true { best = i }
+        }
+        return best
     }
 
-    /// Removes the last committed impulse (at or before the current step) and
+    /// Removes the last committed impulse (see `undoIndex`) and
     /// re-simulates to the current step without it. Returns false (changing
     /// nothing) if there is none within kept history.
     @discardableResult
@@ -110,6 +160,7 @@ struct Timeline: Sendable {
         let last = inputs[index]
         let target = world.step
         inputs.remove(at: index)
+        commitSequence.remove(at: index)
         snapshots.removeAll { $0.step > last.atStep }
         // Snapshots at or before the input's step don't include its effect.
         var w = snapshots[snapshots.count - 1]
@@ -146,7 +197,7 @@ struct Timeline: Sendable {
         if dropCount > 0 {
             snapshots.removeFirst(dropCount)
             let floor = snapshots[0].step
-            inputs.removeAll { $0.atStep < floor }
+            removeInputs { $0.atStep < floor }
         }
         // Over budget: keep the newest half, halve the density of the rest.
         while snapshots.count > policy.maxSnapshots {

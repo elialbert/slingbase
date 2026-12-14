@@ -92,14 +92,28 @@ struct SimClock: Sendable {
         discontinuity()
     }
 
-    mutating func commit(shipID: BodyID, deltaV: Vec2) throws(SimError) {
-        try timeline.commit(shipID: shipID, deltaV: deltaV)
+    mutating func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil) throws(SimError) {
+        try timeline.commit(shipID: shipID, deltaV: deltaV, atStep: step)
+        inputVersion &+= 1
+    }
+
+    /// Bumped whenever the input log changes (commit, undo), so a preview
+    /// that assumed the old log can be recognised as stale.
+    private(set) var inputVersion = 0
+
+    /// Everything a preview needs to reproduce a commit made now: the world,
+    /// the inputs a commit would keep, and the versions it belongs to.
+    var previewBase: (world: World, inputs: [Impulse], revision: Int, inputVersion: Int) {
+        (timeline.world, timeline.inputsKeptByCommit, revision, inputVersion)
     }
 
     @discardableResult
     mutating func undo() -> Bool {
         let undone = timeline.undo()
-        if undone { discontinuity() }
+        if undone {
+            inputVersion &+= 1
+            discontinuity()
+        }
         return undone
     }
 
