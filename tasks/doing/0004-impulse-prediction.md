@@ -1,7 +1,7 @@
 ---
 id: 0004
 title: Impulse gesture with live trajectory prediction
-owner: eli-desktop/t1c (coordinator t1c)
+owner: slingbase-0004 (worker, coordinator eli-desktop/t1c)
 depends-on: 0003, 0005
 model: opus
 branch: task/0004-impulse-prediction
