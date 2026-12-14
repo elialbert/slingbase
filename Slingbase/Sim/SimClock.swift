@@ -86,7 +86,9 @@ struct SimClock: Sendable {
         if isRewinding {
             accumulator += seconds * Self.rewindMultiplier
             let n = min(Int(accumulator / dt), Self.maxStepsPerFrame)
-            accumulator = 0
+            // Keep the fractional step so scrub speed doesn't depend on frame
+            // rate; at the cap, drop the backlog like forward play does.
+            accumulator = n == Self.maxStepsPerFrame ? 0 : accumulator - Double(n) * dt
             if n > 0 { timeline.rewind(to: max(timeline.earliestStep, timeline.step - n)) }
             return []
         }

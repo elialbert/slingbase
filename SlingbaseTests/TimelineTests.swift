@@ -267,6 +267,36 @@ struct SimClockTests {
         #expect(c.world == ref)
     }
 
+    /// Rewinds for exactly one second of frames and returns the steps scrubbed.
+    static func scrubbed(frames: [Double]) -> Int {
+        var c = clock()
+        c.faster(); c.faster(); c.faster(); c.faster()   // 16×, to build history quickly
+        for _ in 0..<40 { c.update(frameSeconds: 0.1) }
+        let start = c.world.step
+        c.beginRewind()
+        for f in frames { c.update(frameSeconds: f) }
+        return start - c.world.step
+    }
+
+    @Test func rewindSpeedIsIndependentOfFrameRate() {
+        // 1 s of rewinding at 4× is 480 steps, however the second is sliced.
+        // Binary fractions keep the frame sums exact; ±1 step covers the
+        // fractional step left in the accumulator.
+        let slicings: [[Double]] = [
+            Array(repeating: 1.0 / 30, count: 30),
+            Array(repeating: 1.0 / 60, count: 60),
+            Array(repeating: 1.0 / 120, count: 120),
+            Array(repeating: 1.0 / 128, count: 128),
+            // Jitter: uneven frames summing to one second.
+            Array(repeating: [1.0 / 32, 1.0 / 128, 1.0 / 64, 1.0 / 128] as [Double], count: 16).flatMap { $0 },
+        ]
+        for frames in slicings {
+            #expect(abs(frames.reduce(0, +) - 1) < 1e-12)
+            let steps = Self.scrubbed(frames: frames)
+            #expect(abs(steps - 480) <= 1, "\(frames.count) frames scrubbed \(steps)")
+        }
+    }
+
     @Test func jumpBackMovesBackByGameSeconds() {
         var c = Self.clock()
         for _ in 0..<60 { c.update(frameSeconds: 1.0 / 60) }
