@@ -29,12 +29,27 @@ struct PreviewRequest: Equatable, Sendable {
     var shipID: BodyID { candidate.shipID }
     var step: Int { candidate.atStep }
 
-    /// Whether two requests would compute the same thing (cheap: no world compare).
-    func sameWork(as other: PreviewRequest) -> Bool {
-        step == other.step && revision == other.revision && candidate == other.candidate
-            && keptInputs == other.keptInputs && horizonSteps == other.horizonSteps
-            && sampleEvery == other.sampleEvery
+    /// What identifies this request's outcome without comparing worlds: within
+    /// one clock revision, the world at a given step is fixed, so step +
+    /// revision + inputs + candidate (+ sampling) pin the result.
+    var key: PreviewKey {
+        PreviewKey(candidate: candidate, keptInputs: keptInputs, revision: revision,
+                   horizonSteps: horizonSteps, sampleEvery: sampleEvery)
     }
+
+    /// Whether two requests would compute the same thing (cheap: no world compare).
+    func sameWork(as other: PreviewRequest) -> Bool { key == other.key }
+}
+
+/// The full identity of a preview: application step, Δv, ship, the inputs it
+/// assumed, the clock revision and the sampling. A preview is valid for a
+/// drag only when its key equals the key of the request the drag makes now.
+struct PreviewKey: Equatable, Sendable {
+    let candidate: Impulse
+    let keptInputs: [Impulse]
+    let revision: Int
+    let horizonSteps: Int
+    let sampleEvery: Int
 }
 
 /// A computed preview: the ship's predicted path, cut where it crashes, plus
@@ -48,15 +63,17 @@ struct PreviewResult: Equatable, Sendable {
         let position: Vec2
     }
 
-    let shipID: BodyID
-    let revision: Int
+    /// The request this preview was computed for.
+    let key: PreviewKey
+    var shipID: BodyID { key.candidate.shipID }
+    var revision: Int { key.revision }
+    /// The Δv this preview was computed for.
+    var deltaV: Vec2 { key.candidate.deltaV }
     /// Step of each sample; the first is the request's step.
     let steps: [Int]
     /// The ship's predicted position at each of `steps`.
     let positions: [Vec2]
     let markers: [Marker]
-    /// The Δv this preview was computed for.
-    let deltaV: Vec2
 
     var startStep: Int { steps.first ?? 0 }
     var horizonEnd: Int { steps.last ?? 0 }
@@ -98,8 +115,7 @@ struct PreviewResult: Equatable, Sendable {
                 break
             }
         }
-        return PreviewResult(shipID: r.shipID, revision: r.revision, steps: steps, positions: positions,
-                             markers: markers, deltaV: r.candidate.deltaV)
+        return PreviewResult(key: r.key, steps: steps, positions: positions, markers: markers)
     }
 }
 

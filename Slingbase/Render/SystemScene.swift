@@ -88,9 +88,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// e.g. the rest of a drag whose impulse a second finger abandoned).
     private enum DragMode { case none, pan, impulse }
     private var dragMode = DragMode.none
-    /// Whether the last touch-down landed on the selected ship (decided at
-    /// touch-down, before the ship can move away from under the finger).
-    private var touchDownOnShip = false
+    /// Whether the last touch-down landed on the selected ship, decided at
+    /// touch-down before the ship can move away from under the finger. Nil
+    /// when unknown (no single-touch touch-down seen for this drag).
+    private var touchDownOnShip: Bool?
     private var ringRadius = 0.0
 
     private var lastUpdateTime: TimeInterval?
@@ -299,9 +300,25 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        guard touches.count == 1, let touch = touches.first else { return }
+        guard touches.count == 1, let touch = touches.first else {
+            touchDownOnShip = nil
+            return
+        }
         let p = touch.location(in: self)
-        touchDownOnShip = grabsSelectedShip(at: Vec2(Double(p.x), Double(p.y)))
+        noteTouchDown(at: Vec2(Double(p.x), Double(p.y)))
+    }
+
+    /// Records whether a single-finger touch-down at `point` is on the selected ship.
+    func noteTouchDown(at point: Vec2) {
+        touchDownOnShip = grabsSelectedShip(at: point)
+    }
+
+    /// Whether a drag that started at `start` aims an impulse: the decision
+    /// made at touch-down when there was one (it wins, either way), else a
+    /// hit test of `start` now. Consumes the touch-down decision.
+    func dragAimsImpulse(startingAt start: Vec2) -> Bool {
+        defer { touchDownOnShip = nil }
+        return touchDownOnShip ?? grabsSelectedShip(at: start)
     }
 
     /// Whether a drag starting at `point` (scene coordinates) aims an impulse:
@@ -323,9 +340,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             panVelocity = .zero
             time.wake()
             // Where the finger went down: the recognizer begins after some movement.
-            let start = scenePoint(r) - translation
-            let onShip = touchDownOnShip || grabsSelectedShip(at: start)
-            touchDownOnShip = false
+            let onShip = dragAimsImpulse(startingAt: scenePoint(r) - translation)
             if onShip, pinchState == nil, let id = selectedID, impulse.begin(shipID: id, in: time.clock.world) {
                 dragMode = .impulse
                 impulse.move(to: translation)
@@ -349,8 +364,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         case .ended:
             if dragMode == .impulse {
                 impulse.move(to: translation)
-                // Frame time, so the afterglow fades on the scene's clock.
-                impulse.end(time: time, now: lastUpdateTime ?? 0)
+                impulse.end(time: time)
             } else if dragMode == .pan {
                 let v = r.velocity(in: view)
                 panVelocity = pinchState == nil ? Vec2(Double(v.x), -Double(v.y)) : .zero
@@ -531,12 +545,13 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         var path: PredictionRenderer.Path?
         var tether: (from: Vec2, offset: Vec2, strength: Double)?
         if let drag = impulse.drag, let i = world.index(of: drag.shipID) {
-            if let result = impulse.preview(for: clock) {
+            if let result = impulse.displayPreview(for: clock) {
                 path = .init(result: result, currentStep: world.step, head: Self.displayPosition(i, clock))
             }
             tether = (screenPositions[i], drag.offset, ThrustMapping.curve(drag.offset.length))
         } else if let glow = impulse.afterglow {
-            let age = now - glow.since
+            impulse.startAfterglow(at: now)
+            let age = now - (glow.since ?? now)
             if age < Look.afterglowSeconds, glow.result.revision == clock.revision,
                let i = world.index(of: glow.result.shipID) {
                 path = .init(result: glow.result, currentStep: world.step, head: Self.displayPosition(i, clock),
