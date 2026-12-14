@@ -1,10 +1,10 @@
 ---
 id: 0002
 title: SlingCore simulation engine
-owner: TBD
+owner: claude-opus (coordinator t1c)
 depends-on: 0001
 model: opus
-branch: TBD
+branch: task/0002-simulation-engine
 ---
 
 # 0002 — Simulation engine
