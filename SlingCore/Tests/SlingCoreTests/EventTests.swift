@@ -67,15 +67,15 @@ struct EventTests {
         let star = Fixture.pinnedStar()
         let p = Scenario.circularOrbit(around: star, radius: 50, config: config)
         let planet = Body.massive(id: Fixture.planet, position: p.position, velocity: p.velocity, mass: 5, radius: 2)
-        // Ship starts inside the planet: crashes on the first step.
+        // Ship starts inside the planet: crashes at step 0, before any force acts.
         let ship = Body.ship(id: Fixture.ship, position: p.position + Vec2(0.5, 0), velocity: p.velocity)
         var world = try World(config: config, bodies: [star, planet, ship])
         try world.schedule(Impulse(shipID: Fixture.ship, deltaV: Vec2(5, 0), atStep: 30))
         let events = try world.advance(steps: 1)
-        #expect(events == [Event(step: 1, kind: .collision(body: Fixture.ship, with: Fixture.planet))])
+        #expect(events == [Event(step: 0, kind: .collision(body: Fixture.ship, with: Fixture.planet))])
         let crash = try #require(world.body(Fixture.ship)?.crash)
-        // On the surface (radius 2), along the line of contact (+x); the ship
-        // drifted one step first, so allow rounding in the normalisation.
+        // On the surface (radius 2), along the line of contact (+x); allow
+        // rounding in the normalisation.
         #expect(abs(crash.offset.length - 2) < 1e-12)
         #expect(abs(crash.offset.y) < 1e-6 && crash.offset.x > 0)
 
@@ -116,5 +116,78 @@ struct EventTests {
         let ship = world.body(Fixture.ship)!
         #expect(ship.position.x.isFinite && ship.position.y.isFinite)
         #expect(ship.crash?.offset == Vec2(2, 0))
+    }
+
+    // MARK: Review regressions (PR #2)
+
+    /// A stationary ship deep inside a heavy planet must crash before any
+    /// force is integrated (it used to be flung out by a ~1e9 acceleration
+    /// and never reported).
+    @Test func initialOverlapCrashesBeforeForceIntegration() throws {
+        let planet = Body.massive(id: Fixture.planet, position: .zero, mass: 1000, radius: 2, pinned: true)
+        var world = try World(bodies: [planet, .ship(id: Fixture.ship, position: Vec2(0.01, 0))])
+        let events = try world.advance(steps: 100)
+        #expect(events == [Event(step: 0, kind: .collision(body: Fixture.ship, with: Fixture.planet))])
+        let ship = world.body(Fixture.ship)!
+        let crash = try #require(ship.crash)
+        #expect(crash.step == 0)
+        #expect(abs(crash.offset.x - 2) < 1e-12 && crash.offset.y == 0)
+        #expect(ship.position == crash.offset)  // still on the surface 100 steps later
+        #expect(ship.velocity == .zero)
+    }
+
+    /// A fast ship that would jump clean over a planet in one step (4 units
+    /// per step past a radius-1 planet) is caught by the swept test.
+    @Test func fastShipCannotTunnelThroughPlanet() throws {
+        let config = Config(gravitationalConstant: 0, dt: 0.125)
+        let planet = Body.massive(id: Fixture.planet, position: .zero, mass: 1, radius: 1)
+        var world = try World(config: config, bodies: [planet, .ship(id: Fixture.ship, position: Vec2(-2, 0), velocity: Vec2(32, 0))])
+        let events = try world.advance(steps: 3)
+        // End of step 1 would be x = 2 (outside), but the segment −2 → 2
+        // touches the surface at x = −1 (t = 1/4).
+        #expect(events == [Event(step: 1, kind: .collision(body: Fixture.ship, with: Fixture.planet))])
+        let ship = world.body(Fixture.ship)!
+        #expect(ship.crash == Body.Crash(body: Fixture.planet, step: 1, offset: Vec2(-1, 0)))
+        #expect(ship.position == Vec2(-1, 0))
+    }
+
+    /// A moving planet sweeping over a slow ship is caught too (relative motion).
+    @Test func fastPlanetCannotTunnelThroughShip() throws {
+        let config = Config(gravitationalConstant: 0, dt: 0.125)
+        let planet = Body.massive(id: Fixture.planet, position: Vec2(2, 0), velocity: Vec2(-32, 0), mass: 1, radius: 1)
+        var world = try World(config: config, bodies: [planet, .ship(id: Fixture.ship, position: .zero)])
+        let events = try world.advance(steps: 1)
+        #expect(events == [Event(step: 1, kind: .collision(body: Fixture.ship, with: Fixture.planet))])
+        // The planet moves −x, so the ship meets its leading (−x) face; the
+        // planet ends the step at x = −2 and carries the ship to x = −3.
+        #expect(world.body(Fixture.ship)?.crash?.offset == Vec2(-1, 0))
+        #expect(world.pos(Fixture.ship) == Vec2(-3, 0))
+    }
+
+    /// Near-zero (subnormal) separation from a radius-0 massive body: the
+    /// force denominator d²·d would underflow to 0 and give inf/NaN; the
+    /// minimumForceDistance clamp keeps everything finite.
+    @Test func nearZeroSeparationForceStaysFinite() throws {
+        let point = Body.massive(id: Fixture.star, position: .zero, mass: 1000, radius: 0, pinned: true)
+        var world = try World(bodies: [point, .ship(id: Fixture.ship, position: Vec2(1e-160, 0))])
+        try world.advance(steps: 5)
+        let ship = world.body(Fixture.ship)!
+        #expect(ship.position.x.isFinite && ship.position.y.isFinite)
+        #expect(ship.velocity.x.isFinite && ship.velocity.y.isFinite)
+    }
+
+    /// The pending closest approach is reported even when the minimum is the
+    /// last sample inside the zone (one-sample encounter).
+    @Test func closestApproachReportedOnExit() throws {
+        let config = Config(gravitationalConstant: 0, dt: 1, closeEncounterFactor: 4)
+        let planet = Body.massive(id: Fixture.planet, position: .zero, mass: 1, radius: 1, pinned: true)
+        var world = try World(config: config, bodies: [planet, .ship(id: Fixture.ship, position: Vec2(-5, 2), velocity: Vec2(5, 0))])
+        let events = try world.advance(steps: 4)
+        // x: −5, 0, 5 → only step 1 (d = 2) is inside the zone of radius 4.
+        #expect(events == [
+            Event(step: 1, kind: .encounterBegan(ship: Fixture.ship, body: Fixture.planet, distance: 2)),
+            Event(step: 1, kind: .closestApproach(ship: Fixture.ship, body: Fixture.planet, distance: 2)),
+            Event(step: 2, kind: .encounterEnded(ship: Fixture.ship, body: Fixture.planet)),
+        ])
     }
 }

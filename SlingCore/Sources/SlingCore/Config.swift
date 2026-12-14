@@ -25,16 +25,24 @@ public struct Config: Equatable, Sendable {
     /// turns encounter events off.
     public var closeEncounterFactor: Double
 
+    /// Floor on the distance used in the force law, so a near-zero separation
+    /// (a radius-0 body passing through another's centre) can't produce an
+    /// infinite or NaN acceleration. Far below any collision radius, so it
+    /// never changes normal play.
+    public var minimumForceDistance: Double
+
     public init(
         gravitationalConstant: Double = 1,
         dt: Double = 1.0 / 120.0,
         softening: Double = 0,
-        closeEncounterFactor: Double = 4
+        closeEncounterFactor: Double = 4,
+        minimumForceDistance: Double = 1e-6
     ) {
         self.gravitationalConstant = gravitationalConstant
         self.dt = dt
         self.softening = softening
         self.closeEncounterFactor = closeEncounterFactor
+        self.minimumForceDistance = minimumForceDistance
     }
 
     /// The configuration the app uses: G = 1, 120 steps per game second,
@@ -52,6 +60,9 @@ public struct Config: Equatable, Sendable {
         guard softening.isFinite, softening >= 0 else { throw .invalidConfig("softening must be finite and ≥ 0") }
         guard closeEncounterFactor.isFinite, closeEncounterFactor >= 0 else {
             throw .invalidConfig("closeEncounterFactor must be finite and ≥ 0")
+        }
+        guard minimumForceDistance.isFinite, minimumForceDistance > 0 else {
+            throw .invalidConfig("minimumForceDistance must be finite and > 0")
         }
     }
 }

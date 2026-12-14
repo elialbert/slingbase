@@ -3,14 +3,19 @@
 ///
 /// ## Step (kick–drift–kick leapfrog)
 /// Advancing from step `n` to `n + 1`:
+/// 0. Any free ship already touching a massive body (e.g. created inside a
+///    planet) crashes now, reported at step `n`, before any force acts on it.
 /// 1. Impulses due at step `n` are applied (see `Impulse`).
 /// 2. Opening half kick `v += a·dt/2`, then drift `x += v·dt`, for every free body.
 /// 3. Accelerations are recomputed at the new positions, summed over massive
 ///    bodies in ascending id order; the result is cached for the next step's
 ///    opening kick (one force evaluation per step).
 /// 4. Closing half kick `v += a·dt/2`. The world is now at step `n + 1`.
-/// 5. Crashed ships are moved to their host body; collisions and close
-///    encounters are detected and reported for step `n + 1`.
+/// 5. Crashed ships are moved to their host body. Ship collisions are found
+///    by sweeping each ship's straight segment, relative to each massive
+///    body, across the step (so fast ships can't tunnel through a planet);
+///    the earliest contact wins. Collisions and close encounters are
+///    reported for step `n + 1`.
 ///
 /// Nothing in a step reads the clock, random numbers, or an unordered
 /// collection, and there is no concurrency inside a step.
@@ -25,6 +30,8 @@ public struct World: Equatable, Sendable {
 
     /// Acceleration of each body (same indices as `bodies`) at its current position.
     var accelerations: [Vec2]
+    /// Positions at the start of the current step (for swept collisions).
+    var startPositions: [Vec2]
     let massiveIndices: [Int]
     let shipIndices: [Int]
     /// Close-encounter tracking, `shipIndices.count × massiveIndices.count`, row per ship.
@@ -51,6 +58,7 @@ public struct World: Equatable, Sendable {
         massiveIndices = sorted.indices.filter { sorted[$0].kind == .massive }
         shipIndices = sorted.indices.filter { sorted[$0].kind == .ship }
         accelerations = Array(repeating: .zero, count: sorted.count)
+        startPositions = sorted.map(\.position)
         encounters = Array(repeating: EncounterState(), count: shipIndices.count * massiveIndices.count)
         contacts = Array(repeating: false, count: massiveIndices.count * massiveIndices.count)
         computeAccelerations()
@@ -111,7 +119,9 @@ public struct World: Equatable, Sendable {
 
     /// One fixed step. See the type's documentation for the exact order.
     mutating func stepOnce(events: inout [Event]) {
+        resolveOverlaps(events: &events)
         applyDueInputs(events: &events)
+        for i in bodies.indices { startPositions[i] = bodies[i].position }
 
         let dt = config.dt
         let halfDt = dt * 0.5
@@ -151,6 +161,8 @@ public struct World: Equatable, Sendable {
     mutating func computeAccelerations() {
         let g = config.gravitationalConstant
         let eps2 = config.softening * config.softening
+        let minD = config.minimumForceDistance
+        let minD2 = minD * minD
         for i in bodies.indices {
             guard bodies[i].isFree else {
                 accelerations[i] = .zero
@@ -161,9 +173,12 @@ public struct World: Equatable, Sendable {
             for j in massiveIndices where j != i {
                 let q = bodies[j].position
                 let dx = q.x - p.x, dy = q.y - p.y
-                let d2 = dx * dx + dy * dy + eps2
-                // Coincident centres with no softening: no defined direction, no force.
-                guard d2 > 0 else { continue }
+                let raw2 = dx * dx + dy * dy
+                // Coincident centres: no defined direction, no force.
+                guard raw2 > 0 else { continue }
+                // Below minimumForceDistance the distance is clamped, so a
+                // near-zero separation can't make the force inf/NaN.
+                let d2 = max(raw2 + eps2, minD2)
                 let s = g * bodies[j].mass / (d2 * d2.squareRoot())
                 ax += s * dx
                 ay += s * dy
@@ -181,20 +196,68 @@ public struct World: Equatable, Sendable {
         }
     }
 
+    /// Ships touching a massive body at the start of a step crash before
+    /// any force is applied (a ship created inside a planet would otherwise
+    /// feel an enormous force and be flung out before collision detection).
+    private mutating func resolveOverlaps(events: inout [Event]) {
+        for s in shipIndices where bodies[s].crash == nil {
+            for b in massiveIndices {
+                let rel = bodies[s].position - bodies[b].position
+                let contact = bodies[s].radius + bodies[b].radius
+                if rel.lengthSquared <= contact * contact {
+                    crash(ship: s, into: b, direction: rel, contact: contact)
+                    events.append(Event(step: step, kind: .collision(body: bodies[s].id, with: bodies[b].id)))
+                    break
+                }
+            }
+        }
+    }
+
+    /// Earliest fraction `t` ∈ [0, 1] of the step at which the ship–body
+    /// separation, moving linearly from `rel0` to `rel1`, reaches `contact`;
+    /// nil if it doesn't. The direction of contact is returned too.
+    private static func sweptContact(rel0: Vec2, rel1: Vec2, contact: Double) -> (t: Double, direction: Vec2)? {
+        let r2 = contact * contact
+        if rel0.lengthSquared <= r2 { return (0, rel0) }
+        let d = rel1 - rel0
+        let a = d.lengthSquared
+        if a > 0 {
+            let b = 2 * rel0.dot(d)
+            let c = rel0.lengthSquared - r2
+            let disc = b * b - 4 * a * c
+            if b < 0, disc >= 0 {
+                let t = (-b - disc.squareRoot()) / (2 * a)
+                if t >= 0, t <= 1 { return (t, rel0 + d * t) }
+            }
+        }
+        // Rounding can put the root just past 1 although the end point touches.
+        if rel1.lengthSquared <= r2 { return (1, rel1) }
+        return nil
+    }
+
     private mutating func detectShipEvents(events: inout [Event]) {
         let factor = config.closeEncounterFactor
         let m = massiveIndices.count
         for (row, s) in shipIndices.enumerated() where bodies[s].crash == nil {
-            for (col, b) in massiveIndices.enumerated() {
-                let rel = bodies[s].position - bodies[b].position
-                let d = rel.length
+            // Collisions: earliest swept contact; ties go to the lower id.
+            var hit: (t: Double, body: Int, direction: Vec2)?
+            for b in massiveIndices {
+                let rel0 = startPositions[s] - startPositions[b]
+                let rel1 = bodies[s].position - bodies[b].position
                 let contact = bodies[s].radius + bodies[b].radius
-                if d <= contact {
-                    crash(ship: s, into: b, rel: rel, distance: d, contact: contact)
-                    events.append(Event(step: step, kind: .collision(body: bodies[s].id, with: bodies[b].id)))
-                    break
+                if let c = Self.sweptContact(rel0: rel0, rel1: rel1, contact: contact), c.t < (hit?.t ?? .infinity) {
+                    hit = (c.t, b, c.direction)
                 }
-                guard factor > 0 else { continue }
+            }
+            if let hit {
+                crash(ship: s, into: hit.body, direction: hit.direction, contact: bodies[s].radius + bodies[hit.body].radius)
+                events.append(Event(step: step, kind: .collision(body: bodies[s].id, with: bodies[hit.body].id)))
+                continue
+            }
+
+            guard factor > 0 else { continue }
+            for (col, b) in massiveIndices.enumerated() {
+                let d = (bodies[s].position - bodies[b].position).length
                 let k = row * m + col
                 var state = encounters[k]
                 if d < bodies[b].radius * factor {
@@ -208,6 +271,11 @@ public struct World: Equatable, Sendable {
                     }
                     state.distance = d
                 } else if state.distance != .infinity {
+                    // Leaving while still approaching: the last sample inside
+                    // was the closest.
+                    if !state.receding {
+                        events.append(Event(step: step - 1, kind: .closestApproach(ship: bodies[s].id, body: bodies[b].id, distance: state.distance)))
+                    }
                     events.append(Event(step: step, kind: .encounterEnded(ship: bodies[s].id, body: bodies[b].id)))
                     state = EncounterState()
                 }
@@ -216,10 +284,11 @@ public struct World: Equatable, Sendable {
         }
     }
 
-    /// Marks ship `s` crashed on body `b`: it sits on `b`'s surface along the
-    /// line of contact (straight "east" if the centres coincide).
-    private mutating func crash(ship s: Int, into b: Int, rel: Vec2, distance d: Double, contact: Double) {
-        let dir = d > 0 ? rel * (1 / d) : Vec2(1, 0)
+    /// Marks ship `s` crashed on body `b`: it sits on `b`'s surface along
+    /// `direction` (the line of contact; straight "east" if that is zero).
+    private mutating func crash(ship s: Int, into b: Int, direction: Vec2, contact: Double) {
+        let len = direction.length
+        let dir = len > 0 ? direction * (1 / len) : Vec2(1, 0)
         let offset = dir * contact
         bodies[s].crash = Body.Crash(body: bodies[b].id, step: step, offset: offset)
         bodies[s].position = bodies[b].position + offset
