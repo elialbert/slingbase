@@ -33,6 +33,8 @@ targets:
       path: Slingbase/Info.plist
       properties:
         CFBundleDisplayName: slingbase
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen:
           UIColorName: ""
         UIStatusBarHidden: true
