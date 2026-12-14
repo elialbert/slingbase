@@ -25,6 +25,11 @@ struct Timeline: Sendable {
     private(set) var world: World
     /// Committed impulses, in step order; same-step impulses in commit order.
     private(set) var inputs: [Impulse] = []
+    /// Commit order of each entry of `inputs` (same indices): an increasing
+    /// counter, so undo can take back the latest commit even when an earlier
+    /// commit was aimed at a later step.
+    private var commitSequence: [Int] = []
+    private var nextSequence = 0
     /// Ascending by step; clean (no pending inputs).
     private(set) var snapshots: [World]
     /// The furthest step the world has reached. Below it (after a rewind),
@@ -88,7 +93,8 @@ struct Timeline: Sendable {
         var probe = world
         try probe.schedule(impulse)
         if world.step < horizon {
-            inputs.removeAll { $0.atStep >= world.step }
+            let step = world.step
+            removeInputs { $0.atStep >= step }
             horizon = world.step
         }
         snapshots.removeAll { $0.step > world.step }
@@ -96,6 +102,26 @@ struct Timeline: Sendable {
         var at = inputs.count
         while at > 0, inputs[at - 1].atStep > impulse.atStep { at -= 1 }
         inputs.insert(impulse, at: at)
+        commitSequence.insert(nextSequence, at: at)
+        nextSequence += 1
+    }
+
+    /// Removes inputs (and their commit-order entries) matching `drop`.
+    private mutating func removeInputs(where drop: (Impulse) -> Bool) {
+        var keptInputs: [Impulse] = []
+        var keptSequence: [Int] = []
+        for (impulse, seq) in zip(inputs, commitSequence) where !drop(impulse) {
+            keptInputs.append(impulse)
+            keptSequence.append(seq)
+        }
+        inputs = keptInputs
+        commitSequence = keptSequence
+    }
+
+    /// Logged inputs that playback applies when advancing over `steps`
+    /// (those due at a step in the range), in application order.
+    func inputs(appliedOver steps: Range<Int>) -> [Impulse] {
+        inputs.filter { steps.contains($0.atStep) }
     }
 
     /// The logged inputs that would still be due from the current step on if
@@ -115,8 +141,14 @@ struct Timeline: Sendable {
     /// The last input inside kept history that is either at or before the
     /// current step, or committed ahead of it and not yet reached (not the
     /// replayable future after a rewind).
+    /// Of those, the most recently committed.
     private var undoIndex: Int? {
-        inputs.lastIndex { $0.atStep >= earliestStep && ($0.atStep <= world.step || world.step >= horizon) }
+        var best: Int?
+        for (i, impulse) in inputs.enumerated()
+        where impulse.atStep >= earliestStep && (impulse.atStep <= world.step || world.step >= horizon) {
+            if best.map({ commitSequence[i] > commitSequence[$0] }) ?? true { best = i }
+        }
+        return best
     }
 
     /// Removes the last committed impulse (see `undoIndex`) and
@@ -128,6 +160,7 @@ struct Timeline: Sendable {
         let last = inputs[index]
         let target = world.step
         inputs.remove(at: index)
+        commitSequence.remove(at: index)
         snapshots.removeAll { $0.step > last.atStep }
         // Snapshots at or before the input's step don't include its effect.
         var w = snapshots[snapshots.count - 1]
@@ -164,7 +197,7 @@ struct Timeline: Sendable {
         if dropCount > 0 {
             snapshots.removeFirst(dropCount)
             let floor = snapshots[0].step
-            inputs.removeAll { $0.atStep < floor }
+            removeInputs { $0.atStep < floor }
         }
         // Over budget: keep the newest half, halve the density of the rest.
         while snapshots.count > policy.maxSnapshots {

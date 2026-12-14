@@ -215,6 +215,25 @@ extension TimelineTests {
         #expect(throws: SimError.self) { try v.commit(shipID: Self.ship, deltaV: Self.kick, atStep: 99) }
     }
 
+    /// Regression (PR7 review round 3, P2): undo takes back the latest
+    /// commit even when an earlier commit was aimed at a later step.
+    @Test func undoFollowsCommitOrderNotStepOrder() throws {
+        var t = Self.makeTimeline(.init(snapshotInterval: 50))
+        t.advance(steps: 100)
+        let a = Impulse(shipID: Self.ship, deltaV: Self.kick, atStep: 106)
+        let b = Impulse(shipID: Self.ship, deltaV: Vec2(0, 1), atStep: 100)
+        try t.commit(shipID: a.shipID, deltaV: a.deltaV, atStep: a.atStep)
+        try t.commit(shipID: b.shipID, deltaV: b.deltaV, atStep: b.atStep)
+        #expect(t.inputs == [b, a])                  // step order
+        let first = t.undo(); #expect(first)
+        #expect(t.inputs == [a])                     // B, the latest commit, went first
+        t.advance(steps: 20)
+        #expect(t.world == (try Self.reference(impulses: [a], to: 120)))
+        let second = t.undo(); #expect(second)
+        #expect(t.inputs.isEmpty)
+        #expect(t.world == (try Self.reference(impulses: [], to: 120)))
+    }
+
     @Test func commitsStayInStepOrder() throws {
         var t = Self.makeTimeline()
         t.advance(steps: 10)
