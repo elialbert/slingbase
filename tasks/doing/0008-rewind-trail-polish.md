@@ -1,10 +1,10 @@
 ---
 id: 0008
 title: Rewind and trail polish (parked review findings)
-owner: TBD
+owner: eli-desktop/t1c (coordinator t1c)
 depends-on: 0006
 model: sonnet
-branch: TBD
+branch: task/0008-rewind-trail-polish
 ---
 
 # 0008 — Rewind and trail polish
