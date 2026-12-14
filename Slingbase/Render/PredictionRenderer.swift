@@ -24,6 +24,10 @@ final class PredictionRenderer {
         static let fadeExponent = 1.4
         /// Most dots drawn (the rest of a very long on-screen path is left off).
         static let maxDots = 900
+        /// Most dot positions visited per frame, drawn or faded out. Segments
+        /// are clipped to the view first, so only on-screen spans are walked;
+        /// this bounds the rest (e.g. a path doubling back over the screen).
+        static let maxDotAttempts = 2 * maxDots
         /// Encounter rings: radius in points; collision rings are a muted red.
         static let approachRadius = 4.0
         static let collisionRadius = 6.5
@@ -111,6 +115,22 @@ final class PredictionRenderer {
         var opacity = 1.0
     }
 
+    /// Liang–Barsky: the parameter range [t0, t1] ⊆ [0, 1] of the segment
+    /// `a + d·t` inside the rectangle |x| ≤ halfW, |y| ≤ halfH, or nil.
+    static func clip(_ a: Vec2, _ d: Vec2, halfW: Double, halfH: Double) -> (Double, Double)? {
+        var t0 = 0.0, t1 = 1.0
+        // One boundary: inside where p·t ≤ q. False if the segment misses it.
+        func edge(_ p: Double, _ q: Double) -> Bool {
+            if p == 0 { return q >= 0 }
+            let t = q / p
+            if p < 0 { t0 = max(t0, t) } else { t1 = min(t1, t) }
+            return t0 <= t1
+        }
+        guard edge(-d.x, a.x + halfW), edge(d.x, halfW - a.x),
+              edge(-d.y, a.y + halfH), edge(d.y, halfH - a.y) else { return nil }
+        return (t0, t1)
+    }
+
     /// Lays out the preview for this frame. `tether` is the ship's screen
     /// position and the drag offset (points), or nil for none.
     func update(path: Path?, tether t: (from: Vec2, offset: Vec2, strength: Double)?,
@@ -133,31 +153,29 @@ final class PredictionRenderer {
 
             var a = camera.worldToScreen(path.head)
             var aStep = base
+            // Distance along the path from `a` to the next dot: the dot rhythm
+            // runs along the whole path, on screen or not.
             var untilDot = Look.dotSpacing * 0.5
-            while k < r.steps.count, used < dots.count {
+            var attempts = 0
+            while k < r.steps.count, used < dots.count, attempts < Look.maxDotAttempts {
                 let b = camera.worldToScreen(r.positions[k])
                 let bStep = Double(r.steps[k])
                 let d = b - a
                 let len = d.length
-                let offscreen = max(a.x, b.x) < -halfW || min(a.x, b.x) > halfW
-                    || max(a.y, b.y) < -halfH || min(a.y, b.y) > halfH
-                if !len.isFinite {
-                    break
-                } else if offscreen || len == 0 {
-                    // Keep the dot rhythm without visiting every dot.
-                    if len > untilDot {
-                        untilDot = Look.dotSpacing - (len - untilDot).truncatingRemainder(dividingBy: Look.dotSpacing)
-                    } else {
-                        untilDot -= len
-                    }
-                } else {
+                guard len.isFinite else { break }
+                if len > 0, let (t0, t1) = Self.clip(a, d, halfW: halfW, halfH: halfH) {
+                    // Only dots inside the clipped span [t0, t1] are visited:
+                    // the first one at or after t0 on the rhythm.
+                    let from = t0 * len, to = t1 * len
                     var at = untilDot
-                    while at <= len, used < dots.count {
+                    if at < from { at += ((from - at) / Look.dotSpacing).rounded(.up) * Look.dotSpacing }
+                    while at <= to, used < dots.count, attempts < Look.maxDotAttempts {
+                        attempts += 1
                         let f = at / len
                         let p = a + d * f
                         let ahead = (aStep + (bStep - aStep) * f - base) / horizon
                         let alpha = Look.peakAlpha * path.opacity * Foundation.pow(max(0, 1 - ahead), Look.fadeExponent)
-                        if alpha >= 0.01, abs(p.x) <= halfW, abs(p.y) <= halfH {
+                        if alpha >= 0.01 {
                             let s = dots[used]
                             used += 1
                             s.isHidden = false
@@ -167,7 +185,12 @@ final class PredictionRenderer {
                         }
                         at += Look.dotSpacing
                     }
-                    untilDot = at - len
+                }
+                // Advance the rhythm past this segment arithmetically.
+                if len > untilDot {
+                    untilDot = Look.dotSpacing - (len - untilDot).truncatingRemainder(dividingBy: Look.dotSpacing)
+                } else {
+                    untilDot -= len
                 }
                 a = b
                 aStep = bStep
