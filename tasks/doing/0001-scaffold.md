@@ -1,10 +1,10 @@
 ---
 id: 0001
 title: Scaffold the app, SlingCore package and CI
-owner: TBD
+owner: claude-sonnet (coordinator t1c)
 depends-on: none
 model: sonnet
-branch: TBD
+branch: task/0001-scaffold
 ---
 
 # 0001 — Scaffold
