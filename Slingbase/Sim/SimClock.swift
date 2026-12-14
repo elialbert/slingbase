@@ -1,56 +1,138 @@
-/// Turns display-link time into whole fixed simulation steps (an accumulator),
-/// and says how far the display is between the last two steps (`alpha`).
-///
-/// This is the app's single sim-time source: the scene only feeds it the
-/// real time that passed since the last frame. Pause and speed live here
-/// (ticket 0005 drives them); the scene never steps the world on its own.
-///
-/// Rendering lags the simulation by up to one step: a frame shows
-/// `previous + (current − previous)·alpha`, so motion is continuous at any
-/// display rate.
-struct SimClock: Sendable {
-    /// Fixed timestep in game seconds (the engine's `Config.dt`).
-    let dt: Double
-    /// Game seconds per real second. 1 = real time.
-    var timeScale: Double = 1
-    /// While paused no steps are taken and `alpha` holds still.
-    var isPaused = false
-    /// The most real time one frame may account for. A longer gap (the app
-    /// was in the background, the phone was locked, a debugger break) counts
-    /// as this much, so returning never makes the world jump.
-    var maxFrameDelta: Double = 0.1
-    /// Hard cap on steps per frame (protects the frame budget at high
-    /// `timeScale`). Time beyond it is dropped, not queued.
-    var maxStepsPerFrame: Int = 64
+import SlingCore
 
-    /// Game time accumulated but not yet stepped, in `[0, dt)`.
-    private(set) var accumulator: Double = 0
+/// Playback rates, as multiples of real time (1× = `Config.stepsPerSecond`).
+enum SimSpeed: Int, CaseIterable, Sendable {
+    case quarter, half, one, two, four, eight, sixteen
 
-    init(dt: Double) {
-        precondition(dt > 0 && dt.isFinite)
-        self.dt = dt
-    }
-
-    /// Interpolation factor between the previous and the current step, in `[0, 1)`.
-    var alpha: Double { min(max(accumulator / dt, 0), 1) }
-
-    /// Accounts for `realDelta` seconds of wall time and returns how many
-    /// whole steps to advance now (0…`maxStepsPerFrame`).
-    mutating func steps(forRealDelta realDelta: Double) -> Int {
-        guard !isPaused, realDelta.isFinite, realDelta > 0, timeScale.isFinite, timeScale > 0 else { return 0 }
-        accumulator += min(realDelta, maxFrameDelta) * timeScale
-        var n = Int((accumulator / dt).rounded(.down))
-        if n > maxStepsPerFrame {
-            n = maxStepsPerFrame
-            // Drop the backlog: show the newest step rather than fall behind.
-            accumulator = dt * 0.999
-        } else {
-            accumulator = max(0, accumulator - Double(n) * dt)
+    var multiplier: Double {
+        switch self {
+        case .quarter: 0.25
+        case .half: 0.5
+        case .one: 1
+        case .two: 2
+        case .four: 4
+        case .eight: 8
+        case .sixteen: 16
         }
-        return n
     }
 
-    /// Forgets partial time (e.g. after a rewind or restore), so the next
-    /// frame starts exactly on a step.
-    mutating func resetAccumulator() { accumulator = 0 }
+    var faster: SimSpeed { SimSpeed(rawValue: rawValue + 1) ?? self }
+    var slower: SimSpeed { SimSpeed(rawValue: rawValue - 1) ?? self }
+
+    /// The only number the UI shows.
+    var label: String {
+        switch self {
+        case .quarter: "¼×"
+        case .half: "½×"
+        default: "\(Int(multiplier))×"
+        }
+    }
+}
+
+/// Turns frame time into simulation steps and owns the pause / speed /
+/// rewind-hold state. Frame rate and simulation rate stay independent: the
+/// leftover fraction of a step is `alpha`, for render interpolation.
+///
+/// This is the app's single sim-time source: the scene draws
+/// `previousPositions` → `world` at `alpha` and never steps the world itself.
+struct SimClock: Sendable {
+    /// Steps per frame never exceed this, so 16× can't stall a frame.
+    static let maxStepsPerFrame = 64
+    /// A frame longer than this (backgrounding, a hitch) counts as this long,
+    /// so coming back never fast-forwards the sim.
+    static let maxFrameSeconds = 0.1
+    /// Rewind scrubs at this multiple of real time.
+    static let rewindMultiplier = 4.0
+
+    private(set) var timeline: Timeline
+    private(set) var speed: SimSpeed = .one
+    private(set) var isPaused = false
+    private(set) var isRewinding = false
+    private var accumulator = 0.0   // seconds of sim time not yet stepped
+    /// Body positions one step before `world` (same indices as
+    /// `world.bodies`), for render interpolation. After a rewind, undo or
+    /// jump they equal the current positions: there is nothing to blend from.
+    private(set) var previousPositions: [Vec2]
+    /// Bumped whenever the world changes other than by stepping forward
+    /// (rewind, jump, undo), so renderers can drop derived history.
+    private(set) var revision = 0
+
+    init(timeline: Timeline) {
+        self.timeline = timeline
+        previousPositions = timeline.world.bodies.map(\.position)
+    }
+
+    var world: World { timeline.world }
+    /// Fraction (0..<1) of the way to the next step, for interpolation.
+    var alpha: Double { accumulator / world.config.dt }
+
+    /// Keeps the step fraction, so a paused frame doesn't snap back by up to a step.
+    mutating func pause() { isPaused = true }
+    mutating func resume() { isPaused = false }
+    mutating func togglePause() { isPaused ? resume() : pause() }
+    mutating func faster() { speed = speed.faster }
+    mutating func slower() { speed = speed.slower }
+
+    mutating func beginRewind() { guard !isRewinding else { return }; isRewinding = true; accumulator = 0 }
+    mutating func endRewind() { isRewinding = false; accumulator = 0 }
+
+    /// Jumps back `seconds` of game time (clamped to the oldest kept step):
+    /// the non-gesture rewind, e.g. for VoiceOver.
+    mutating func jumpBack(seconds: Double) {
+        let steps = Int(seconds * world.config.stepsPerSecond)
+        timeline.rewind(to: max(timeline.earliestStep, timeline.step - steps))
+        accumulator = 0
+        discontinuity()
+    }
+
+    mutating func commit(shipID: BodyID, deltaV: Vec2) throws(SimError) {
+        try timeline.commit(shipID: shipID, deltaV: deltaV)
+    }
+
+    @discardableResult
+    mutating func undo() -> Bool {
+        let undone = timeline.undo()
+        if undone { discontinuity() }
+        return undone
+    }
+
+    /// The world jumped: no previous step to interpolate from.
+    private mutating func discontinuity() {
+        revision &+= 1
+        let bodies = timeline.world.bodies
+        for i in previousPositions.indices { previousPositions[i] = bodies[i].position }
+    }
+
+    /// Advances by one rendered frame of `seconds`. Returns the events produced.
+    @discardableResult
+    mutating func update(frameSeconds: Double) -> [Event] {
+        guard frameSeconds > 0, frameSeconds.isFinite else { return [] }
+        let dt = world.config.dt
+        let seconds = min(frameSeconds, Self.maxFrameSeconds)
+        if isRewinding {
+            accumulator += seconds * Self.rewindMultiplier
+            let n = min(Int(accumulator / dt), Self.maxStepsPerFrame)
+            // Keep the fractional step so scrub speed doesn't depend on frame
+            // rate; at the cap, drop the backlog like forward play does.
+            accumulator = n == Self.maxStepsPerFrame ? 0 : accumulator - Double(n) * dt
+            if n > 0 {
+                let before = timeline.step
+                timeline.rewind(to: max(timeline.earliestStep, before - n))
+                if timeline.step != before { discontinuity() }
+            }
+            return []
+        }
+        guard !isPaused else { return [] }
+        accumulator += seconds * speed.multiplier
+        let n = min(Int(accumulator / dt), Self.maxStepsPerFrame)
+        // At the cap, drop the backlog rather than carrying it forward.
+        accumulator = n == Self.maxStepsPerFrame ? 0 : accumulator - Double(n) * dt
+        guard n > 0 else { return [] }
+        // Step to one before the end, note positions, take the last step.
+        var events = timeline.advance(steps: n - 1)
+        let bodies = timeline.world.bodies
+        for i in previousPositions.indices { previousPositions[i] = bodies[i].position }
+        events += timeline.advance(steps: 1)
+        return events
+    }
 }

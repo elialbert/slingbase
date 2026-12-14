@@ -35,12 +35,18 @@ struct HitTestTests {
 
 @MainActor
 struct SystemSceneTests {
+    static func makeScene() -> SystemScene {
+        let start = DemoSystem.prewarmed()
+        let time = TimeControlsModel(clock: SimClock(timeline: Timeline(initial: start.world)))
+        return SystemScene(time: time, trails: start.trails)
+    }
+
     @Test func sceneBuildsAndTapSelects() throws {
-        let scene = SystemScene(driver: SimDriver.demo())
+        let scene = Self.makeScene()
         #expect(scene.size.width > 0 && scene.size.height > 0)
         scene.renderForTesting()
         let positions = scene.screenPositionsForTesting
-        let world = scene.driver.world
+        let world = scene.time.clock.world
         let i = try #require(world.index(of: DemoSystem.shipInner))
         var changes: [BodyID?] = []
         scene.onSelectionChange = { changes.append($0) }
@@ -51,29 +57,34 @@ struct SystemSceneTests {
         #expect(changes == [DemoSystem.shipInner, nil])
     }
 
-    @Test func scenePlacesBodiesThroughTheCamera() throws {
-        let scene = SystemScene(driver: SimDriver.demo())
+    @Test func scenePlacesBodiesThroughTheCamera() {
+        let scene = Self.makeScene()
+        scene.update(10)
+        scene.update(10 + 2.5 / 120)    // mid-step, so interpolation is exercised
         let cam = Camera(center: Vec2(50, -20), scale: 2)
         scene.setCameraForTesting(cam)
         scene.renderForTesting()
-        let world = scene.driver.world
-        for i in world.bodies.indices {
-            #expect(scene.screenPositionsForTesting[i] == cam.worldToScreen(scene.driver.displayPosition(i)))
+        let clock = scene.time.clock
+        #expect(abs(clock.alpha - 0.5) < 1e-6)
+        for i in clock.world.bodies.indices {
+            #expect(scene.screenPositionsForTesting[i] == cam.worldToScreen(SystemScene.displayPosition(i, clock)))
         }
     }
 
-    @Test func updateAdvancesTheSimAndSurvivesTimeJumps() {
-        let scene = SystemScene(driver: SimDriver.demo())
-        let start = scene.driver.step
+    @Test func updateAdvancesTheSimAndCapsCatchUp() {
+        let scene = Self.makeScene()
+        let start = scene.time.clock.world.step
         scene.update(1000)
-        #expect(scene.driver.step == start) // first frame only sets the clock
+        #expect(scene.time.clock.world.step == start) // first frame only sets the clock
         // 2.5 steps of display time: two whole steps, half a step left over.
         scene.update(1000 + 2.5 / 120)
-        #expect(scene.driver.step - start == 2)
-        // Ten minutes "in the background": one capped frame's worth, no explosion.
-        let before = scene.driver.step
+        #expect(scene.time.clock.world.step - start == 2)
+        // Ten minutes "in the background": one clamped frame's worth, no explosion.
+        let before = scene.time.clock.world.step
         scene.update(1000 + 600)
-        #expect(scene.driver.step - before <= scene.driver.clock.maxStepsPerFrame)
-        #expect(scene.driver.world.bodies.allSatisfy { $0.position.x.isFinite && $0.position.y.isFinite })
+        let taken = scene.time.clock.world.step - before
+        #expect(taken <= Int(SimClock.maxFrameSeconds * 120) + 1)
+        #expect(taken <= SimClock.maxStepsPerFrame)
+        #expect(scene.time.clock.world.bodies.allSatisfy { $0.position.x.isFinite && $0.position.y.isFinite })
     }
 }

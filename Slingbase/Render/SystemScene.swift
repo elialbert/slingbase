@@ -4,17 +4,22 @@ import UIKit
 
 /// The solar system, drawn from SlingCore state.
 ///
-/// Each frame: feed the display-link delta to `SimDriver` (which steps the
-/// world by whole fixed steps), then place every node from the interpolated
-/// positions through `Camera`. The scene never mutates the world, and
-/// nothing here uses SpriteKit physics.
+/// Each frame: hand the frame time to `TimeControlsModel` (its `SimClock` is
+/// the single sim-time source: it steps the world by whole fixed steps and
+/// owns pause, speed and rewind), then place every node from the positions
+/// interpolated between the last two steps, through `Camera`. The scene never
+/// mutates the world, and nothing here uses SpriteKit physics.
 ///
 /// Gestures: one-finger drag pans (with a little inertia), pinch zooms around
 /// the pinch centre (and pans with it), tap selects the nearest object or
 /// clears the selection.
 @MainActor
 final class SystemScene: SKScene, UIGestureRecognizerDelegate {
-    let driver: SimDriver
+    /// The time source. The scene drives its frame loop (so stepping and
+    /// drawing happen in one place each frame) but only reads its state.
+    let time: TimeControlsModel
+    /// Past trails, built from the worlds the clock reports.
+    private(set) var trailRecorder: TrailRecorder
 
     /// The world-to-screen transform.
     private(set) var viewCamera: Camera
@@ -52,7 +57,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         static let inertiaDecay = 6.0
     }
 
-    // Per body, same indices as `driver.world.bodies`.
+    // Per body, same indices as `world.bodies`.
     private var visuals: [BodyVisual] = []
     private var trails: [TrailRenderer?] = []
     private var screenPositions: [Vec2] = []
@@ -85,8 +90,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         case ship(SKShapeNode)
     }
 
-    init(driver: SimDriver, size: CGSize = CGSize(width: 390, height: 844)) {
-        self.driver = driver
+    init(time: TimeControlsModel, trails: TrailRecorder, size: CGSize = CGSize(width: 390, height: 844)) {
+        self.time = time
+        trailRecorder = trails
         viewCamera = Camera(scale: 1)
         super.init(size: size)
         scaleMode = .resizeFill
@@ -110,7 +116,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         starfield.layout(viewSize: size)
 
         let segment = Textures.trailSegment()
-        let bodies = driver.world.bodies
+        let bodies = time.clock.world.bodies
         screenPositions = Array(repeating: .zero, count: bodies.count)
         screenRadii = Array(repeating: 0, count: bodies.count)
         for (i, body) in bodies.enumerated() {
@@ -160,7 +166,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
             if let look, look.trailSeconds > 0 {
                 let style = role == .ship ? Look.shipTrail : role == .moon ? Look.moonTrail : Look.planetTrail
-                let trail = TrailRenderer(capacity: SimDriver.trailCapacity, color: color, texture: segment,
+                let trail = TrailRenderer(capacity: TrailRecorder.capacity, color: color, texture: segment,
                                           peakAlpha: style.alpha, width: style.width)
                 trailLayer.addChild(trail.node)
                 trails.append(trail)
@@ -271,6 +277,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             panVelocity = .zero
             userMovedCamera = true
             clearDebugFocus()
+            time.wake()
         case .changed:
             let t = r.translation(in: view)
             r.setTranslation(.zero, in: view)
@@ -289,6 +296,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         case .began:
             panVelocity = .zero
             userMovedCamera = true
+            time.wake()
             pinchState = (r.scale, scenePoint(r))
         case .changed:
             guard let state = pinchState, r.numberOfTouches >= 2 else { return }
@@ -314,7 +322,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     func select(at point: Vec2) {
         var targets: [HitTest.Target] = []
         targets.reserveCapacity(screenPositions.count)
-        for (i, body) in driver.world.bodies.enumerated() {
+        for (i, body) in time.clock.world.bodies.enumerated() {
             targets.append(HitTest.Target(id: body.id, position: screenPositions[i], radius: screenRadii[i]))
         }
         selectedID = HitTest.pick(point, among: targets)
@@ -322,7 +330,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
     /// Selects `id` directly (or clears with nil).
     func select(_ id: BodyID?) {
-        selectedID = id.flatMap { driver.world.index(of: $0) != nil ? $0 : nil }
+        selectedID = id.flatMap { time.clock.world.index(of: $0) != nil ? $0 : nil }
     }
 
     // MARK: Frame
@@ -330,7 +338,11 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     override func update(_ currentTime: TimeInterval) {
         let delta = lastUpdateTime.map { currentTime - $0 } ?? 0
         lastUpdateTime = currentTime
-        driver.advance(realDelta: delta)
+        time.frame(currentTime)
+        // A local copy, gone by the end of the frame: holding it across frames
+        // would force the clock's arrays to copy on its next step.
+        let clock = time.clock
+        trailRecorder.observe(clock.world, revision: clock.revision)
 
         // Pan inertia, frame-rate independent; a long gap just stops it.
         if panVelocity != .zero {
@@ -341,12 +353,12 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         }
 
         #if DEBUG
-        if let focus = debugFocus, let i = driver.world.index(of: focus) {
-            viewCamera.center = driver.displayPosition(i)
+        if let focus = debugFocus, let i = clock.world.index(of: focus) {
+            viewCamera.center = Self.displayPosition(i, clock)
         }
         #endif
 
-        render()
+        render(clock)
 
         #if DEBUG
         let maxFPS = Double(view?.window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
@@ -357,12 +369,18 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         #endif
     }
 
+    /// Where body `index` is drawn: between the previous and the current
+    /// step at the clock's `alpha`.
+    static func displayPosition(_ index: Int, _ clock: SimClock) -> Vec2 {
+        Interpolation.lerp(clock.previousPositions[index], clock.world.bodies[index].position, clock.alpha)
+    }
+
     /// Places every node for the current interpolated state and camera.
-    private func render() {
+    private func render(_ clock: SimClock) {
         let cam = viewCamera
-        let world = driver.world
+        let world = clock.world
         let count = world.bodies.count
-        for i in 0..<count { screenPositions[i] = cam.worldToScreen(driver.displayPosition(i)) }
+        for i in 0..<count { screenPositions[i] = cam.worldToScreen(Self.displayPosition(i, clock)) }
         let starScreen = starIndex.map { screenPositions[$0] } ?? cam.worldToScreen(.zero)
 
         starfield.update(camera: cam, referenceScale: homeScale)
@@ -402,18 +420,18 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
         for i in 0..<count {
             guard let renderer = trails[i] else { continue }
-            let trail = driver.trails[i]
+            let trail = trailRecorder.trails[i]
             renderer.update(sampleCount: trail.count,
                             point: { cam.worldToScreen(trail[$0]) },
                             head: screenPositions[i],
                             emphasis: world.bodies[i].id == selectedID ? Look.selectedTrailEmphasis : 1)
         }
 
-        updateSelectionRing()
+        updateSelectionRing(world)
     }
 
-    private func updateSelectionRing() {
-        guard let id = selectedID, let i = driver.world.index(of: id) else {
+    private func updateSelectionRing(_ world: World) {
+        guard let id = selectedID, let i = world.index(of: id) else {
             selectionRing.isHidden = true
             return
         }
@@ -461,6 +479,6 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// Test hooks.
     var screenPositionsForTesting: [Vec2] { screenPositions }
     func setCameraForTesting(_ camera: Camera) { viewCamera = camera }
-    func renderForTesting() { render() }
+    func renderForTesting() { render(time.clock) }
     #endif
 }
