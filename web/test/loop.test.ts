@@ -33,5 +33,10 @@ describe('logistics loop', () => {
     // where the nudge works best inside the ±25° scan, up to ~11 s either side.
     const err = Number(/launch eta worst error ([\d.]+)/.exec(out)?.[1]);
     expect(err).toBeLessThan(15);
+    // The card's phase dial: while a robot waits, the alignment offset runs the
+    // way the dial's drift says (its wake), and an open window sits in the band.
+    const dial = /dial seen (\d+) wrong-way (\d+)/.exec(out);
+    expect(Number(dial?.[1])).toBeGreaterThan(100);
+    expect(Number(dial?.[2])).toBe(0);
   }, 130_000);
 });

@@ -36,6 +36,16 @@ select option { background: #0b1020; }
 .stat { display: flex; flex-direction: column; line-height: 1.1; }
 .stat .k { font-size: 9px; text-transform: uppercase; letter-spacing: .14em; color: var(--dim); }
 .stat .v { font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 600; }
+button.stat.fleetbtn { background: transparent; border: 0; padding: 0; text-align: left; border-radius: 4px; }
+button.stat.fleetbtn:hover .k, button.stat.fleetbtn.open .k { color: var(--cyan); }
+#hud.fleet-open #hint { display: none; }
+.fleet { flex-basis: 100%; max-width: 480px; display: flex; flex-direction: column; gap: 1px; border-top: 1px solid var(--line); padding-top: 6px; max-height: 40vh; overflow: auto; }
+.fleet .fl { display: flex; align-items: center; gap: 8px; width: 100%; background: transparent; border: 0; border-radius: 6px; padding: 4px 6px; text-align: left; font-size: 12px; }
+.fleet .fl.sel { background: rgba(140,170,255,0.12); }
+.fleet .fl .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.fleet .fl .nm { font-weight: 600; min-width: 44px; }
+.fleet .fl .what { flex: 1; color: #cfd8ea; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fleet .fl .eta { color: var(--cyan); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .gold { color: var(--gold); }
 .dim { color: var(--dim); }
 .goalbar { flex-basis: 100%; height: 3px; background: rgba(255,255,255,0.08); border-radius: 2px; overflow: hidden; }
@@ -51,6 +61,10 @@ select option { background: #0b1020; }
 #card .title { font-weight: 650; font-size: 15px; }
 #card .tag { font-size: 9px; text-transform: uppercase; letter-spacing: .14em; color: var(--dim); flex: 1; }
 #card .status { color: var(--cyan); margin: 6px 0 8px; font-size: 12px; }
+#card .statusrow { display: flex; align-items: center; gap: 8px; }
+#card .statusrow .status { flex: 1; }
+#card .dial { flex: none; display: block; width: 46px; height: 46px; }
+#card .dial.hidden { display: none; }
 #card .row { display: flex; gap: 8px; align-items: center; margin: 5px 0; flex-wrap: wrap; }
 #card .row .k, .meter .k { font-size: 10px; text-transform: uppercase; letter-spacing: .12em; color: var(--dim); min-width: 52px; }
 #card .row.read { color: #cfd8ea; font-size: 12px; min-height: 16px; }
@@ -119,6 +133,8 @@ select option { background: #0b1020; }
   #gui { top: 48px; right: 8px; left: 8px; width: auto !important; max-height: 60vh; }
   /* The scenario brief is repeated by the coach line; on phones show only the coach. */
   #hint { display: none; }
+  #hud.fleet-open #coach { display: none; }
+  .fleet { max-height: 34vh; }
   #coach { bottom: auto; top: 108px; font-size: 12px; padding: 6px 12px; max-width: 94vw; width: max-content; }
   #card { top: auto; bottom: 74px; left: 8px; right: 8px; width: auto; max-height: 32vh; padding: 9px 11px; }
   #card .title { font-size: 14px; }

@@ -121,11 +121,20 @@ let lastNote = 0;
 let wasFly: unknown = null;
 // Countdown check: the card's launch ETA, taken 5–60 s before each launch, vs when it launched.
 let eta: number[] = [], etaErr = 0, flying = false;
+// Phase dial check: second to second, the alignment offset moves the way the
+// dial's drift says, and an open window is inside the drawn band.
+let dialPrev = NaN, dialWrong = 0, dialSeen = 0;
 for (let k = 0; k < 120 * 60 * 12; k += 120) {
   S.advance(120);
   const sh = game.ship(S.game, SHIP)!;
   const nl = game.nextLaunch(S.game, S.world, sh);
   if (nl && !nl.open && nl.window >= 5 && nl.window <= 60) eta.push(S.step + nl.window * 120);
+  if (nl && Number.isFinite(nl.ready)) {
+    const d = nl.err - dialPrev;
+    if (Number.isFinite(d) && Math.abs(d) < 1) { dialSeen++; if (d * nl.drift < 0) dialWrong++; }
+    if (nl.open && Math.abs(nl.err) > nl.scan) dialWrong++;
+    dialPrev = nl.err;
+  } else dialPrev = NaN;
   if (sh.fly && !flying) { for (const e of eta) etaErr = Math.max(etaErr, Math.abs(e - sh.fly.launch) / 120); eta = []; }
   flying = !!sh.fly;
   if (sh.fly && process.env.V) {
@@ -166,4 +175,5 @@ for (let k = 0; k < 120 * 60 * 12; k += 120) {
 }
 const sh = game.ship(S.game, SHIP)!;
 log('launch eta worst error', etaErr.toFixed(1), 's');
+log('dial seen', dialSeen, 'wrong-way', dialWrong);
 console.log(JSON.stringify(prof)); log('after 12 min autopilot: delivered', S.game.delivered.toFixed(1), 'stock', S.game.stock.toFixed(1), 'trips', sh.trips, 'fuel', S.world.body(SHIP)!.fuel.toFixed(1), 'wall', (Date.now() - t0) / 1000, 's');

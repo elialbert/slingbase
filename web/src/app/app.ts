@@ -2,7 +2,7 @@
 // predictions. Rendering (render.ts), gestures (input.ts), DOM (hud.ts) and
 // sound (audio.ts) read from it; only the session mutates the simulation.
 
-import { Game, type GameAction } from '../game/rules';
+import { Game, type GameAction, type Route } from '../game/rules';
 import { build, type Built, type Look } from '../game/scenarios';
 import { Session } from '../game/session';
 import { predict, type Prediction } from '../sim/predict';
@@ -265,6 +265,38 @@ export class App {
     this.acc = 0;
     if (done) this.skipShip = -1;
   }
+
+  /**
+   * The map's ghost marker: where the selected robot's destination (and its
+   * start) will stand when its launch window opens, in view coordinates of
+   * the current frame at that moment. Only for the selected robot waiting on
+   * autopilot with a known window; null otherwise. The massive bodies' motion
+   * doesn't depend on ships, so the positions are cached per route, window
+   * step and frame (rewinding or a rebuilt world don't change them).
+   */
+  launchGhost(): { ship: number; route: Route; window: number; to: [number, number]; from: [number, number] } | null {
+    const s = this.selected >= 0 ? this.rules.ship(this.game, this.selected) : undefined;
+    const n = s?.auto ? this.rules.nextLaunch(this.game, this.world, s) : null;
+    if (!s || !n || n.open || !Number.isFinite(n.window) || n.window < 0.5) return null;
+    const at = this.world.step + Math.round(n.window * STEPS_PER_SEC);
+    const frame = this.frame;
+    const c = this.ghostCache;
+    if (!c || c.route !== n.route || c.at !== at || c.frame !== frame) {
+      const keep = [n.route.from, n.route.to];
+      if (frame >= 0) keep.push(frame);
+      const w = this.world.reduced(keep);
+      const sink: SimEvent[] = [];
+      while (w.step < at) { w.stepOnce(sink); sink.length = 0; }
+      const p = (id: number): [number, number] => { const b = w.body(id); return b ? [b.x, b.y] : [NaN, NaN]; };
+      const [ox, oy] = frame >= 0 ? p(frame) : [0, 0];
+      const [tx, ty] = p(n.route.to), [fx, fy] = p(n.route.from);
+      this.ghostCache = { route: n.route, at, frame, to: [tx - ox, ty - oy], from: [fx - ox, fy - oy] };
+    }
+    const g = this.ghostCache!;
+    return { ship: s.id, route: n.route, window: n.window, to: g.to, from: g.from };
+  }
+
+  private ghostCache: { route: Route; at: number; frame: number; to: [number, number]; from: [number, number] } | null = null;
 
   undo() {
     this.skipShip = -1;

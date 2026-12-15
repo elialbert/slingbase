@@ -129,6 +129,17 @@ export interface ShipState {
   dvUsed: number;
 }
 
+/** A waiting robot's next launch, from Game.nextLaunch. */
+export interface LaunchInfo {
+  ready: number;
+  window: number;
+  open: boolean;
+  route: Route;
+  err: number;
+  drift: number;
+  scan: number;
+}
+
 export interface Deposit {
   body: number;
   ore: number;
@@ -747,10 +758,13 @@ export class Game {
    * after `ready`. The alignment drifts at the difference of the two bodies'
    * angular rates around the primary, measured now; orbits aren't circular,
    * so it's an estimate that firms up as the window nears. open: the robot is
-   * inside the window now, choosing its moment. Null when it isn't waiting
-   * to launch (not on autopilot, flying, or no order starts here).
+   * inside the window now, choosing its moment. err: the alignment's
+   * current offset from the taught phase (radians, wrapped), drift: its rate
+   * now (radians per game second), scan: the window's half-width (radians);
+   * these draw the card's phase dial. Null when it isn't waiting to launch
+   * (not on autopilot, flying, or no order starts here).
    */
-  nextLaunch(g: GameState, w: World, s: ShipState): { ready: number; window: number; open: boolean; route: Route } | null {
+  nextLaunch(g: GameState, w: World, s: ShipState): LaunchInfo | null {
     const b = w.body(s.id);
     if (!b?.attach || b.attach.mode !== AttachMode.Dock || !s.auto || s.fly || s.rec || !s.orders.length) return null;
     const R = this.rules;
@@ -776,15 +790,16 @@ export class Game {
     const err = wrap(phaseOf(w, from, to) - route.phase);
     const scan = R.simulateLaunch ? (R.scanDeg * Math.PI) / 180 : (R.windowDeg * Math.PI) / 180;
     const open = ready === 0 && Math.abs(err) <= scan && !s.skipWindow;
-    if (open) return { ready, window: 0, open, route };
-    if (!Number.isFinite(ready)) return { ready, window: Infinity, open, route };
+    const dial = { err, drift, scan };
+    if (open) return { ready, window: 0, open, route, ...dial };
+    if (!Number.isFinite(ready)) return { ready, window: Infinity, open, route, ...dial };
     const dt = w.config.dt;
     // Inside a skipped window: look past it (half a synodic period on).
     const syn = Math.abs(drift) > 1e-9 ? (2 * Math.PI) / Math.abs(drift) : Infinity;
     let after = w.step + Math.ceil(ready / dt);
     if (s.skipWindow && Math.abs(err) <= scan) after = Math.max(after, w.step + Math.min(Math.ceil(syn / 2 / dt), WINDOW_HORIZON / 2));
     const at = this.alignmentAfter(w, route, after);
-    return { ready, window: at >= 0 ? (at - w.step) * dt : Infinity, open, route };
+    return { ready, window: at >= 0 ? (at - w.step) * dt : Infinity, open, route, ...dial };
   }
 
   /** A docked robot leaves a mine when full (or the rock is empty), a depot when empty and fuelled. */

@@ -3,7 +3,7 @@
 import { chromium } from 'playwright-core';
 const [url, json] = process.argv.slice(2);
 const steps = JSON.parse(json);
-const dir = '/tmp/claude-1000/s/210405582029/scratchpad/';
+const dir = process.env.SHOT_DIR ?? '/tmp/claude-1000/s/210405582029/scratchpad/';
 const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--use-gl=angle', '--enable-unsafe-swiftshader'] });
 const mobile = !!process.env.MOBILE;
 const page = await browser.newPage(mobile ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } });

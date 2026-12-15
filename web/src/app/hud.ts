@@ -5,26 +5,14 @@
 import { elements, hill, period } from '../sim/kepler';
 import { AttachMode, Kind, type Body } from '../sim/world';
 import { SCENARIOS } from '../game/scenarios';
-import type { Route, ShipState } from '../game/rules';
+import { primaryOf, type Route, type ShipState } from '../game/rules';
+import { dialLabel, phaseDial } from './dial';
+import { fmtEta, fmtTime } from './fmt';
 import { type App, SPEEDS, STEPS_PER_SEC } from './app';
 import { shipColor } from './render';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const rgb = (c: number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(',')})`;
-
-export function fmtTime(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  return `${m}:${String(s % 60).padStart(2, '0')}`;
-}
-
-/** A countdown: "12s", "1m 05s", "1h 02m". */
-export function fmtEta(sec: number): string {
-  const s = Math.max(0, Math.round(sec));
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
-  return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`;
-}
 
 export interface HudHooks {
   onScenario?: (key: string) => void;
@@ -128,11 +116,67 @@ export class Hud {
 
   private set(k: string, v: string) { this.values.set(k, v); }
 
+  /** Fleet list (under the ROBOTS stat): open, and the structure it was built for. */
+  private fleetOpen = false;
+  private fleetKey = '';
+
+  /**
+   * One line per robot: where it is, what it's doing, and when it next
+   * leaves or arrives. Tapping a line selects the robot. Hidden until the
+   * ROBOTS stat is tapped (vision §5: no dashboards by default).
+   */
+  private updateFleet() {
+    const a = this.app;
+    const el = this.top.querySelector<HTMLElement>('[data-fleet]');
+    if (!el) return;
+    const ships = a.game.ships.filter((s) => a.world.body(s.id));
+    const key = ships.map((s) => s.id).join(',') + '|' + a.selected;
+    if (key !== this.fleetKey) {
+      this.fleetKey = key;
+      el.innerHTML = ships.length
+        ? ships.map((s) => `<button class="fl ${s.id === a.selected ? 'sel' : ''}" data-act="pick" data-id="${s.id}"><span class="dot" style="background:${rgb(shipColor(s.id))}"></span><span class="nm">${esc(s.name)}</span><span class="what" data-v="fl-w-${s.id}"></span><span class="eta" data-v="fl-t-${s.id}"></span></button>`).join('')
+        : `<div class="dim">No robots yet.</div>`;
+    }
+    for (const s of ships) {
+      const [what, eta] = this.fleetLine(s);
+      this.set(`fl-w-${s.id}`, what);
+      this.set(`fl-t-${s.id}`, eta);
+    }
+  }
+
+  /** A robot's fleet line: [where / what, when]. */
+  private fleetLine(s: ShipState): [string, string] {
+    const a = this.app;
+    const b = a.world.body(s.id)!;
+    if (b.attach?.mode === AttachMode.Crash) return [`crashed on ${a.look(b.attach.host).name}`, ''];
+    if (s.fly) {
+      const r = a.game.routes.find((x) => x.id === s.fly!.route);
+      // No arrival time here: the taught flight time is off by the launch
+      // nudge and fixes; the card's prediction has the real one.
+      return [r ? `→ ${a.look(r.to).name}` : 'flying', 'en route'];
+    }
+    if (b.attach) {
+      const at = a.look(b.attach.host).name;
+      if (!s.auto) return [`at ${at}`, s.orders.length ? 'autopilot off' : 'no orders'];
+      const n = a.rules.nextLaunch(a.game, a.world, s);
+      if (!n) return [`at ${at}`, 'waiting'];
+      const to = a.look(n.route.to).name;
+      if (!Number.isFinite(n.ready)) return [`at ${at}`, 'low fuel'];
+      if (n.open) return [`at ${at}, for ${to}`, 'leaving now'];
+      return [`at ${at}, for ${to}`, Number.isFinite(n.window) ? `leaves ~${fmtEta(n.window)}` : 'waiting'];
+    }
+    if (a.world.burns.some((u) => u.ship === b.id)) return ['burning', ''];
+    return ['coasting', a.targetOf(b.id) >= 0 ? `→ ${a.look(a.targetOf(b.id)).name}` : ''];
+  }
+
+  /** Last phase dial drawn (so unchanged frames skip the DOM). */
+  private dialSvg = '';
+
   private updateTop() {
     const a = this.app;
     const g = a.game;
     const logistics = a.built.mode === 'logistics';
-    const key = `${a.settings.scenario}:${logistics}:${!!g.goal}:${g.goal?.time ?? 0}:${!!g.puzzle}`;
+    const key = `${a.settings.scenario}:${logistics}:${!!g.goal}:${g.goal?.time ?? 0}:${!!g.puzzle}:${this.fleetOpen}`;
     if (key !== this.topKey) {
       this.topKey = key;
       const opts = SCENARIOS.map((s) => `<option value="${s.key}" ${s.key === a.settings.scenario ? 'selected' : ''}>${esc(s.label)}</option>`).join('');
@@ -145,11 +189,17 @@ export class Hud {
           <div class="stat"><span class="k">medals</span><span class="v medals">🥇 ${g.puzzle.medals[0]} · 🥈 ${g.puzzle.medals[1]} · 🥉 ${g.puzzle.medals[2]}</span></div>
           ${g.puzzle.targets.length > 1 ? `<div class="stat"><span class="k">reached</span><span class="v" data-v="visited"></span></div>` : ''}` : logistics ? `<div class="stat"><span class="k">ore</span><span class="v gold" data-v="stock"></span></div>
           <div class="stat"><span class="k">delivered</span><span class="v" data-v="delivered"></span></div>
-          <div class="stat"><span class="k">robots</span><span class="v" data-v="robots"></span></div>` : ''}
+          <button class="stat fleetbtn ${this.fleetOpen ? 'open' : ''}" data-act="fleet" title="Show every robot: where it is and when it leaves" aria-expanded="${this.fleetOpen}"><span class="k">robots ${this.fleetOpen ? '▴' : '▾'}</span><span class="v" data-v="robots"></span></button>` : ''}
           <div class="stat"><span class="k">time</span><span class="v" data-v="time"></span></div>
         </div>
-        ${g.goal ? `<div class="goalbar"><div class="fill" data-w="goalw"></div></div>` : ''}`;
+        ${g.goal ? `<div class="goalbar"><div class="fill" data-w="goalw"></div></div>` : ''}
+        ${logistics && !g.puzzle && this.fleetOpen ? `<div class="fleet" data-fleet></div>` : ''}`;
+      this.fleetKey = '';
     }
+    if (logistics && !g.puzzle && this.fleetOpen) this.updateFleet();
+    // Desktop: the card sits under the top bar, which grows with the fleet list.
+    this.card.style.top = this.fleetOpen && logistics && window.innerWidth > 700 ? `${this.top.offsetTop + this.top.offsetHeight + 10}px` : '';
+    this.root.classList.toggle('fleet-open', this.fleetOpen && logistics && !g.puzzle);
     const t = a.world.step / STEPS_PER_SEC;
     if (g.puzzle) {
       this.set('spent', (g.doneStep >= 0 ? g.score : a.rules.fuelSpent(g, a.world)).toFixed(1));
@@ -220,6 +270,33 @@ export class Hud {
     return `${ready} · launch window in ~${fmtEta(n.window)}${skipped}`;
   }
 
+  /** The phase dial beside a waiting autopilot robot's status (hidden otherwise). */
+  private updateDial(s: ShipState | undefined) {
+    const el = this.card.querySelector<HTMLElement>('[data-dial]');
+    if (!el) return;
+    const a = this.app;
+    const n = s?.auto ? a.rules.nextLaunch(a.game, a.world, s) : null;
+    const from = n && a.world.body(n.route.from), to = n && a.world.body(n.route.to);
+    if (!n || !from || !to) {
+      if (this.dialSvg !== '') { this.dialSvg = ''; el.classList.add('hidden'); el.innerHTML = ''; }
+      return;
+    }
+    const p = primaryOf(a.world);
+    const svg = phaseDial({
+      phase: n.route.phase, err: n.err, drift: n.drift, scan: n.scan,
+      rFrom: Math.hypot(from.x - p.x, from.y - p.y), rTo: Math.hypot(to.x - p.x, to.y - p.y),
+      fromColor: rgb(a.look(from.id).color), toColor: rgb(a.look(to.id).color),
+      open: n.open, skipped: !!s?.skipWindow && Math.abs(n.err) <= n.scan, stuck: !Number.isFinite(n.ready),
+    });
+    if (svg === this.dialSvg) return;
+    this.dialSvg = svg;
+    el.innerHTML = svg;
+    el.classList.remove('hidden');
+    const label = dialLabel(a.look(to.id).name, n.err, n.scan, n.open);
+    el.setAttribute('aria-label', label);
+    el.title = label;
+  }
+
   private routeName(r: Route) {
     return `${this.app.look(r.from).name} → ${this.app.look(r.to).name}`;
   }
@@ -257,7 +334,7 @@ export class Hud {
       const col = rgb(shipColor(b.id));
       let html = `<div class="ch"><span class="dot" style="background:${col}"></span><span class="title">${esc(name)}</span><span class="tag">robot</span>
         <button class="small" data-act="follow" data-id="${b.id}">${a.frame === b.id ? 'unfollow' : 'follow'}</button></div>
-        <div class="status" data-v="status"></div>`;
+        <div class="statusrow"><span class="dial hidden" data-dial role="img"></span><div class="status" data-v="status"></div></div>`;
       if (finiteFuel) html += `<div class="meter"><span class="k">fuel Δv</span><div class="track"><div class="fill fuel" data-w="fuelw"></div></div><span class="v" data-v="fuel"></span></div>`;
       if (logistics) html += `<div class="meter"><span class="k">cargo</span><div class="track"><div class="fill cargo" data-w="cargow"></div></div><span class="v" data-v="cargo"></span></div>`;
       html += `<div class="row"><span class="k">target</span>${tgt >= 0 ? `<span class="v gold">${esc(a.look(tgt).name)}</span> <button class="small" data-act="untarget">clear</button>` : `<span class="v dim">tap a body to target it</span>`}</div>`;
@@ -292,8 +369,10 @@ export class Hud {
         }
       }
       this.card.innerHTML = html;
+      this.dialSvg = '';
     }
     this.set('status', this.status(b, s));
+    this.updateDial(s);
     if (finiteFuel) {
       const tank = g.puzzle ? g.fuel0 : logistics ? R.tank : Math.max(R.tank * 3, b.fuel);
       this.set('fuel', b.fuel.toFixed(1));
@@ -556,6 +635,8 @@ export class Hud {
       case 'teach': a.action({ kind: 'teach', ship: sel }); this.hint('Teaching: drag from the robot to launch. Target the destination, fly there and dock.', 7); break;
       case 'cancelTeach': a.action({ kind: 'cancelTeach', ship: sel }); break;
       case 'skipLaunch': a.skipToLaunch(sel); break;
+      case 'fleet': this.fleetOpen = !this.fleetOpen; this.topKey = ''; break;
+      case 'pick': a.selected = id; this.fleetKey = ''; break;
       case 'auto': { const s = a.rules.ship(a.game, sel); if (s) a.action({ kind: 'auto', ship: sel, on: !s.auto }); break; }
       case 'clearOrders': a.action({ kind: 'clearOrders', ship: sel }); break;
       case 'addOrder': a.action({ kind: 'addOrder', ship: sel, route: id }); break;

@@ -6,6 +6,7 @@ import { AttachMode, Kind, type Body } from '../sim/world';
 import type { Prediction } from '../sim/predict';
 import type { App, Readout } from './app';
 import { STEPS_PER_SEC } from './app';
+import { fmtEta } from './fmt';
 
 type RGB = [number, number, number];
 
@@ -103,6 +104,7 @@ export class Renderer {
     if (T.showFutures) this.futures();
     this.trails();
     this.markers();
+    this.ghost();
     this.bodies();
     const pred = a.aim ? a.aimPred : a.coastPred;
     if (pred) this.prediction(pred, a.aim ? a.aim.ship : a.selected, a.aim ? a.aimReadouts : a.coastReadouts, !!a.aim);
@@ -641,6 +643,36 @@ export class Renderer {
         this.tag((x + tx) / 2, (y + ty) / 2, `miss ${r.value.toFixed(1)} · rel ${r.extra.toFixed(1)} u/s`, GOLD);
       }
     }
+  }
+
+  /**
+   * Ghost marker for the selected waiting robot: a hollow outline where its
+   * destination will be when the launch window opens, and a fainter one where
+   * its start will be. The card's phase dial shows the same alignment.
+   */
+  private ghost() {
+    const a = this.app;
+    const gh = a.launchGhost();
+    if (!gh) return;
+    const g = this.ctx;
+    const to = a.world.body(gh.route.to), from = a.world.body(gh.route.from);
+    if (!to || !from || !Number.isFinite(gh.to[0])) return;
+    const ring = (v: [number, number], b: Body, alpha: number, dash: number[]) => {
+      const [x, y] = a.toScreen(v[0], v[1]);
+      const r = a.drawRadius(b) + 6;
+      g.setLineDash(dash);
+      g.strokeStyle = css(a.look(b.id).color, alpha);
+      g.lineWidth = 1.5;
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
+      g.setLineDash([]);
+      return [x, y, r] as const;
+    };
+    // The start's ghost only when it will have moved visibly.
+    const [sx, sy] = a.toScreen(gh.from[0], gh.from[1]);
+    const [nx, ny] = a.bodyScreen(from.id);
+    if (Math.hypot(sx - nx, sy - ny) > 14) ring(gh.from, from, 0.35, [2, 4]);
+    const [x, y, r] = ring(gh.to, to, 0.8, [4, 3]);
+    this.tag(x + r - 6, y + 8, `${a.look(to.id).name} here at launch · ~${fmtEta(gh.window)}`, a.look(to.id).color);
   }
 
   private tag(x: number, y: number, text: string, c: RGB) {
