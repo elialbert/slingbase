@@ -183,6 +183,13 @@ struct SimClock: Sendable {
         (timeline.world, timeline.inputsKeptByCommit, revision, inputVersion)
     }
 
+    /// Like `previewBase`, for a body's passive coasting future (0010): the
+    /// inputs are everything playback will replay, including logged burns
+    /// ahead of the clock after a rewind.
+    var futureBase: (world: World, inputs: [Impulse], revision: Int, inputVersion: Int) {
+        (timeline.world, timeline.inputsPlayedAhead, revision, inputVersion)
+    }
+
     @discardableResult
     mutating func undo() -> Bool {
         let undone = timeline.undo()

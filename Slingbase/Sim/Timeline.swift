@@ -141,6 +141,14 @@ struct Timeline: Sendable {
         return inputs.filter { $0.atStep >= world.step }
     }
 
+    /// The logged inputs playback runs from the current step on: unlike
+    /// `inputsKeptByCommit`, after a rewind this includes the replayable future
+    /// (0010: a passive coasting future is what playback will do, not what a
+    /// commit would leave).
+    var inputsPlayedAhead: [Impulse] {
+        inputs.filter { $0.atStep >= world.step }
+    }
+
     /// The step at which `ship`'s last committed finite burn that is still
     /// pending or active ends, or nil if it has none: the burn in progress in
     /// `world`, and any a commit now would keep (`inputsKeptByCommit`). A

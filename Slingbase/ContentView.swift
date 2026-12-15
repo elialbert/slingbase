@@ -14,6 +14,8 @@ struct ContentView: View {
     @State private var scene: SystemScene
     /// Whether the selected object can take an impulse (shows the gesture toggle).
     @State private var shipSelected = false
+    /// Mirrors `scene.showsAllFutures` (the show-all-futures toggle).
+    @State private var showsFutures = false
 
     init() {
         let start = DemoSystem.prewarmed()
@@ -34,13 +36,16 @@ struct ContentView: View {
             .accessibilityAddTraits(.allowsDirectInteraction)
             .overlay(alignment: .trailing) { TimeControlsView(model: time) }
             .overlay(alignment: .bottomLeading) {
-                if shipSelected {
-                    ThrustStyleToggle(impulse: scene.impulse, time: time)
-                        .padding([.leading, .bottom], 16)
-                        .opacity(time.controlsVisible ? 1 : 0)
-                        .allowsHitTesting(time.controlsVisible)
-                        .animation(.easeInOut(duration: 0.3), value: time.controlsVisible)
+                HStack(spacing: 8) {
+                    FuturesToggle(isOn: showsFutures, time: time) { scene.toggleFutures() }
+                    if shipSelected {
+                        ThrustStyleToggle(impulse: scene.impulse, time: time)
+                    }
                 }
+                .padding([.leading, .bottom], 16)
+                .opacity(time.controlsVisible ? 1 : 0)
+                .allowsHitTesting(time.controlsVisible)
+                .animation(.easeInOut(duration: 0.3), value: time.controlsVisible)
             }
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { time.wake() })
@@ -48,6 +53,8 @@ struct ContentView: View {
                 scene.onSelectionChange = { [time] id in
                     shipSelected = id.map { time.clock.world.body($0)?.isShip == true } ?? false
                 }
+                scene.onFuturesChange = { showsFutures = $0 }
+                showsFutures = scene.showsAllFutures
                 shipSelected = scene.selectedID.map { time.clock.world.body($0)?.isShip == true } ?? false
             }
             .onDisappear { time.stop() }
