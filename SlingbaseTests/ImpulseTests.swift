@@ -94,7 +94,7 @@ struct PreviewCommitTests {
     static func waitForPreview(_ c: ImpulseController, _ time: TimeControlsModel) async throws -> PreviewResult {
         let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
-            if let p = c.preview(for: time.clock), p.startStep == time.clock.world.step, p.deltaV == c.deltaV {
+            if let p = c.preview(for: time.clock), p.startStep == time.clock.world.step, p.deltaV == c.deltaV(for: time.clock) {
                 // The frame that draws it: this is what a release commits.
                 return try #require(c.drawPreview(for: time.clock))
             }
@@ -231,7 +231,7 @@ struct PreviewCommitTests {
         c.move(to: Vec2(-80, 140))
         c.frame(time.clock)                                        // B requested…
         gate.allow(2)
-        try await PreviewSchedulerTests.waitUntil("B lands") { c.scheduler.latest?.deltaV == c.deltaV }
+        try await PreviewSchedulerTests.waitUntil("B lands") { c.scheduler.latest?.deltaV == c.deltaV(for: time.clock) }
         let b = try #require(c.preview(for: time.clock))           // …valid, but never drawn
         #expect(b.deltaV != drawnA.deltaV)
         let dv = c.end(time: time)
