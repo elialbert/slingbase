@@ -60,3 +60,18 @@ enum ThrustMapping {
         return Foundation.pow(u, exponent)
     }
 }
+
+/// How a committed Δv is delivered (ticket 0013). Every tuning constant for
+/// finite burns lives here.
+enum ThrustTuning {
+    /// The ship's 20 g: the constant acceleration of a finite burn, in game
+    /// units per game second². Set for feel, not physics (at the game's time
+    /// compression a true 20 g burn would end within a frame): an
+    /// Atlas-transfer burn from the inner orbit (Δv ≈ 6.3) lasts ≈ 0.8 game
+    /// s, escaping it (≈ 12) ≈ 1.5 s, and the largest drag (`maxDeltaV`, 24)
+    /// 3 s; 1 game s is 1 real s at 1×.
+    static let maxAcceleration = 8.0
+
+    /// The thrust the gesture commits: a finite burn at `maxAcceleration`.
+    static let burn = Impulse.Thrust.finite(acceleration: maxAcceleration)
+}

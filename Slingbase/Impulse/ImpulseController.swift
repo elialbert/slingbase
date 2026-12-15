@@ -13,6 +13,11 @@ import UIKit
 /// `PreviewTuning`), and a preview is drawn only while the world hasn't
 /// passed that step. Release commits exactly the drawn preview's impulse
 /// (its Δv at its step), so the committed path equals the path on screen.
+///
+/// Since 0013 the committed impulse is a finite burn (`ThrustTuning`). A ship
+/// takes one burn at a time: while its last committed burn is pending or
+/// running, the preview aims the new burn at that burn's end and is shown
+/// dimmed (`isBlocked`), and a release commits nothing.
 @MainActor @Observable
 final class ImpulseController {
     static let styleDefaultsKey = "SBThrustStyle"
@@ -33,6 +38,9 @@ final class ImpulseController {
 
     @ObservationIgnored let scheduler: PreviewScheduler
     @ObservationIgnored private let defaults: UserDefaults?
+    /// How a commit delivers its Δv: a finite burn by default; `.instant`
+    /// gives the 0004 impulse.
+    @ObservationIgnored var thrust: Impulse.Thrust = ThrustTuning.burn
     /// Played when an impulse is committed.
     @ObservationIgnored var onCommit: () -> Void
 
@@ -118,7 +126,8 @@ final class ImpulseController {
 
     /// The request for this drag's current Δv, predicted from the clock's
     /// current step with the impulse applied `lead` steps ahead (default:
-    /// `PreviewTuning`'s lead for the measured latency; none when paused).
+    /// `PreviewTuning`'s lead for the measured latency; none when paused),
+    /// but never before the ship's last committed burn ends.
     func request(for clock: SimClock, lead: Int? = nil) -> PreviewRequest? {
         guard let drag else { return nil }
         let base = clock.previewBase
@@ -126,7 +135,9 @@ final class ImpulseController {
         let running = !clock.isPaused && !clock.isRewinding
         let stepsPerRealSecond = running ? base.world.config.stepsPerSecond * clock.speed.multiplier : 0
         let ahead = lead ?? PreviewTuning.leadSteps(latency: scheduler.latency, stepsPerRealSecond: stepsPerRealSecond)
-        let candidate = Impulse(shipID: drag.shipID, deltaV: deltaV, atStep: base.world.step + max(0, ahead))
+        let earliest = clock.timeline.burnEnd(for: drag.shipID) ?? base.world.step
+        let candidate = Impulse(shipID: drag.shipID, deltaV: deltaV,
+                                atStep: max(base.world.step + max(0, ahead), earliest), thrust: thrust)
         return PreviewRequest(world: base.world, keptInputs: base.inputs, candidate: candidate,
                               revision: base.revision, inputVersion: base.inputVersion)
     }
@@ -171,6 +182,12 @@ final class ImpulseController {
         return applied == assumed.filter { $0.atStep < now } && kept == assumed.filter { $0.atStep >= now }
     }
 
+    /// Whether committing now would be refused because `r`'s ship still has a
+    /// burn pending or running (the scene draws such a preview dimmed).
+    func isBlocked(_ r: PreviewResult, _ clock: SimClock) -> Bool {
+        clock.timeline.burnEnd(for: r.shipID).map { $0 > clock.world.step } ?? false
+    }
+
     /// The finger lifted. Commits nothing if the finger ended inside the dead
     /// zone. Otherwise, if the preview last drawn (`drawPreview(for:)`) is still valid, commits
     /// exactly its impulse (its Δv at its step) and keeps it as the
@@ -189,7 +206,8 @@ final class ImpulseController {
         guard ThrustMapping.deltaV(forDrag: drag.offset, style: style) != .zero else { return nil }
         if let shown, shown.deltaV != .zero {
             do {
-                try time.commit(shipID: shown.shipID, deltaV: shown.deltaV, atStep: shown.applyStep)
+                try time.commit(shipID: shown.shipID, deltaV: shown.deltaV, atStep: shown.applyStep,
+                                thrust: shown.key.candidate.thrust)
             } catch {
                 return nil
             }
@@ -199,7 +217,8 @@ final class ImpulseController {
         }
         guard let now else { return nil }
         do {
-            try time.commit(shipID: now.shipID, deltaV: now.candidate.deltaV, atStep: now.candidate.atStep)
+            try time.commit(shipID: now.shipID, deltaV: now.candidate.deltaV, atStep: now.candidate.atStep,
+                            thrust: now.candidate.thrust)
         } catch {
             return nil
         }

@@ -62,11 +62,12 @@ final class TimeControlsModel {
     func slower() { clock.slower() }
     func undo() { clock.undo() }
 
-    /// Commits an impulse at `step` (default: the current step), the impulse
-    /// gesture's release.
-    func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil) throws(SimError) {
+    /// Commits an impulse or burn at `step` (default: the current step), the
+    /// impulse gesture's release.
+    func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil,
+                thrust: Impulse.Thrust = .instant) throws(SimError) {
         wake()
-        try clock.commit(shipID: shipID, deltaV: deltaV, atStep: step)
+        try clock.commit(shipID: shipID, deltaV: deltaV, atStep: step, thrust: thrust)
     }
 
     func beginRewind() {

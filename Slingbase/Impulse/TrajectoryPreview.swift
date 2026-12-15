@@ -104,6 +104,15 @@ struct PreviewResult: Equatable, Sendable {
     /// The ship's predicted position at each of `steps`.
     let positions: [Vec2]
     let markers: [Marker]
+    /// Spans of steps over which the ship is thrusting along this path (its
+    /// burn in progress, burns already committed, and the candidate's own),
+    /// ascending, cut at a crash. The renderer draws them brighter (0013).
+    var burns: [Range<Int>] = []
+
+    /// Whether the ship is thrusting during the step that starts at `step`.
+    func isBurning(at step: Double) -> Bool {
+        burns.contains { Double($0.lowerBound) <= step && step < Double($0.upperBound) }
+    }
 
     var startStep: Int { steps.first ?? 0 }
     var horizonEnd: Int { steps.last ?? 0 }
@@ -156,7 +165,18 @@ struct PreviewResult: Equatable, Sendable {
                 break
             }
         }
-        return PreviewResult(key: r.key, steps: steps, positions: positions, markers: markers)
+        // Thrust spans, from the same inputs the run used; a crash ends a burn.
+        let dt = r.world.config.dt
+        var burns: [Range<Int>] = []
+        if let active = r.world.activeBurn(for: r.shipID) { burns.append(r.world.step..<active.endStep) }
+        for impulse in r.keptInputs + [r.candidate] where impulse.shipID == r.shipID && impulse.isBurn {
+            burns.append(impulse.atStep..<impulse.endStep(dt: dt))
+        }
+        let cut = crashStep ?? Int.max
+        burns = burns.compactMap { $0.lowerBound < cut ? $0.lowerBound..<min($0.upperBound, cut) : nil }
+            .filter { !$0.isEmpty }
+            .sorted { $0.lowerBound < $1.lowerBound }
+        return PreviewResult(key: r.key, steps: steps, positions: positions, markers: markers, burns: burns)
     }
 }
 
