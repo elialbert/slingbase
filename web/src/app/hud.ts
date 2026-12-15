@@ -33,6 +33,7 @@ export class Hud {
   toasts: HTMLElement;
   overlay: HTMLElement;
   hintEl: HTMLElement;
+  coachEl: HTMLElement;
   cardKey = '';
   barKey = '';
   topKey = '';
@@ -52,6 +53,7 @@ export class Hud {
       <div id="bar" class="glass"></div>
       <div id="toasts"></div>
       <div id="hint" class="hidden"></div>
+      <div id="coach" class="hidden"></div>
       <div id="overlay" class="hidden"></div>`;
     this.top = this.root.querySelector('#top')!;
     this.card = this.root.querySelector('#card')!;
@@ -59,6 +61,7 @@ export class Hud {
     this.toasts = this.root.querySelector('#toasts')!;
     this.overlay = this.root.querySelector('#overlay')!;
     this.hintEl = this.root.querySelector('#hint')!;
+    this.coachEl = this.root.querySelector('#coach')!;
     this.root.addEventListener('click', (e) => this.click(e));
     this.root.addEventListener('change', (e) => this.change(e));
     // Hold-to-rewind button.
@@ -104,6 +107,7 @@ export class Hud {
     this.updateCard();
     this.updateBar();
     this.updateGoal();
+    this.updateCoach();
     for (const el of this.root.querySelectorAll<HTMLElement>('[data-v]')) {
       const v = this.values.get(el.dataset.v!);
       if (v !== undefined && el.textContent !== v) el.textContent = v;
@@ -227,6 +231,7 @@ export class Hud {
       if (logistics) html += `<div class="meter"><span class="k">cargo</span><div class="track"><div class="fill cargo" data-w="cargow"></div></div><span class="v" data-v="cargo"></span></div>`;
       html += `<div class="row"><span class="k">target</span>${tgt >= 0 ? `<span class="v gold">${esc(a.look(tgt).name)}</span> <button class="small" data-act="untarget">clear</button>` : `<span class="v dim">tap a body to target it</span>`}</div>`;
       html += `<div class="row read" data-v="readout"></div>`;
+      if (!crashed && !b.attach && tgt >= 0 && a.t.assist) html += `<button class="wide" data-act="correct" title="Spend a little fuel to aim the closest approach at the target (C)">⌖ Correct course</button>`;
       if (crashed) {
         html += `<div class="hintline">Crashed. Hold ⟲ to rewind or ↶ to undo the last burn.</div>`;
       } else if (logistics) {
@@ -319,6 +324,78 @@ export class Hud {
     }
   }
 
+
+  /** One line saying what to try next, from the game state. */
+  private coachText(): string {
+    const a = this.app;
+    if (a.built.mode !== 'logistics') {
+      if (a.selected < 0 || a.world.body(a.selected)?.kind !== Kind.Ship) return 'Tap a robot, then drag from it to aim a burn. Double-tap anything to ride along with it.';
+      return a.aim ? 'Release to burn · drag back onto the robot to cancel' : 'Drag from the robot to aim. Tap a planet to target it.';
+    }
+    const g = a.game;
+    if (g.doneStep >= 0) return '';
+    const ships = g.ships;
+    if (!ships.length) return '';
+    const routes = g.routes.length;
+    const anyAuto = ships.some((s) => s.auto);
+    const selB = a.selected >= 0 ? a.world.body(a.selected) : undefined;
+    const s = selB ? a.rules.ship(g, selB.id) : undefined;
+    if (!s || !selB) {
+      if (anyAuto && g.stock >= a.settings.rules.shipCost) return `You have ${g.stock.toFixed(0)} ore: select Tide and build another robot.`;
+      return `Tap ${ships[0].name}, your robot (Tab cycles robots).`;
+    }
+    if (a.aim) {
+      const rs = a.aimReadouts;
+      if (rs.some((r) => r.kind === 'dock')) return '✓ This burn docks — release to commit.';
+      if (rs.some((r) => r.kind === 'collision')) return '✕ That path crashes. Adjust, or drag back onto the robot to cancel.';
+      return 'Adjust the pull until the preview says ✓ dock (or gets close), then release.';
+    }
+    if (selB.attach?.mode === AttachMode.Crash) return 'Crashed. Hold ⟲ (or R) to rewind, or ↶ to undo the burn.';
+    const tgt = a.targetOf(selB.id);
+    const docked = !!selB.attach;
+    const host = docked ? selB.attach!.host : -1;
+    if (s.rec && s.rec.launch < 0) return 'Teaching: target where to go, then drag to launch. Every burn is recorded.';
+    if (s.rec) return 'Recording. Dock at the destination to save the route.';
+    if (s.fly) return `${s.name} is flying a learned route. Speed time up with + to watch.`;
+    if (docked) {
+      const dep = a.rules.deposit(g, host);
+      const isDepot = a.rules.isDepot(g, host);
+      if (!isDepot && dep && dep.ore > 0 && s.cargo < a.settings.rules.cargoCap - 0.01) return `Mining ${a.look(host).name}… (cargo fills on its own; + speeds time up)`;
+      if (!isDepot && s.cargo > 0 && tgt < 0) return 'Cargo loaded. Tap Tide (the depot) to target it, then drag to fly home.';
+      if (isDepot && s.cargo > 0) return 'Unloading…';
+      if (s.auto) return `${s.name} waits for the planets to line up like they did when you taught the route.`;
+      if (s.orders.length >= 2) return 'Turn on autopilot: the robot repeats its orders whenever the alignment comes back.';
+      if (routes === 0 && g.delivered === 0 && tgt < 0) return 'Tap the Moon (beside Atlas) or a gold trojan rock to target it. Zoom out to find them.';
+      if (routes === 0 && g.delivered > 0 && tgt < 0) return `Now automate it: press “Teach a route” and fly the trip again.`;
+      if (s.orders.length === 1) return `Route saved. Teach the way back from here too, then turn on autopilot.`;
+      if (tgt >= 0) return `Drag from ${s.name} to aim — pull back like a slingshot. Look for ✓ dock at ${a.look(tgt).name}.`;
+      return `Tap a body to target it, then drag from ${s.name} to launch.`;
+    }
+    const rs = a.coastReadouts;
+    if (rs.some((r) => r.kind === 'dock')) return '✓ On course to dock. Press + to speed time up.';
+    if (rs.some((r) => r.kind === 'collision')) return '✕ On course to crash! Drag from the robot to correct, or hold ⟲ to rewind.';
+    if (tgt < 0) return 'Tap a body to target it: the preview then shows how close you pass.';
+    return 'Correct course mid-flight: small drags near closest approach work best.';
+  }
+
+  correct() {
+    const a = this.app;
+    const dv = a.correctCourse(a.selected);
+    if (dv > 0) this.toast(`Course corrected · Δv ${dv.toFixed(2)}`, 'good');
+    else this.toast('No small burn improves the approach', 'bad');
+  }
+
+  private coachLast = '';
+  private updateCoach() {
+    const on = this.app.t.coach && this.overlay.classList.contains('hidden');
+    const text = on ? this.coachText() : '';
+    if (text === this.coachLast) return;
+    this.coachLast = text;
+    this.coachEl.textContent = text;
+    this.coachEl.classList.toggle('hidden', !text);
+    this.coachEl.classList.remove('pop'); void this.coachEl.offsetWidth; this.coachEl.classList.add('pop');
+  }
+
   private updateGoal() {
     const a = this.app;
     const g = a.game;
@@ -359,6 +436,7 @@ export class Hud {
           <tr><td>Drag / wheel / pinch</td><td>pan and zoom</td></tr>
           <tr><td>Space · [ ] · R · Z</td><td>pause · slower/faster · hold to rewind · undo</td></tr>
           <tr><td>Tab · F · H · G</td><td>next robot · follow · home view · tuning panel</td></tr>
+          <tr><td>C · T · A · M</td><td>correct course (assist) · teach route · autopilot · sound</td></tr>
         </table>
         <div class="line"><b>Logistics:</b> docked at a body with ore, robots mine. At a depot (amber ring) they unload and refuel, paid in ore. <b>Teach a route</b>: fly a robot by hand from one body to another — it remembers the burns and the planets' alignment, and on autopilot repeats the trip whenever the alignment comes round again.</div>
         <div class="btns"><button data-act="dismiss">got it</button></div>
@@ -387,6 +465,7 @@ export class Hud {
       case 'undo': a.undo(); break;
       case 'frame': a.setFrame(-1); break;
       case 'follow': a.setFrame(a.frame === id ? -1 : id); break;
+      case 'correct': this.correct(); break;
       case 'untarget': a.setTarget(sel, a.targetOf(sel)); break;
       case 'teach': a.action({ kind: 'teach', ship: sel }); this.hint('Teaching: drag from the robot to launch. Target the destination, fly there and dock.', 7); break;
       case 'cancelTeach': a.action({ kind: 'cancelTeach', ship: sel }); break;

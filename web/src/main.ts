@@ -43,6 +43,7 @@ new Gestures(canvas, app, {
       if (s) app.action(s.rec ? { kind: 'cancelTeach', ship: s.id } : { kind: 'teach', ship: s.id });
       return true;
     }
+    if ((k === 'c' || k === 'C') && settings.tuning.assist) { hud.correct(); return true; }
     if (k === 'a' || k === 'A') {
       const s = app.rules.ship(app.game, app.selected);
       if (s) app.action({ kind: 'auto', ship: s.id, on: !s.auto });

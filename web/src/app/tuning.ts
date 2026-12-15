@@ -45,6 +45,11 @@ export interface Tuning {
   maxStepsPerFrame: number;
   rewindSpeed: number;
 
+  /** Contextual next-step hints. */
+  coach: boolean;
+  /** Show the ⌖ Correct course assist (Newton burn onto the target). */
+  assist: boolean;
+
   // Sound.
   sound: boolean;
   volume: number;
@@ -77,6 +82,8 @@ export function defaultTuning(): Tuning {
     starfield: 1,
     maxStepsPerFrame: 256,
     rewindSpeed: 4,
+    coach: true,
+    assist: true,
     sound: true,
     volume: 0.5,
   };

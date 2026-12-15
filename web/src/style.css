@@ -104,3 +104,5 @@ select option { background: #0b1020; }
   #top { left: 8px; top: 8px; padding: 8px 10px; }
   #toasts { bottom: auto; top: 110px; }
 }
+#coach { position: absolute; bottom: 82px; left: 50%; transform: translateX(-50%); padding: 7px 16px; border-radius: 18px; background: rgba(10,14,26,0.55); border: 1px solid rgba(140,235,255,0.18); color: #bfe9ff; font-size: 13px; max-width: min(92vw, 640px); text-align: center; pointer-events: none !important; }
+#coach.pop { animation: tin .35s ease-out; }

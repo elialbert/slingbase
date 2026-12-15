@@ -4,6 +4,7 @@
 // (robot burns, refuelling, new ships) goes to the engine as inputs.
 
 import { AttachMode, Kind, makeShip, type Body, type Input, type SimEvent, type World } from '../sim/world';
+import { predict } from '../sim/predict';
 
 export interface Rules {
   /** Ore mined per game second while docked at an ore body. */
@@ -37,7 +38,7 @@ export function defaultRules(): Rules {
     mineRate: 4,
     cargoCap: 20,
     unloadRate: 10,
-    tank: 40,
+    tank: 60,
     refuelRate: 10,
     orePerDv: 0.15,
     shipCost: 40,
@@ -84,7 +85,7 @@ export interface ShipState {
   /** Recording a route: from body and launch step (-1 = not yet launched). */
   rec: { from: number; launch: number; legs: Leg[]; dv0: number; phases: number[] } | null;
   /** Flying a route: route id, launch step, next leg index. */
-  fly: { route: number; launch: number; leg: number } | null;
+  fly: { route: number; launch: number; leg: number; fixes: number; spent: number } | null;
   /** Previous wrapped phase error while waiting for a window (for crossing detection). */
   prevPhaseErr: number;
   /** Lifetime stats. */
@@ -206,6 +207,9 @@ export function wrap(a: number): number {
 }
 
 // ---- rules ----
+
+/** Fractions of the taught flight time at which robots check and correct their course. */
+const FIX_AT = [0.4, 0.7, 0.88];
 
 export class Game {
   constructor(public rules: Rules) {}
@@ -345,6 +349,24 @@ export class Game {
           if (dv > 0) out.push({ kind: 'burn', ship: s.id, step: w.step, dx: dvx / dv, dy: dvy / dv, dv, accel: R.accel });
           if (s.fly.leg === 1) out.push({ kind: 'target', ship: s.id, step: w.step, target: route.to });
         }
+        // Closed-loop course corrections once the taught burns are done.
+        const el = w.step - s.fly.launch;
+        if (s.fly.leg >= route.legs.length && !b.attach && s.fly.fixes < FIX_AT.length && el >= Math.round(route.flight * FIX_AT[s.fly.fixes])) {
+          s.fly.fixes++;
+          if (!w.burns.some((u) => u.ship === s.id)) {
+            const fix = this.correction(w, s.id, route.to, Math.max(240, Math.round(route.flight * 1.4) - el), R.correctionBudget - s.fly.spent);
+            if (fix) {
+              s.fly.spent += fix.dv;
+              out.push(fix);
+            }
+          }
+        }
+        // Lost: well past the taught flight time without docking.
+        if (!b.attach && el > route.flight * 1.6 + 600) {
+          s.fly = null;
+          s.auto = false;
+          g.notes.push({ step: w.step, text: `${s.name} missed the target and is drifting`, kind: 'info' });
+        }
         continue;
       }
       if (!s.auto || !b.attach || s.orders.length === 0 || s.rec) continue;
@@ -366,7 +388,7 @@ export class Game {
         (Number.isFinite(s.prevPhaseErr) && Math.sign(err) !== Math.sign(s.prevPhaseErr) && Math.abs(err - s.prevPhaseErr) < 1);
       s.prevPhaseErr = err;
       if (!go) continue;
-      s.fly = { route: route.id, launch: w.step, leg: 0 };
+      s.fly = { route: route.id, launch: w.step, leg: 0, fixes: 0, spent: 0 };
       s.prevPhaseErr = NaN;
       s.orderIdx = (s.orderIdx + 1) % s.orders.length;
       // Legs at offset 0 fire right now.
@@ -380,6 +402,56 @@ export class Game {
       out.push({ kind: 'target', ship: s.id, step: w.step, target: route.to });
     }
     return out;
+  }
+
+
+  /**
+   * A small burn that moves the predicted closest approach to `target` onto
+   * it: one Newton step on the miss vector at the baseline closest-approach
+   * time, with a finite-difference Jacobian (3 predictions), checked by a 4th.
+   * Deterministic (prediction is). Returns null if nothing helps.
+   */
+  correction(w: World, ship: number, target: number, horizon: number, budget: number): (Input & { dv: number }) | null {
+    if (budget <= 0.01) return null;
+    const every = 4;
+    const R = this.rules;
+    const run = (dvx: number, dvy: number) => {
+      const dv = Math.hypot(dvx, dvy);
+      const extra: Input[] = dv > 0 ? [{ kind: 'burn', ship, step: w.step, dx: dvx / dv, dy: dvy / dv, dv, accel: R.accel }] : [];
+      // Docking would stop the ship (and end the track): turn it off to see the miss.
+      const p = predict(w, extra, horizon, every, [ship, target]);
+      const a = p.tracks.get(ship)!, t = p.tracks.get(target)!;
+      const docked = p.events.some((e) => e.type === 'docked' && e.ship === ship);
+      const crashed = p.events.some((e) => e.type === 'collision' && e.body === ship);
+      return { a, t, docked, crashed, n: p.steps.length };
+    };
+    const base = run(0, 0);
+    if (base.docked) return null;
+    let k = 0, best = Infinity;
+    for (let i = 0; i < base.n; i++) {
+      const d = Math.hypot(base.a[2 * i] - base.t[2 * i], base.a[2 * i + 1] - base.t[2 * i + 1]);
+      if (d < best) { best = d; k = i; }
+    }
+    if (k === 0) return null;
+    const rel = (r: { a: Float64Array; t: Float64Array }) => [r.a[2 * k] - r.t[2 * k], r.a[2 * k + 1] - r.t[2 * k + 1]];
+    const r0 = rel(base);
+    const eps = 0.05;
+    const rx = rel(run(eps, 0)), ry = rel(run(0, eps));
+    const j11 = (rx[0] - r0[0]) / eps, j21 = (rx[1] - r0[1]) / eps;
+    const j12 = (ry[0] - r0[0]) / eps, j22 = (ry[1] - r0[1]) / eps;
+    const det = j11 * j22 - j12 * j21;
+    if (!(Math.abs(det) > 1e-9)) return null;
+    let dvx = -(j22 * r0[0] - j12 * r0[1]) / det;
+    let dvy = -(-j21 * r0[0] + j11 * r0[1]) / det;
+    const dv = Math.hypot(dvx, dvy);
+    if (dv < 1e-4) return null;
+    if (dv > budget) { dvx *= budget / dv; dvy *= budget / dv; }
+    const check = run(dvx, dvy);
+    let after = Infinity;
+    for (let i = 0; i < check.n; i++) after = Math.min(after, Math.hypot(check.a[2 * i] - check.t[2 * i], check.a[2 * i + 1] - check.t[2 * i + 1]));
+    if (!check.docked && (check.crashed || after >= best)) return null;
+    const m = Math.hypot(dvx, dvy);
+    return { kind: 'burn', ship, step: w.step, dx: dvx / m, dy: dvy / m, dv: m, accel: R.accel };
   }
 
   /** A docked robot leaves a mine when full (or the rock is empty), a depot when empty and fuelled. */

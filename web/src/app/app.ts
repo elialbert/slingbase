@@ -417,6 +417,23 @@ export class App {
     return b ? b.target : -1;
   }
 
+  /**
+   * Assist: commits the smallest burn (Newton step, ≤ maxDv) that puts the
+   * predicted closest approach on the target. Returns its Δv, 0 if no burn helps.
+   */
+  correctCourse(ship: number, maxDv = 6): number {
+    const b = this.world.body(ship);
+    const tgt = this.targetOf(ship);
+    if (!b || b.attach || tgt < 0) return 0;
+    if (b.target !== tgt) this.session.advance(1, this.frameEvents); // let a pending target apply
+    const budget = Math.min(maxDv, Number.isFinite(b.fuel) ? b.fuel : maxDv);
+    const fix = this.rules.correction(this.world, ship, tgt, Math.round(this.t.horizonSec * STEPS_PER_SEC), budget);
+    if (!fix) return 0;
+    this.session.commitInput(fix);
+    this.coastAt = -1e9;
+    return fix.dv;
+  }
+
   action(a: GameAction) {
     this.session.commitAction(a);
     // Actions apply on the next step; when paused, take one step so they show.

@@ -88,6 +88,8 @@ export class Panel {
     live(vw, s.tuning, 'trailScale', 0, 5, 0.1).name('trail length ×');
     live(vw, s.tuning, 'pullZones').name('pull zones');
     live(vw, s.tuning, 'labels').name('labels');
+    live(vw, s.tuning, 'coach').name('coach hints');
+    live(vw, s.tuning, 'assist').name('course-correct assist');
     live(vw, s.tuning, 'minPlanetPx', 1, 20, 0.5).name('min planet px');
     live(vw, s.tuning, 'minMoonPx', 1, 20, 0.5).name('min moon px');
     live(vw, s.tuning, 'starGlow', 0, 3, 0.05).name('star glow');
