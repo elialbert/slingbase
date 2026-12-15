@@ -83,8 +83,10 @@ struct DemoSystemTests {
     ///   (Atlas–moon excepted: the moon is Atlas's satellite). Measured
     ///   minimum 4.2 (Dune–Atlas).
     /// - Every planet's osculating semi-major axis within 2 % of its start
-    ///   (measured worst 1.5 %, Wisp: short-period kicks from Atlas and Rime).
-    /// - Wisp's resonant angle stays within 180° ± 90° (measured ±16°);
+    ///   (measured worst 1.5 %, Shade, then Wisp: short-period kicks from
+    ///   Atlas and Rime).
+    /// - Wisp's and Shade's resonant angles stay within 180° ± 90°
+    ///   (measured ±16°, ±29°);
     ///   Wisp is sometimes nearer the star than Rime (~5 % of the time) and
     ///   never within 5 Rime Hill radii (measured 7.6).
     @Test func longRunIsStableAndResonant() throws {
@@ -183,7 +185,7 @@ struct DemoSystemTests {
     /// and time-reversed (every velocity negated; leapfrog is reversible)
     /// for the way in, so it passes exactly there whatever the star's tide
     /// does to the approach. Two-body theory gives δ = 2·asin(1 / (1 +
-    /// r_p v∞² / μ)) ≈ 27°; the star's tide adds to it (measured ~59°).
+    /// r_p v∞² / μ)) ≈ 27°; measured 30° (the star's tide adds a little).
     /// With 0003's Tide (radius 4) a 4-radii flyby would bend ~8°.
     @Test func tideFlybyBendsVisibly() throws {
         let base = D.makeWorld().withoutParticles()
