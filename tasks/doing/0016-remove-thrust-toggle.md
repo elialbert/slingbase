@@ -1,7 +1,7 @@
 ---
 id: 0016
 title: Remove the thrust-style toggle; slingshot is the only gesture
-owner: eli-desktop/t1c (coordinator t1c)
+owner: sonnet worker (slingbase-0016)
 depends-on: 0012
 model: sonnet
 branch: task/0016-remove-thrust-toggle

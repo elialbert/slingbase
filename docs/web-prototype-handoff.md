@@ -107,9 +107,9 @@ with the drawn size.
 
 - **Tap** selects a body. **Double-tap** a body to follow it (reference
   frame); double-tap empty space to go back to the star frame.
-- **Burn gesture:** on the selected ship, drag. The default style is
-  **slingshot**: pull back, and the thrust points away from the finger. A
-  toggle switches to "direct" (thrust toward the finger). The drag length in
+- **Burn gesture:** on the selected ship, drag. The gesture is a
+  **slingshot**: pull back, and the thrust points away from the finger (the
+  native app has no direct-style toggle, 0016). The drag length in
   screen points maps to Δv: a dead zone of 14 pt, then
   `|Δv| = 24 · u^1.6`, where `u = (len − 14)/200` is clamped to 0…1. Drag
   back onto the ship to cancel.
