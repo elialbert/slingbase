@@ -1,0 +1,474 @@
+// Orbital logistics rules (vision §6), layered on top of the engine.
+// Deterministic: runs once per fixed step after the engine step, iterates
+// arrays in id order, no clock or randomness. Everything that changes physics
+// (robot burns, refuelling, new ships) goes to the engine as inputs.
+
+import { AttachMode, Kind, makeShip, type Body, type Input, type SimEvent, type World } from '../sim/world';
+
+export interface Rules {
+  /** Ore mined per game second while docked at an ore body. */
+  mineRate: number;
+  /** Ore a ship can carry. */
+  cargoCap: number;
+  /** Ore unloaded per game second at a depot. */
+  unloadRate: number;
+  /** Ship tank, Δv (u/s). */
+  tank: number;
+  /** Refuel speed at a depot, Δv per game second. */
+  refuelRate: number;
+  /** Ore spent per unit of Δv refuelled ("moving ships requires energy"). */
+  orePerDv: number;
+  /** Ore to build a ship at a depot. */
+  shipCost: number;
+  /** Ore (carried as cargo) to set up a depot on another body. */
+  depotCost: number;
+  /** Robots launch when the phase is within this many degrees of the taught one... */
+  windowDeg: number;
+  /** ...or immediately if the window is ignored. */
+  ignoreWindows: boolean;
+  /** Robot course correction: max Δv it will spend fixing a drifting replay. */
+  correctionBudget: number;
+  /** Thrust cap the robots use, u/s² (copied from the app thrust settings). */
+  accel: number;
+}
+
+export function defaultRules(): Rules {
+  return {
+    mineRate: 4,
+    cargoCap: 20,
+    unloadRate: 10,
+    tank: 40,
+    refuelRate: 10,
+    orePerDv: 0.15,
+    shipCost: 40,
+    depotCost: 20,
+    windowDeg: 1.5,
+    ignoreWindows: false,
+    correctionBudget: 3,
+    accel: 10,
+  };
+}
+
+/** One burn of a taught route, in the ship's local frame at the time. */
+export interface Leg {
+  /** Steps after the route's launch. */
+  at: number;
+  /** Δv along prograde (ship velocity relative to the star) and radial-out. */
+  pro: number;
+  rad: number;
+}
+
+export interface Route {
+  id: number;
+  from: number;
+  to: number;
+  /** Angle of (to − from) in from's local frame at launch, radians. */
+  phase: number;
+  legs: Leg[];
+  /** Flight time when taught, steps. */
+  flight: number;
+  /** Fuel the taught flight used (burns + docking). */
+  dv: number;
+}
+
+export interface ShipState {
+  id: number;
+  name: string;
+  cargo: number;
+  /** Taught route ids this ship cycles through. */
+  orders: number[];
+  /** Index into orders of the next route to fly. */
+  orderIdx: number;
+  /** Autopilot on (follows orders). */
+  auto: boolean;
+  /** Recording a route: from body and launch step (-1 = not yet launched). */
+  rec: { from: number; launch: number; legs: Leg[]; dv0: number; phases: number[] } | null;
+  /** Flying a route: route id, launch step, next leg index. */
+  fly: { route: number; launch: number; leg: number } | null;
+  /** Previous wrapped phase error while waiting for a window (for crossing detection). */
+  prevPhaseErr: number;
+  /** Lifetime stats. */
+  delivered: number;
+  trips: number;
+  dvUsed: number;
+}
+
+export interface Deposit {
+  body: number;
+  ore: number;
+  initial: number;
+}
+
+export interface Goal {
+  ore: number;
+  /** Optional time limit in game seconds (0 = none). */
+  time: number;
+}
+
+export interface GameState {
+  stock: number;
+  delivered: number;
+  depots: number[];
+  deposits: Deposit[];
+  ships: ShipState[];
+  routes: Route[];
+  nextRouteId: number;
+  nextShipId: number;
+  fuelBought: number;
+  goal: Goal | null;
+  doneStep: number;
+  /** Things to show/hear (not part of rules). Cleared by the app each frame. */
+  notes: { step: number; text: string; kind: 'dock' | 'deliver' | 'build' | 'route' | 'goal' | 'info' }[];
+}
+
+export type GameAction =
+  | { kind: 'build'; depot: number }
+  | { kind: 'depot'; ship: number }
+  | { kind: 'teach'; ship: number }
+  | { kind: 'cancelTeach'; ship: number }
+  | { kind: 'auto'; ship: number; on: boolean }
+  | { kind: 'clearOrders'; ship: number }
+  | { kind: 'addOrder'; ship: number; route: number }
+  | { kind: 'deleteRoute'; route: number };
+
+export function cloneGame(g: GameState): GameState {
+  return {
+    stock: g.stock,
+    delivered: g.delivered,
+    depots: g.depots.slice(),
+    deposits: g.deposits.map((d) => ({ ...d })),
+    ships: g.ships.map((s) => ({
+      ...s,
+      orders: s.orders.slice(),
+      rec: s.rec ? { ...s.rec, legs: s.rec.legs.map((l) => ({ ...l })), phases: s.rec.phases.slice() } : null,
+      fly: s.fly ? { ...s.fly } : null,
+    })),
+    routes: g.routes.map((r) => ({ ...r, legs: r.legs.map((l) => ({ ...l })) })),
+    nextRouteId: g.nextRouteId,
+    nextShipId: g.nextShipId,
+    fuelBought: g.fuelBought,
+    goal: g.goal ? { ...g.goal } : null,
+    doneStep: g.doneStep,
+    notes: [],
+  };
+}
+
+export function newShipState(id: number, name: string): ShipState {
+  return { id, name, cargo: 0, orders: [], orderIdx: 0, auto: false, rec: null, fly: null, prevPhaseErr: NaN, delivered: 0, trips: 0, dvUsed: 0 };
+}
+
+const ROBOT_NAMES = ['Ada', 'Bolt', 'Cog', 'Dot', 'Echo', 'Flux', 'Gizmo', 'Hex', 'Ion', 'Jolt', 'Kip', 'Lumen', 'Mote', 'Nib', 'Ohm', 'Pip', 'Quill', 'Rivet', 'Sprocket', 'Tock', 'Unit', 'Volt', 'Widget', 'Xeno', 'Yoke', 'Zap'];
+export function robotName(n: number): string {
+  const base = ROBOT_NAMES[n % ROBOT_NAMES.length];
+  const gen = Math.floor(n / ROBOT_NAMES.length);
+  return gen ? `${base}-${gen + 1}` : base;
+}
+
+// ---- geometry helpers ----
+
+/** The system's primary: the most massive body (ties: lowest id). */
+export function primaryOf(w: World): Body {
+  let best = w.bodies[w.massive[0]];
+  for (const i of w.massive) if (w.bodies[i].mass > best.mass) best = w.bodies[i];
+  return best;
+}
+
+/** Unit prograde (velocity relative to the primary) and radial-out vectors of a body. */
+export function localFrame(w: World, b: Body): { px: number; py: number; rx: number; ry: number } {
+  const p = primaryOf(w);
+  let vx = b.vx - p.vx, vy = b.vy - p.vy;
+  let rx = b.x - p.x, ry = b.y - p.y;
+  const rl = Math.hypot(rx, ry) || 1;
+  rx /= rl; ry /= rl;
+  const vl = Math.hypot(vx, vy);
+  if (vl > 1e-9) { vx /= vl; vy /= vl; } else { vx = -ry; vy = rx; }
+  // Radial axis: outward, made perpendicular to prograde (left or right of it).
+  const cross = vx * ry - vy * rx;
+  const ox = cross >= 0 ? -vy : vy, oy = cross >= 0 ? vx : -vx;
+  return { px: vx, py: vy, rx: ox, ry: oy };
+}
+
+export function phaseOf(w: World, from: Body, to: Body): number {
+  const f = localFrame(w, from);
+  const dx = to.x - from.x, dy = to.y - from.y;
+  return Math.atan2(dx * f.rx + dy * f.ry, dx * f.px + dy * f.py);
+}
+
+function lookupPhase(pairs: number[], id: number): number {
+  for (let i = 0; i < pairs.length; i += 2) if (pairs[i] === id) return pairs[i + 1];
+  return 0;
+}
+
+export function wrap(a: number): number {
+  while (a > Math.PI) a -= 2 * Math.PI;
+  while (a < -Math.PI) a += 2 * Math.PI;
+  return a;
+}
+
+// ---- rules ----
+
+export class Game {
+  constructor(public rules: Rules) {}
+
+  ship(g: GameState, id: number): ShipState | undefined {
+    for (const s of g.ships) if (s.id === id) return s;
+    return undefined;
+  }
+
+  deposit(g: GameState, body: number): Deposit | undefined {
+    for (const d of g.deposits) if (d.body === body) return d;
+    return undefined;
+  }
+
+  isDepot(g: GameState, body: number): boolean {
+    return g.depots.includes(body);
+  }
+
+  /** A player action, at world.step (logged and replayed by the session). Returns engine inputs to schedule now. */
+  apply(g: GameState, w: World, a: GameAction): Input[] {
+    const out: Input[] = [];
+    const R = this.rules;
+    switch (a.kind) {
+      case 'build': {
+        if (!this.isDepot(g, a.depot) || g.stock < R.shipCost) break;
+        const host = w.body(a.depot);
+        if (!host) break;
+        g.stock -= R.shipCost;
+        const id = g.nextShipId++;
+        const n = g.ships.length;
+        // Parked on the depot body at a slot angle that depends only on count.
+        const ang = n * 2.39996;
+        const dist = Math.max(host.radius * 1.6, 1.5);
+        const ox = Math.cos(ang) * dist, oy = Math.sin(ang) * dist;
+        const b = makeShip(id, host.x + ox, host.y + oy, host.vx, host.vy, 0.2, R.tank);
+        b.attach = { host: host.id, mode: AttachMode.Dock, step: w.step, ox, oy };
+        out.push({ kind: 'spawn', step: w.step, body: b });
+        g.ships.push(newShipState(id, robotName(n)));
+        g.ships.sort((x, y) => x.id - y.id);
+        g.notes.push({ step: w.step, text: `${robotName(n)} built`, kind: 'build' });
+        break;
+      }
+      case 'depot': {
+        const s = this.ship(g, a.ship);
+        const b = w.body(a.ship);
+        if (!s || !b?.attach || b.attach.mode !== AttachMode.Dock) break;
+        if (s.cargo < R.depotCost || this.isDepot(g, b.attach.host)) break;
+        s.cargo -= R.depotCost;
+        g.depots.push(b.attach.host);
+        g.depots.sort((x, y) => x - y);
+        g.notes.push({ step: w.step, text: `Depot set up`, kind: 'build' });
+        break;
+      }
+      case 'teach': {
+        const s = this.ship(g, a.ship);
+        const b = w.body(a.ship);
+        if (!s || !b?.attach || b.attach.mode !== AttachMode.Dock) break;
+        s.rec = { from: b.attach.host, launch: -1, legs: [], dv0: b.fuel, phases: [] };
+        s.auto = false;
+        s.fly = null;
+        break;
+      }
+      case 'cancelTeach': {
+        const s = this.ship(g, a.ship);
+        if (s) s.rec = null;
+        break;
+      }
+      case 'auto': {
+        const s = this.ship(g, a.ship);
+        if (s) {
+          s.auto = a.on && s.orders.length > 0;
+          s.prevPhaseErr = NaN;
+          if (!s.auto) s.fly = null;
+        }
+        break;
+      }
+      case 'clearOrders': {
+        const s = this.ship(g, a.ship);
+        if (s) { s.orders = []; s.orderIdx = 0; s.auto = false; s.fly = null; }
+        break;
+      }
+      case 'addOrder': {
+        const s = this.ship(g, a.ship);
+        if (s && g.routes.some((r) => r.id === a.route)) s.orders.push(a.route);
+        break;
+      }
+      case 'deleteRoute': {
+        g.routes = g.routes.filter((r) => r.id !== a.route);
+        for (const s of g.ships) {
+          s.orders = s.orders.filter((r) => r !== a.route);
+          if (s.orderIdx >= s.orders.length) s.orderIdx = 0;
+          if (s.fly?.route === a.route) s.fly = null;
+          if (!s.orders.length) s.auto = false;
+        }
+        break;
+      }
+    }
+    return out;
+  }
+
+  /** The player committed an engine input (for route recording). Called when it applies. */
+  onPlayerInput(g: GameState, w: World, inp: Input) {
+    if (inp.kind !== 'burn' && inp.kind !== 'impulse') return;
+    const s = this.ship(g, inp.ship);
+    const b = w.body(inp.ship);
+    if (!s?.rec || !b) return;
+    if (s.rec.launch < 0) {
+      if (!b.attach) { s.rec = null; return; } // drifted off somehow
+      s.rec.launch = w.step;
+      // Every body's phase in the launch body's frame (id, phase pairs, id order);
+      // the destination is only known on arrival.
+      const from = w.body(s.rec.from);
+      if (from) for (const o of w.bodies) if (o.kind !== Kind.Ship && o.id !== from.id) s.rec.phases.push(o.id, phaseOf(w, from, o));
+    }
+    const f = localFrame(w, b);
+    const dvx = inp.kind === 'burn' ? inp.dx * inp.dv : inp.dvx;
+    const dvy = inp.kind === 'burn' ? inp.dy * inp.dv : inp.dvy;
+    s.rec.legs.push({ at: w.step - s.rec.launch, pro: dvx * f.px + dvy * f.py, rad: dvx * f.rx + dvy * f.ry });
+  }
+
+  /** Before the engine step: robot decisions. Returns inputs to schedule at w.step. */
+  preStep(g: GameState, w: World): Input[] {
+    const out: Input[] = [];
+    const R = this.rules;
+    for (const s of g.ships) {
+      const b = w.body(s.id);
+      if (!b || (b.attach && b.attach.mode === AttachMode.Crash)) continue;
+      if (s.fly) {
+        const route = g.routes.find((r) => r.id === s.fly!.route);
+        if (!route) { s.fly = null; continue; }
+        // Execute legs due now.
+        while (s.fly.leg < route.legs.length && route.legs[s.fly.leg].at <= w.step - s.fly.launch) {
+          const leg = route.legs[s.fly.leg++];
+          const f = localFrame(w, b);
+          const dvx = leg.pro * f.px + leg.rad * f.rx, dvy = leg.pro * f.py + leg.rad * f.ry;
+          const dv = Math.hypot(dvx, dvy);
+          if (dv > 0) out.push({ kind: 'burn', ship: s.id, step: w.step, dx: dvx / dv, dy: dvy / dv, dv, accel: R.accel });
+          if (s.fly.leg === 1) out.push({ kind: 'target', ship: s.id, step: w.step, target: route.to });
+        }
+        continue;
+      }
+      if (!s.auto || !b.attach || s.orders.length === 0 || s.rec) continue;
+      // Docked, on autopilot: ready to leave?
+      const route = g.routes.find((r) => r.id === s.orders[s.orderIdx % s.orders.length]);
+      if (!route) continue;
+      if (b.attach.host !== route.from) {
+        // Not where this order starts: try the next order that starts here.
+        const k = s.orders.findIndex((rid) => g.routes.find((r) => r.id === rid)?.from === b.attach!.host);
+        if (k >= 0) s.orderIdx = k;
+        continue;
+      }
+      if (!this.readyToLeave(g, w, s, b)) { s.prevPhaseErr = NaN; continue; }
+      if (b.fuel < route.dv * 1.02 + 0.5) continue; // wait for fuel
+      const from = w.body(route.from), to = w.body(route.to);
+      if (!from || !to) continue;
+      const err = wrap(phaseOf(w, from, to) - route.phase);
+      const go = R.ignoreWindows || Math.abs(err) < (R.windowDeg * Math.PI) / 180 ||
+        (Number.isFinite(s.prevPhaseErr) && Math.sign(err) !== Math.sign(s.prevPhaseErr) && Math.abs(err - s.prevPhaseErr) < 1);
+      s.prevPhaseErr = err;
+      if (!go) continue;
+      s.fly = { route: route.id, launch: w.step, leg: 0 };
+      s.prevPhaseErr = NaN;
+      s.orderIdx = (s.orderIdx + 1) % s.orders.length;
+      // Legs at offset 0 fire right now.
+      const f = localFrame(w, b);
+      while (s.fly.leg < route.legs.length && route.legs[s.fly.leg].at === 0) {
+        const leg = route.legs[s.fly.leg++];
+        const dvx = leg.pro * f.px + leg.rad * f.rx, dvy = leg.pro * f.py + leg.rad * f.ry;
+        const dv = Math.hypot(dvx, dvy);
+        if (dv > 0) out.push({ kind: 'burn', ship: s.id, step: w.step, dx: dvx / dv, dy: dvy / dv, dv, accel: R.accel });
+      }
+      out.push({ kind: 'target', ship: s.id, step: w.step, target: route.to });
+    }
+    return out;
+  }
+
+  /** A docked robot leaves a mine when full (or the rock is empty), a depot when empty and fuelled. */
+  readyToLeave(g: GameState, w: World, s: ShipState, b: Body): boolean {
+    const host = b.attach!.host;
+    const R = this.rules;
+    const dep = this.deposit(g, host);
+    if (dep && dep.ore > 0 && s.cargo < R.cargoCap - 1e-9 && !this.isDepot(g, host)) return false;
+    if (this.isDepot(g, host)) {
+      if (s.cargo > 1e-9) return false;
+      if (b.fuel < R.tank - 1e-9 && g.stock >= R.orePerDv * 0.5) return false;
+    }
+    void w;
+    return true;
+  }
+
+  /** After the engine step: docking outcomes, mining, unloading, refuelling. Returns inputs for the next step. */
+  postStep(g: GameState, w: World, events: SimEvent[], from: number): Input[] {
+    const out: Input[] = [];
+    const R = this.rules;
+    const dt = w.config.dt;
+    for (let e = from; e < events.length; e++) {
+      const ev = events[e];
+      if (ev.type === 'docked') {
+        const s = this.ship(g, ev.ship);
+        if (!s) continue;
+        s.dvUsed += ev.cost;
+        if (s.fly) {
+          s.fly = null;
+          s.trips++;
+        }
+        if (s.rec && s.rec.launch >= 0) {
+          const b = w.body(s.id)!;
+          const route: Route = {
+            id: g.nextRouteId++,
+            from: s.rec.from,
+            to: ev.body,
+            phase: lookupPhase(s.rec.phases, ev.body),
+            legs: s.rec.legs,
+            flight: w.step - s.rec.launch,
+            dv: s.rec.dv0 - b.fuel,
+          };
+          g.routes.push(route);
+          s.orders.push(route.id);
+          s.rec = null;
+          g.notes.push({ step: w.step, text: `Route learned`, kind: 'route' });
+        }
+        g.notes.push({ step: w.step, text: '', kind: 'dock' });
+      } else if (ev.type === 'collision') {
+        const s = this.ship(g, ev.body);
+        if (s) { s.fly = null; s.rec = null; s.auto = false; }
+      }
+    }
+    for (const s of g.ships) {
+      const b = w.body(s.id);
+      if (!b) continue;
+      if (b.kind === Kind.Ship && b.attach && b.attach.mode === AttachMode.Dock) {
+        const host = b.attach.host;
+        const isDepot = this.isDepot(g, host);
+        const dep = this.deposit(g, host);
+        if (isDepot) {
+          if (s.cargo > 0) {
+            const u = Math.min(s.cargo, R.unloadRate * dt);
+            s.cargo -= u;
+            if (s.cargo < 1e-9) s.cargo = 0;
+            g.stock += u;
+            g.delivered += u;
+            s.delivered += u;
+            if (s.cargo === 0) g.notes.push({ step: w.step, text: '', kind: 'deliver' });
+          }
+          if (b.fuel < R.tank && g.stock > 0) {
+            const want = Math.min(R.tank - b.fuel, R.refuelRate * dt);
+            const cost = want * R.orePerDv;
+            const got = cost <= g.stock ? want : g.stock / R.orePerDv;
+            g.stock -= got * R.orePerDv;
+            g.fuelBought += got;
+            out.push({ kind: 'fuel', ship: s.id, step: w.step, fuel: Math.min(R.tank, b.fuel + got) });
+          }
+        } else if (dep && dep.ore > 0 && s.cargo < R.cargoCap) {
+          const m = Math.min(R.mineRate * dt, dep.ore, R.cargoCap - s.cargo);
+          dep.ore -= m;
+          s.cargo += m;
+        }
+      }
+    }
+    if (g.goal && g.doneStep < 0 && g.delivered >= g.goal.ore) {
+      g.doneStep = w.step;
+      g.notes.push({ step: w.step, text: 'Goal reached', kind: 'goal' });
+    }
+    return out;
+  }
+}
