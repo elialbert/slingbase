@@ -40,8 +40,13 @@ value and typical durations in the report.
   thrusting arc (visibly distinct, e.g. brighter) then the coast. Markers,
   validity and commit behave as before.
 - **Rendering**: a subtle exhaust/glow on a ship while it is burning (minimal,
-  robot-theme friendly). A burning ship can't start a second burn until the
-  first ends (owner-may-flip; the preview shows from the burn's end).
+  robot-theme friendly). Overlap policy (owner-may-flip): a ship may
+  have at most one burn pending or active. A commit for a ship whose pending
+  or active burn hasn't ended is rejected at commit time (the gesture shows it
+  as invalid, as with other invalid commits), judged against the timeline
+  (committed inputs), not only the live World, so repeated releases while
+  paused or during the preview lead can't overlap. The preview therefore
+  starts from the ship's state at the end of its last committed burn.
 - Burns that span a reference-frame switch, a speed change or a pause behave
   correctly.
 
@@ -52,6 +57,8 @@ value and typical durations in the report.
   replay after rewind/undo mid-burn, crash mid-burn ends it.
 - Preview test: the drawn preview matches the committed trajectory, burn arc
   included.
+- Tests: pending/pending and pending/active overlap are rejected; preview start
+  step equals the committed start step (preview/commit equality).
 - A test shows a long burn near a massive body curves differently from the
   instant impulse of the same Δv (finite burns are real, not cosmetic).
 - scripts/ci.sh passes; simulator screenshot mid-burn.
