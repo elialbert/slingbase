@@ -34,11 +34,10 @@ struct ContentView: View {
             .background(Color.black)
             .accessibilityElement()
             .accessibilityLabel("Solar system")
-            .accessibilityValue(fuelSpeech)
             .accessibilityHint("Drag to pan, pinch to zoom, tap an object to select it. "
                 + "Double-tap an object to follow it; double-tap empty space to return to the star. "
                 + "Drag from a selected ship to aim a thrust; lift to fire.")
-            .accessibilityValue(approachReadout)
+            .accessibilityValue([fuelSpeech, approachReadout].filter { !$0.isEmpty }.joined(separator: ". "))
             .accessibilityAddTraits(.allowsDirectInteraction)
             .overlay(alignment: .trailing) { TimeControlsView(model: time) }
             .overlay(alignment: .bottomLeading) {
