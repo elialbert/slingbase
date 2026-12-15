@@ -28,10 +28,15 @@ struct Ephemeris: Sendable {
     /// ~0.6 ms; a Debug build is ~100× slower).
     static let maxStepsPerSync = 2_400
 
+    /// Stepped ahead without the world's particles (asteroids): they don't
+    /// affect the massive bodies, which move bit-identically without them,
+    /// and would make each step many times dearer.
     private var probe: World?
     /// Massive body indices in world order, and the column of each body
-    /// index (-1 for ships).
+    /// index (-1 for ships and particles).
     private var massive: [Int] = []
+    /// The same bodies' indices in `probe` (which has no particles).
+    private var probeMassive: [Int] = []
     private var column: [Int] = []
     /// Ring of rows, one per step, `massive.count` positions each.
     private var rows: [Vec2] = []
@@ -54,7 +59,7 @@ struct Ephemeris: Sendable {
         var left = budget
         while lastStep < world.step + Self.ahead, left > 0 {
             do { _ = try w.advance(steps: 1) } catch { break }
-            append(w)
+            append(w, indices: probeMassive)
             left -= 1
         }
         probe = w
@@ -79,8 +84,10 @@ struct Ephemeris: Sendable {
     }
 
     private mutating func reseed(from world: World) {
-        probe = world
-        massive = world.bodies.indices.filter { !world.bodies[$0].isShip }
+        let stripped = world.withoutParticles()
+        probe = stripped
+        massive = world.bodies.indices.filter { world.bodies[$0].kind == .massive }
+        probeMassive = stripped.bodies.indices.filter { stripped.bodies[$0].kind == .massive }
         column = Array(repeating: -1, count: world.bodies.count)
         for (c, i) in massive.enumerated() { column[i] = c }
         if rows.count != capacity * massive.count {
@@ -89,13 +96,14 @@ struct Ephemeris: Sendable {
         count = 0
         firstStep = world.step
         newestSlot = capacity - 1
-        append(world)
+        append(world, indices: massive)
     }
 
-    private mutating func append(_ world: World) {
+    /// Appends a row: `indices` are the massive bodies' indices in `world`.
+    private mutating func append(_ world: World, indices: [Int]) {
         newestSlot = (newestSlot + 1) % capacity
         let base = newestSlot * massive.count
-        for (c, i) in massive.enumerated() { rows[base + c] = world.bodies[i].position }
+        for (c, i) in indices.enumerated() { rows[base + c] = world.bodies[i].position }
         if count == capacity { firstStep += 1 } else { count += 1 }
     }
 }
