@@ -14,6 +14,12 @@ public struct Body: Equatable, Sendable {
         case massive
         /// Massless spacecraft: feels gravity, exerts none, can take impulses.
         case ship
+        /// Massless passive body (e.g. an asteroid in a belt): feels gravity,
+        /// exerts none, takes no impulses, never collides and reports no
+        /// events. Nothing else in the world depends on it, so a world
+        /// without its particles evolves every other body bit-identically
+        /// (`World.withoutParticles()`).
+        case particle
     }
 
     /// Where a crashed ship is stuck: on the surface of `body`, at `offset`
@@ -28,7 +34,7 @@ public struct Body: Equatable, Sendable {
     public let kind: Kind
     public internal(set) var position: Vec2
     public internal(set) var velocity: Vec2
-    /// Mass in game units. Always 0 for ships.
+    /// Mass in game units. Always 0 for ships and particles.
     public let mass: Double
     /// Collision radius. A ship may have radius 0 (a point).
     public let radius: Double
@@ -38,6 +44,7 @@ public struct Body: Equatable, Sendable {
     public internal(set) var crash: Crash?
 
     public var isShip: Bool { kind == .ship }
+    public var isParticle: Bool { kind == .particle }
     /// Pinned or crashed bodies are not integrated.
     var isFree: Bool { !pinned && crash == nil }
 
@@ -52,6 +59,11 @@ public struct Body: Equatable, Sendable {
     public static func ship(id: BodyID, position: Vec2, velocity: Vec2 = .zero, radius: Double = 0) -> Body {
         Body(id: id, kind: .ship, position: position, velocity: velocity,
              mass: 0, radius: radius, pinned: false, crash: nil)
+    }
+
+    public static func particle(id: BodyID, position: Vec2, velocity: Vec2 = .zero) -> Body {
+        Body(id: id, kind: .particle, position: position, velocity: velocity,
+             mass: 0, radius: 0, pinned: false, crash: nil)
     }
 
     func validate() throws(SimError) {

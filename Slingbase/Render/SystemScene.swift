@@ -72,6 +72,8 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         static let maxGlowDiameter = 5000.0
         /// Ship marker size is fixed in points.
         static let shipMarkerLength = 11.0
+        /// Asteroids: a dim dot of fixed size (points) and opacity.
+        static let asteroidDiameter = 2.0, asteroidAlpha = 0.55
         /// Trails: width in points, and opacity of the newest segment.
         static let planetTrail = (width: 1.5, alpha: 0.42)
         static let moonTrail = (width: 1.1, alpha: 0.38)
@@ -151,6 +153,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         case star(core: SKSpriteNode, glow: SKSpriteNode, corona: SKSpriteNode)
         case sphere(root: SKNode, rotor: SKNode, body: SKSpriteNode, halo: SKSpriteNode, minDiameter: Double)
         case ship(SKShapeNode)
+        case asteroid(SKSpriteNode)
     }
 
     init(time: TimeControlsModel, trails: TrailRecorder, impulse: ImpulseController = ImpulseController(),
@@ -186,6 +189,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         starfield.layout(viewSize: size)
 
         let segment = Textures.trailSegment()
+        let dot = Textures.dot()
         let bodies = time.clock.world.bodies
         screenPositions = Array(repeating: .zero, count: bodies.count)
         screenRadii = Array(repeating: 0, count: bodies.count)
@@ -193,7 +197,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             let look = DemoSystem.look(body.id)
             let rgb: Textures.RGB = look?.color ?? (0.7, 0.7, 0.7)
             let color = SKColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1)
-            let role = look?.role ?? (body.isShip ? .ship : .planet)
+            let role = look?.role ?? (body.isShip ? .ship : body.isParticle ? .asteroid : .planet)
 
             switch role {
             case .star:
@@ -232,6 +236,16 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
                 marker.zPosition = 3
                 bodyLayer.addChild(marker)
                 visuals.append(.ship(marker))
+            case .asteroid:
+                // One shared texture: SpriteKit batches all of them into one draw.
+                let sprite = SKSpriteNode(texture: dot)
+                sprite.color = color
+                sprite.colorBlendFactor = 1
+                sprite.alpha = Look.asteroidAlpha
+                sprite.size = CGSize(width: Look.asteroidDiameter, height: Look.asteroidDiameter)
+                sprite.zPosition = 0.5
+                bodyLayer.addChild(sprite)
+                visuals.append(.asteroid(sprite))
             }
 
             if let look, look.trailSeconds > 0 {
@@ -479,12 +493,19 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// Selects the object under `point` (scene coordinates), or clears the
     /// selection when the tap hits empty space.
     func select(at point: Vec2) {
+        selectedID = HitTest.pick(point, among: tapTargets())
+    }
+
+    /// What a tap can hit: every body but the asteroids (owner-may-flip,
+    /// 0009: they aren't targets yet, and 200 dots would steal taps meant
+    /// for the planets and ships among them).
+    private func tapTargets() -> [HitTest.Target] {
         var targets: [HitTest.Target] = []
         targets.reserveCapacity(screenPositions.count)
-        for (i, body) in time.clock.world.bodies.enumerated() {
+        for (i, body) in time.clock.world.bodies.enumerated() where !body.isParticle {
             targets.append(HitTest.Target(id: body.id, position: screenPositions[i], radius: screenRadii[i]))
         }
-        selectedID = HitTest.pick(point, among: targets)
+        return targets
     }
 
     /// Selects `id` directly (or clears with nil).
@@ -500,12 +521,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// A double-tap at `point` (scene coordinates): the object there becomes
     /// the frame (and stays selected); empty space returns to the star.
     func chooseFrame(at point: Vec2) {
-        var targets: [HitTest.Target] = []
-        targets.reserveCapacity(screenPositions.count)
-        for (i, body) in time.clock.world.bodies.enumerated() {
-            targets.append(HitTest.Target(id: body.id, position: screenPositions[i], radius: screenRadii[i]))
-        }
-        if let id = HitTest.pick(point, among: targets) {
+        if let id = HitTest.pick(point, among: tapTargets()) {
             selectedID = id
             switchFrame(to: id)
         } else {
@@ -514,9 +530,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     }
 
     /// Eases into `id`'s frame (centred, at its framing zoom). Again on the
-    /// current frame, it re-centres and re-zooms.
+    /// current frame, it re-centres and re-zooms. Asteroids can't be frames
+    /// (trails keep no history of where they were).
     func switchFrame(to id: BodyID, animated: Bool = true) {
-        guard time.clock.world.index(of: id) != nil else { return }
+        guard let body = time.clock.world.body(id), !body.isParticle else { return }
         panVelocity = .zero
         time.wake()
         let target = arrivalCamera(for: id)
@@ -615,7 +632,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             guard let i = world.index(of: part.body) else { continue }
             let body = world.bodies[i]
             let now = Self.displayPosition(i, clock)
-            originParts.append(OriginPart(index: i, weight: part.weight, now: now, held: body.isShip || body.pinned))
+            originParts.append(OriginPart(index: i, weight: part.weight, now: now, held: body.kind != .massive || body.pinned))
             origin = origin + now * part.weight
         }
         originNow = origin
@@ -700,6 +717,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
                 marker.position = point
                 let v = body.velocity
                 if v != .zero { marker.zRotation = CGFloat(atan2(v.y, v.x)) }
+            case let .asteroid(sprite):
+                screenRadii[i] = Look.asteroidDiameter / 2
+                sprite.position = point
             }
         }
 

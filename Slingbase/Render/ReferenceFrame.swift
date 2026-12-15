@@ -13,17 +13,19 @@ enum FrameTuning {
     /// would send it off screen within a second or two.
     static let panLeavesBodyFrame = false
     /// What a body frame frames on arrival, in world units around the body:
-    /// planets and moons `bodyRadii ×` their radius (Atlas then shows its
-    /// moon's whole orbit, the moon frame zooms closer than Atlas's); ships a
-    /// fixed `shipRadius`, enough to see the neighbourhood of a flyby.
-    static let bodyRadii = 5.0
+    /// planets and moons `bodyRadii ×` their collision radius (Atlas then
+    /// shows its moon's whole orbit, the moon frame zooms closer than
+    /// Atlas's; 0009 shrank radii 3–5× and raised this from 5 to keep about
+    /// the same framing); ships a fixed `shipRadius`, enough to see the
+    /// neighbourhood of a flyby.
+    static let bodyRadii = 18.0
     static let shipRadius = 30.0
 
     /// The radius to frame for `body` (the star frames the whole system).
     static func frameRadius(_ body: Body, role: DemoSystem.Role?) -> Double {
-        switch role ?? (body.isShip ? .ship : .planet) {
+        switch role ?? (body.isShip ? .ship : body.isParticle ? .asteroid : .planet) {
         case .star: DemoSystem.systemExtent
-        case .ship: shipRadius
+        case .ship, .asteroid: shipRadius
         case .planet, .moon: max(body.radius * bodyRadii, 1)
         }
     }
