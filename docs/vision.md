@@ -370,13 +370,18 @@ Open question from Phase 1 play (Eli, 2026-12-14): close-in mechanics such as la
 > a coordinator/Eli conversation so the ideas aren't lost. None of it is a
 > task until Eli picks it up. It may feed the Phase 3 logistics experiment.
 
-**Lagrange points.** Every planet–star pair has five points where the two
-pulls balance and an object keeps pace with the planet.
+**Lagrange points.** In the ideal circular restricted three-body problem, every
+planet–star pair has five points where the two gravitational pulls combine
+to balance the centrifugal acceleration in the co-rotating frame, so an
+object keeps pace with the planet.
 
 * L4/L5 sit 60° ahead of and behind the planet on its orbit. They are stable
   when the planet is under about 1/25 of the star's mass (Routh's criterion,
-  μ < 0.0385). Atlas is 1/400 of the star, so Trojans would really work in
-  this engine.
+  μ < 0.0385). Atlas is 1/400 of the star, so the mass ratio allows Trojans. This
+  engine would not yet show them: the demo pins the star, so there is no
+  recoil or frame treatment, and classical triangular equilibria assume
+  mutually orbiting primaries. Trojans would need a recoiling star or an
+  equivalent treatment, plus validation.
 * L1/L2 sit either side of the planet at about its Hill radius (≈ 32 units
   for Atlas). They are unstable, so holding station there costs small
   correction burns.
@@ -392,7 +397,7 @@ Possible uses:
   read clearly.
 
 **Rendezvous and docking.** Asteroids have almost no gravity, so docking is
-rendezvous: the same place, at the same speed, at the same time. The final
+rendezvous: the same place, at the same velocity, at the same time. The final
 approach is far too small to see in the system view. One idea that fits the
 robot theme is that the player plans and the robots handle the last metres.
 
