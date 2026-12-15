@@ -1,7 +1,7 @@
 ---
 id: 0012
 title: Faint pull-zone circles around massive bodies
-owner: slingbase-0012
+owner: eli-desktop/t1c (coordinator t1c)
 depends-on: 0009
 model: sonnet
 branch: task/0012-pull-zones
