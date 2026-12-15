@@ -53,9 +53,23 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         didSet {
             guard selectedID != oldValue else { return }
             if let drag = impulse.drag, drag.shipID != selectedID { impulse.cancel() }
+            targetID = nil
             onSelectionChange?(selectedID)
         }
     }
+    /// The body the selected ship is aimed at (0010): its coasting path and a
+    /// small mark stay drawn. Only ever set while a ship is selected; any
+    /// change of selection (including to nothing) clears it.
+    private(set) var targetID: BodyID?
+    /// Whether every planet's and ship's future path is drawn (0010).
+    var showsAllFutures = false {
+        didSet {
+            guard showsAllFutures != oldValue else { return }
+            onFuturesChange?(showsAllFutures)
+        }
+    }
+    /// Called on the main actor whenever `showsAllFutures` changes.
+    var onFuturesChange: ((Bool) -> Void)?
     /// Called on the main actor whenever `selectedID` changes.
     var onSelectionChange: ((BodyID?) -> Void)?
 
@@ -135,6 +149,14 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     private let bodyLayer = SKNode()
     private let selectionRing = SKShapeNode()
     private let prediction = PredictionRenderer()
+    /// Coasting futures (0010): the model, and a fixed pool of quiet renderers
+    /// (selected + target + every planet and ship, with room to spare).
+    private let futures = BodyFutures()
+    private var futureRenderers: [PredictionRenderer] = []
+    private var futureShown: [Bool] = []
+    private static let futureSlots = 12
+    private let targetMark = SKShapeNode()
+    private var targetMarkRadius = 0.0
     /// How the current one-finger drag is being used (`none`: not at all,
     /// e.g. the rest of a drag whose impulse a second finger abandoned).
     private enum DragMode { case none, pan, impulse }
@@ -193,6 +215,13 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         addChild(starfield.node)
         addChild(trailLayer)
         addChild(prediction.node)
+        for _ in 0..<Self.futureSlots {
+            let r = PredictionRenderer(appearance: .future)
+            r.node.zPosition = 4
+            addChild(r.node)
+            futureRenderers.append(r)
+            futureShown.append(false)
+        }
         addChild(bodyLayer)
         starfield.layout(viewSize: size)
 
@@ -288,6 +317,15 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         selectionRing.run(.repeatForever(.sequence([.fadeAlpha(to: 0.45, duration: 1.6),
                                                     .fadeAlpha(to: 0.9, duration: 1.6)])))
         addChild(selectionRing)
+
+        targetMark.strokeColor = PredictionRenderer.Look.pathColor
+        targetMark.fillColor = .clear
+        targetMark.lineWidth = Look.ringWidth
+        targetMark.isAntialiased = true
+        targetMark.alpha = 0.7
+        targetMark.zPosition = 19
+        targetMark.isHidden = true
+        addChild(targetMark)
 
         frameLabel.fontSize = 13
         frameLabel.fontColor = SKColor(white: 1, alpha: 0.6)
@@ -512,21 +550,48 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
     /// Selects the object under `point` (scene coordinates), or clears the
     /// selection when the tap hits empty space.
+    ///
+    /// While a ship is selected, a tap on a planet, moon or asteroid aims the
+    /// ship at it instead (0010): the ship stays selected, so a burn in
+    /// progress is kept. The star is not a target (owner-may-flip). Another
+    /// ship is selected as usual; empty space clears selection and target.
     func select(at point: Vec2) {
-        selectedID = HitTest.pick(point, among: tapTargets())
+        let hit = pickBody(at: point, includingAsteroids: true)
+        if canTarget(hit) {
+            targetID = hit
+            return
+        }
+        selectedID = hit
     }
 
-    /// What a tap can hit: every body but the asteroids (owner-may-flip,
-    /// 0009: they aren't targets yet, and 200 dots would steal taps meant
-    /// for the planets and ships among them).
-    private func tapTargets() -> [HitTest.Target] {
+    /// Whether a tap on `id` aims the selected ship at it.
+    private func canTarget(_ id: BodyID?) -> Bool {
+        let world = time.clock.world
+        guard let id, let selected = selectedID, world.body(selected)?.isShip == true,
+              let body = world.body(id), !body.isShip, !(body.kind == .massive && body.pinned) else { return false }
+        return true
+    }
+
+    /// The body under `point`. Asteroids come second (owner-may-flip: 200 dots
+    /// would otherwise steal taps meant for the planets and ships among them):
+    /// they are hit only where nothing else is.
+    private func pickBody(at point: Vec2, includingAsteroids: Bool) -> BodyID? {
+        if let id = HitTest.pick(point, among: tapTargets(asteroids: false)) { return id }
+        return includingAsteroids ? HitTest.pick(point, among: tapTargets(asteroids: true)) : nil
+    }
+
+    /// What a tap can hit: the asteroids, or every other body.
+    private func tapTargets(asteroids: Bool) -> [HitTest.Target] {
         var targets: [HitTest.Target] = []
-        targets.reserveCapacity(screenPositions.count)
-        for (i, body) in time.clock.world.bodies.enumerated() where !body.isParticle {
+        targets.reserveCapacity(asteroids ? screenPositions.count : 32)
+        for (i, body) in time.clock.world.bodies.enumerated() where body.isParticle == asteroids {
             targets.append(HitTest.Target(id: body.id, position: screenPositions[i], radius: screenRadii[i]))
         }
         return targets
     }
+
+    /// Toggles the show-all futures.
+    func toggleFutures() { showsAllFutures.toggle() }
 
     /// Selects `id` directly (or clears with nil).
     func select(_ id: BodyID?) {
@@ -541,8 +606,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// A double-tap at `point` (scene coordinates): the object there becomes
     /// the frame (and stays selected); empty space returns to the star.
     func chooseFrame(at point: Vec2) {
-        if let id = HitTest.pick(point, among: tapTargets()) {
-            selectedID = id
+        if let id = pickBody(at: point, includingAsteroids: false) {
+            // With a ship selected, a body becomes its target and the frame
+            // (the ship stays selected, 0010).
+            if canTarget(id) { targetID = id } else { selectedID = id }
             switchFrame(to: id)
         } else {
             switchFrame(to: homeFrame)
@@ -686,16 +753,49 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
     /// Whether a predicted path may be drawn relative to a moving planet:
     /// then the ephemeris has to cover the preview horizon.
-    private func needsEphemeris(_ clock: SimClock) -> Bool {
-        guard !clock.isRewinding, originParts.contains(where: { !$0.held }) else { return false }
-        let shipSelected = selectedID.flatMap { clock.world.body($0) }?.isShip == true
-        return shipSelected || impulse.drag != nil || impulse.afterglow != nil
+    /// A planet's or moon's own future path reads it whatever the frame.
+    private func needsEphemeris(_ clock: SimClock, futures ids: [BodyID]) -> Bool {
+        guard !clock.isRewinding else { return false }
+        let world = clock.world
+        if ids.contains(where: { world.body($0)?.kind == .massive }) { return true }
+        guard originParts.contains(where: { !$0.held }) else { return false }
+        let shipSelected = selectedID.flatMap { world.body($0) }?.isShip == true
+        return shipSelected || !ids.isEmpty || impulse.drag != nil || impulse.afterglow != nil
+    }
+
+    /// The bodies whose coasting future is drawn this frame (0010): the
+    /// selected body, a ship's target, and with show-all every planet and
+    /// ship. The star never moves, so it has none; asteroids only when
+    /// selected or targeted. The selected ship's own coast is left out while
+    /// its burn is being aimed (the burn preview shows its future then).
+    private func futureIDs(_ clock: SimClock) -> [BodyID] {
+        if clock.isRewinding { return [] }
+        let world = clock.world
+        var ids: [BodyID] = []
+        func add(_ id: BodyID?) {
+            guard let id, !ids.contains(id), let b = world.body(id), !(b.kind == .massive && b.pinned) else { return }
+            ids.append(id)
+        }
+        let aiming = impulse.drag != nil || impulse.afterglow != nil
+        if let id = selectedID, !(aiming && world.body(id)?.isShip == true) { add(id) }
+        add(targetID)
+        if showsAllFutures {
+            for body in world.bodies {
+                if body.isShip { if body.id != selectedID || !aiming { add(body.id) } }
+                else if body.kind == .massive {
+                    let role = DemoSystem.look(body.id)?.role
+                    if role == .planet || (role == .moon && FutureTuning.showAllIncludesMoons) { add(body.id) }
+                }
+            }
+        }
+        return ids.count > Self.futureSlots ? Array(ids.prefix(Self.futureSlots)) : ids
     }
 
     /// Places every node for the current interpolated state and camera.
     private func render(_ clock: SimClock) {
         resolveOrigin(clock)
-        if needsEphemeris(clock) { ephemeris.sync(to: clock.world) }
+        let futureIDs = futureIDs(clock)
+        if needsEphemeris(clock, futures: futureIDs) { ephemeris.sync(to: clock.world) }
         let cam = viewCamera
         let origin = originNow
         let world = clock.world
@@ -760,7 +860,49 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
                             emphasis: world.bodies[i].id == selectedID ? Look.selectedTrailEmphasis : 1)
         }
 
+        renderFutures(clock, ids: futureIDs)
         updateSelectionRing(world)
+        updateTargetMark(world)
+    }
+
+    /// Draws the quiet coasting paths (0010), each in the current frame.
+    private func renderFutures(_ clock: SimClock, ids: [BodyID]) {
+        let world = clock.world
+        let paths = futures.paths(for: ids, clock: clock, ephemeris: ephemeris)
+        let cam = viewCamera
+        var slot = 0
+        for (id, result) in paths {
+            guard slot < futureRenderers.count, let i = world.index(of: id) else { continue }
+            futureRenderers[slot].update(
+                path: .init(result: result, currentStep: world.step, head: screenPositions[i]),
+                tether: nil, viewSize: size) { p, step in
+                    self.predictionOrigin(at: step, ship: i).map { cam.worldToScreen(p - $0) }
+                }
+            futureShown[slot] = true
+            slot += 1
+        }
+        for k in slot..<futureRenderers.count where futureShown[k] {
+            futureRenderers[k].hide()
+            futureShown[k] = false
+        }
+    }
+
+    private func updateTargetMark(_ world: World) {
+        guard let id = targetID, selectedID != nil, let i = world.index(of: id) else {
+            if !targetMark.isHidden { targetMark.isHidden = true }
+            return
+        }
+        targetMark.isHidden = false
+        let r = screenRadii[i] + Look.ringGap
+        if abs(r - targetMarkRadius) > 0.5 {
+            targetMarkRadius = r
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: 0, y: r)); path.addLine(to: CGPoint(x: r, y: 0))
+            path.addLine(to: CGPoint(x: 0, y: -r)); path.addLine(to: CGPoint(x: -r, y: 0))
+            path.closeSubpath()
+            targetMark.path = path
+        }
+        targetMark.position = CGPoint(x: screenPositions[i].x, y: screenPositions[i].y)
     }
 
     /// The live preview while aiming; after a commit, the last preview fading out.
@@ -838,6 +980,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             userMovedCamera = true
         }
         selectedID = id(named: "SBSelect")
+        // `-SBTarget <name>` aims the selected ship at a body; `-SBFutures YES` shows all futures.
+        if let target = id(named: "SBTarget"), canTarget(target) { targetID = target }
+        showsAllFutures = defaults.bool(forKey: "SBFutures")
         statsLabel.isHidden = defaults.bool(forKey: "SBHideStats")
         if let burn = defaults.string(forKey: "SBBurn"), let id = selectedID {
             let parts = burn.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -885,6 +1030,16 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     func renderForTesting() { render(time.clock) }
     var predictionDotsForTesting: [Vec2] { prediction.dotPositions }
     var predictionBurnDotCountForTesting: Int { prediction.burnDotCount }
+    /// Screen dots of each drawn future path (0010), in slot order, after a render.
+    var futureDotsForTesting: [[Vec2]] {
+        zip(futureRenderers, futureShown).filter { $0.1 }.map { $0.0.dotPositions }
+    }
+    /// The target mark's screen position, if showing (after a render).
+    var targetMarkPositionForTesting: Vec2? {
+        targetMark.isHidden ? nil : Vec2(Double(targetMark.position.x), Double(targetMark.position.y))
+    }
+    func setTargetForTesting(_ id: BodyID?) { targetID = id }
+    var futuresComputingForTesting: Bool { futures.isComputing }
     /// Whether ship `id`'s exhaust is showing (after a render).
     func exhaustVisibleForTesting(_ id: BodyID) -> Bool {
         guard let i = time.clock.world.index(of: id), case let .ship(_, exhaust) = visuals[i] else { return false }

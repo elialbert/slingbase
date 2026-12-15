@@ -46,6 +46,21 @@ final class PredictionRenderer {
         static let cullMargin = 12.0
     }
 
+    /// The per-renderer look: the burn preview uses `.preview` (the `Look`
+    /// values); a body's coasting future (0010) uses `.future`, quieter and
+    /// sparser, with no encounter rings.
+    struct Appearance {
+        var dotSpacing = Look.dotSpacing
+        var dotSize = Look.dotSize
+        var peakAlpha = Look.peakAlpha
+        var maxDots = Look.maxDots
+        var showsMarkers = true
+
+        static let preview = Appearance()
+        static let future = Appearance(dotSpacing: 10, dotSize: 3, peakAlpha: 0.34, maxDots: 260, showsMarkers: false)
+    }
+
+    let appearance: Appearance
     let node = SKNode()
     private var dots: [SKSpriteNode] = []
     private var approachMarkers: [SKShapeNode] = []
@@ -65,12 +80,13 @@ final class PredictionRenderer {
     private(set) var collisionMarkerPosition: Vec2?
     #endif
 
-    init() {
+    init(appearance: Appearance = .preview) {
+        self.appearance = appearance
         let dotTexture = Textures.dot()
-        dots.reserveCapacity(Look.maxDots)
-        for _ in 0..<Look.maxDots {
+        dots.reserveCapacity(appearance.maxDots)
+        for _ in 0..<appearance.maxDots {
             let s = SKSpriteNode(texture: dotTexture)
-            s.size = CGSize(width: Look.dotSize, height: Look.dotSize)
+            s.size = CGSize(width: appearance.dotSize, height: appearance.dotSize)
             s.color = Look.pathColor
             s.colorBlendFactor = 1
             s.blendMode = .add
@@ -79,7 +95,7 @@ final class PredictionRenderer {
             node.addChild(s)
         }
         #if DEBUG
-        dotPositions.reserveCapacity(Look.maxDots)
+        dotPositions.reserveCapacity(appearance.maxDots)
         approachMarkerPositions.reserveCapacity(Look.maxApproachMarkers)
         #endif
 
@@ -94,7 +110,7 @@ final class PredictionRenderer {
             n.zPosition = 1
             return n
         }
-        for _ in 0..<Look.maxApproachMarkers {
+        for _ in 0..<(appearance.showsMarkers ? Look.maxApproachMarkers : 0) {
             let m = ring(Look.approachRadius, Look.pathColor)
             approachMarkers.append(m)
             node.addChild(m)
@@ -116,8 +132,8 @@ final class PredictionRenderer {
     }
 
     /// Pooled dots switch between the coast and burn looks; only a change is written.
-    private static func style(_ s: SKSpriteNode, burning: Bool) {
-        let size = burning ? Look.burnDotSize : Look.dotSize
+    private func style(_ s: SKSpriteNode, burning: Bool) {
+        let size = burning ? Look.burnDotSize : appearance.dotSize
         guard Double(s.size.width) != size else { return }
         s.size = CGSize(width: size, height: size)
         s.color = burning ? Look.burnColor : Look.pathColor
@@ -187,9 +203,10 @@ final class PredictionRenderer {
             var aStep = base
             // Distance along the path from `a` to the next dot: the dot rhythm
             // runs along the whole path, on screen or not.
-            var untilDot = Look.dotSpacing * 0.5
+            var untilDot = appearance.dotSpacing * 0.5
             var attempts = 0
-            while k < r.steps.count, used < dots.count, attempts < Look.maxDotAttempts {
+            let maxAttempts = 2 * appearance.maxDots
+            while k < r.steps.count, used < dots.count, attempts < maxAttempts {
                 guard let b = project(r.positions[k], r.steps[k]) else { break }
                 let bStep = Double(r.steps[k])
                 let d = b - a
@@ -200,15 +217,15 @@ final class PredictionRenderer {
                     // the first one at or after t0 on the rhythm.
                     let from = t0 * len, to = t1 * len
                     var at = untilDot
-                    if at < from { at += ((from - at) / Look.dotSpacing).rounded(.up) * Look.dotSpacing }
-                    while at <= to, used < dots.count, attempts < Look.maxDotAttempts {
+                    if at < from { at += ((from - at) / appearance.dotSpacing).rounded(.up) * appearance.dotSpacing }
+                    while at <= to, used < dots.count, attempts < maxAttempts {
                         attempts += 1
                         let f = at / len
                         let p = a + d * f
                         let dotStep = aStep + (bStep - aStep) * f
                         let ahead = (dotStep - base) / horizon
                         let burning = !r.burns.isEmpty && r.isBurning(at: dotStep)
-                        let peak = burning ? Look.burnPeakAlpha : Look.peakAlpha
+                        let peak = burning ? Look.burnPeakAlpha : appearance.peakAlpha
                         let alpha = peak * path.opacity * Foundation.pow(max(0, 1 - ahead), Look.fadeExponent)
                         if alpha >= 0.01 {
                             let s = dots[used]
@@ -216,7 +233,7 @@ final class PredictionRenderer {
                             s.isHidden = false
                             s.position = CGPoint(x: p.x, y: p.y)
                             s.alpha = CGFloat(alpha)
-                            Self.style(s, burning: burning)
+                            style(s, burning: burning)
                             #if DEBUG
                             if burning { burnDots += 1 }
                             #endif
@@ -224,12 +241,12 @@ final class PredictionRenderer {
                             dotPositions.append(p)
                             #endif
                         }
-                        at += Look.dotSpacing
+                        at += appearance.dotSpacing
                     }
                 }
                 // Advance the rhythm past this segment arithmetically.
                 if len > untilDot {
-                    untilDot = Look.dotSpacing - (len - untilDot).truncatingRemainder(dividingBy: Look.dotSpacing)
+                    untilDot = appearance.dotSpacing - (len - untilDot).truncatingRemainder(dividingBy: appearance.dotSpacing)
                 } else {
                     untilDot -= len
                 }
@@ -238,7 +255,7 @@ final class PredictionRenderer {
                 k += 1
             }
 
-            for m in r.markers where m.step > path.currentStep {
+            for m in r.markers where appearance.showsMarkers && m.step > path.currentStep {
                 // Projected at the step its position was sampled at, so in a
                 // moving frame the ring stays on the drawn path.
                 guard let p = project(m.position, m.sampleStep) else { continue }
