@@ -1,7 +1,7 @@
 ---
 id: 0010
 title: Show any body's future path without planning a burn
-owner: slingbase-0010
+owner: eli-desktop/t1c (coordinator t1c)
 depends-on: 0009
 model: sonnet
 branch: task/0010-body-futures
