@@ -158,13 +158,27 @@ with the drawn size.
 | 0010 | Future paths for any body; ship targets | ready, after 0009 |
 | 0011 | 44 pt tap targets on the time controls | ready |
 | 0012 | Pull-zone circles | ready, after 0009 |
-| 0013 | Finite burns with an acceleration cap | proposed (no task file yet), after 0009 |
-| 0014 | Δv budget and fuel gauge | proposed (no task file yet), after 0013 |
-| 0015 | Closest-approach readout | proposed (no task file yet), after 0010 |
+| 0013 | Finite burns with an acceleration cap | ready, after 0009 |
+| 0014 | Δv budget and fuel gauge | ready, after 0013 |
+| 0015 | Closest-approach readout | ready, after 0010 |
 
 The web prototype can run ahead of these. When it settles a question (a cap
 value, a gesture, a system layout), write the numbers down. iOS tickets that
 haven't started yet take the web's answer.
+
+## Repo layout for the web prototype (Eli, 2026-12-14: same repo)
+
+- Everything web lives in **`web/`**, with its own `package.json`, tests and
+  README. Nothing there touches the Xcode project or `scripts/ci.sh`.
+- **CI is split by path:** web-only PRs skip the iOS build on the mini and run
+  a light lint + Vitest job instead (a GitHub-hosted Linux runner is fine for
+  this). Changes under `SlingCore/`, `Slingbase/` or `project.yml` still run
+  the mini build.
+- **Shared engine fixtures** live in `fixtures/engine/` at the repo root
+  (JSON: initial state + inputs + step count → expected final state). The web
+  tests write or check them; the SlingCore tests read the same files.
+- `AGENTS.md` gets a short `web/` section: the same engine contract applies,
+  and the fixtures are the shared truth.
 
 ## Suggested web stack
 
