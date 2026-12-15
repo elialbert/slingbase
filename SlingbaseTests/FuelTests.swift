@@ -329,4 +329,31 @@ struct FuelTests {
         scene.update(10.02)
         #expect(scene.fuelGaugeTextForTesting == nil)
     }
+
+    @Test func gaugeShowsTheCostOfThePreviewTheSameFrameLatchesIt() async throws {
+        let scene = SystemSceneTests.makeScene()
+        var t = 10.0
+        scene.update(t)
+        scene.time.togglePause()   // the preview stays valid while the finger moves
+        scene.select(Self.ship)
+        scene.impulse.style = .direct
+        #expect(scene.impulse.begin(shipID: Self.ship, in: scene.time.clock.world))
+        scene.impulse.move(to: Vec2(70, 40))
+        var checked = 0
+        let deadline = ContinuousClock.now + .seconds(30)
+        while checked < 3, ContinuousClock.now < deadline {
+            t += 0.01
+            scene.update(t)
+            if let drawn = scene.impulse.drawn {
+                // The finger moves on every frame (once a preview exists): the
+                // gauge must follow the latched preview, not the finger.
+                scene.impulse.move(to: Vec2(70 + Double(checked + 1) * 20, 40))
+                let expected = String(format: "Δv %.1f of %.1f", drawn.deltaV.length, Self.budget)
+                #expect(scene.fuelGaugeTextForTesting == expected)
+                checked += 1
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(checked == 3)
+    }
 }

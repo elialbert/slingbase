@@ -687,6 +687,8 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
         render(clock)
         renderPrediction(clock, now: currentTime)
+        // After the prediction latches this frame's preview (what a release commits).
+        updateFuelGauge(clock)
 
         #if DEBUG
         let maxFPS = Double(view?.window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
@@ -868,7 +870,6 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
         renderFutures(clock, ids: futureIDs)
         updateSelectionRing(world)
-        updateFuelGauge(clock)
         updateTargetMark(world)
     }
 
@@ -1058,7 +1059,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     }
     var ephemerisForTesting: Ephemeris { ephemeris }
     func setPanVelocityForTesting(_ v: Vec2) { panVelocity = v }
-    func renderForTesting() { render(time.clock) }
+    func renderForTesting() { render(time.clock); updateFuelGauge(time.clock) }
     var predictionDotsForTesting: [Vec2] { prediction.dotPositions }
     var predictionBurnDotCountForTesting: Int { prediction.burnDotCount }
     /// Screen dots of each drawn future path (0010), in slot order, after a render.
