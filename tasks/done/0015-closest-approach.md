@@ -1,7 +1,7 @@
 ---
 id: 0015
 title: Closest-approach readout and marker on the burn preview
-owner: slingbase-0015
+owner: eli-desktop/t1c (coordinator t1c)
 depends-on: 0010
 model: sonnet
 branch: task/0015-closest-approach
