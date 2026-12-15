@@ -170,7 +170,9 @@ haven't started yet take the web's answer.
 
 - Everything web lives in **`web/`**, with its own `package.json`, tests and
   README. Nothing there touches the Xcode project or `scripts/ci.sh`.
-- **CI is split by path:** web-only PRs skip the iOS build on the mini and run
+- **CI should be split by path** (not done yet: today `.github/workflows/ci.yml`
+  is one macOS job running `scripts/ci.sh`; the first web PR adds this):
+  web-only PRs skip the iOS build on the mini and run
   a light lint + Vitest job instead (a GitHub-hosted Linux runner is fine for
   this). Changes under `SlingCore/`, `Slingbase/` or `project.yml` still run
   the mini build.
