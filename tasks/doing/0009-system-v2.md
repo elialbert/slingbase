@@ -1,7 +1,7 @@
 ---
 id: 0009
 title: Demo system v2 (smaller planets, eccentric planets, resonant pair, far asteroid belt)
-owner: eli-desktop/t1c (coordinator t1c)
+owner: mini/slingbase-0009 (worker, coordinator eli-desktop/t1c)
 depends-on: 0008
 model: opus
 branch: task/0009-system-v2
