@@ -16,7 +16,7 @@ struct PullZoneTests {
         for id in DemoSystemTests.planets {
             let table = DemoSystemTests.hillRadius(id, in: world)
             let live = try #require(PullZone.hillRadius(of: id, in: world))
-            let primary = try #require(PullZone.primary(of: id))
+            let primary = id == D.atlasMoon ? D.atlas : D.star   // independent of the helper
             let el = try #require(world.orbitalElements(of: id, relativeTo: primary))
             if el.eccentricity < 1e-3 {
                 #expect(abs(live - table) <= 1e-3 * table, "\(id): \(live) vs \(table)")
@@ -46,14 +46,48 @@ struct PullZoneTests {
         #expect(PullZone.fade(screenRadius: 18) > 0 && PullZone.fade(screenRadius: 18) < 1)
     }
 
-    @Test func shownSetFollowsSelectionAimingAndToggle() {
+    /// The moon's primary is Atlas, not the star: its radius is its distance
+    /// to Atlas times (m_moon / 3 m_Atlas)^(1/3), computed here by hand.
+    @Test func moonUsesAtlasAsPrimary() throws {
         let world = D.makeWorld()
-        #expect(PullZone.shown(selected: nil, aimingShip: nil, showAll: false, in: world).isEmpty)
-        #expect(PullZone.shown(selected: D.shipInner, aimingShip: nil, showAll: false, in: world).isEmpty)
-        #expect(PullZone.shown(selected: D.dune, aimingShip: nil, showAll: false, in: world) == [D.dune])
-        let all = PullZone.shown(selected: nil, aimingShip: nil, showAll: true, in: world)
-        #expect(Set(all) == Set(DemoSystemTests.planets.filter { D.look($0)?.role == .planet }))
+        let moon = try #require(world.body(D.atlasMoon)), atlas = try #require(world.body(D.atlas))
+        let expected = (moon.position - atlas.position).length * cbrt(moon.mass / (3 * atlas.mass))
+        let live = try #require(PullZone.hillRadius(of: D.atlasMoon, in: world))
+        #expect(abs(live - expected) < 1e-12)
+        let wrong = (moon.position - world.body(D.star)!.position).length * cbrt(moon.mass / (3 * world.body(D.star)!.mass))
+        #expect(live < wrong / 5)
+    }
+
+    static func shown(_ w: World, _ sel: BodyID? = nil, aiming: BodyID? = nil, all: Bool = false) -> [BodyID] {
+        var out: [BodyID] = []
+        PullZone.shown(selected: sel, aimingShip: aiming, showAll: all, in: w, into: &out)
+        return out
+    }
+
+    @Test func shownSetFollowsSelectionAimingAndToggle() throws {
+        let world = D.makeWorld()
+        #expect(Self.shown(world).isEmpty)
+        #expect(Self.shown(world, D.shipInner).isEmpty)
+        #expect(Self.shown(world, D.dune) == [D.dune])
+        // Show-all: every planet and the moon.
+        let all = Self.shown(world, all: true)
+        #expect(Set(all) == Set(DemoSystemTests.planets + [D.atlasMoon]))
+        #expect(all.contains(D.atlasMoon))
         #expect(all == all.sorted())
+        // Aiming: a ship far from every zone shows none; one placed next to
+        // Dune (inside 2 Hill radii) shows Dune's, and only the near ones.
+        #expect(Self.shown(world, aiming: D.shipInner).isEmpty)
+        let dune = try #require(world.body(D.dune))
+        let h = try #require(PullZone.hillRadius(of: D.dune, in: world))
+        func moved(shipAt p: Vec2) throws -> World {
+            var bodies = world.bodies.filter { $0.id != D.shipInner }
+            bodies.append(.ship(id: D.shipInner, position: p))
+            return try World(config: D.config, bodies: bodies)
+        }
+        let near = try moved(shipAt: dune.position + Vec2(1.5 * h, 0))
+        #expect(Self.shown(near, aiming: D.shipInner) == [D.dune])
+        let far = try moved(shipAt: dune.position + Vec2(2.5 * h, 0))
+        #expect(!Self.shown(far, aiming: D.shipInner).contains(D.dune))
     }
 
     /// A planet's frame: its circle stays centred on the screen centre (the

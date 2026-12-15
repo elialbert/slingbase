@@ -172,6 +172,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// Pull zones (0012): a pool of faint circles and the radius each path was built for.
     private var zoneNodes: [SKShapeNode] = []
     private var zoneRadii: [Double] = []
+    private var zoneIDs: [BodyID] = []
     private var targetMarkRadius = 0.0
     /// How the current one-finger drag is being used (`none`: not at all,
     /// e.g. the rest of a drag whose impulse a second finger abandoned).
@@ -345,6 +346,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             zoneNodes.append(z)
             zoneRadii.append(0)
         }
+        zoneIDs.reserveCapacity(PullZoneTuning.slots)
         selectionRing.isHidden = true
         selectionRing.run(.repeatForever(.sequence([.fadeAlpha(to: 0.45, duration: 1.6),
                                                     .fadeAlpha(to: 0.9, duration: 1.6)])))
@@ -934,9 +936,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// they follow it in every frame; radius from the live state, faded by zoom.
     private func renderPullZones(_ world: World) {
         let aiming = impulse.drag.map(\.shipID)
-        let ids = PullZone.shown(selected: selectedID, aimingShip: aiming, showAll: showsAllFutures, in: world)
+        PullZone.shown(selected: selectedID, aimingShip: aiming, showAll: showsAllFutures, in: world, into: &zoneIDs)
         var slot = 0
-        for id in ids {
+        for id in zoneIDs {
             guard let i = world.index(of: id), let h = PullZone.hillRadius(of: id, in: world) else { continue }
             let r = h * viewCamera.scale
             let alpha = PullZone.fade(screenRadius: r)
@@ -1158,8 +1160,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     }
     /// Pull-zone circles showing (after a render): screen centre and radius.
     var pullZonesForTesting: [(center: Vec2, radius: Double, alpha: Double)] {
-        zip(zoneNodes, zoneRadii).filter { !$0.0.isHidden }.map {
-            (Vec2(Double($0.0.position.x), Double($0.0.position.y)), $0.1, Double($0.0.alpha))
+        zoneNodes.filter { !$0.isHidden }.map {
+            // The radius is read off the drawn path itself.
+            (Vec2(Double($0.position.x), Double($0.position.y)),
+             Double($0.path?.boundingBox.width ?? 0) / 2, Double($0.alpha))
         }
     }
     func setTargetForTesting(_ id: BodyID?) { targetID = id }

@@ -20,7 +20,7 @@ enum PullZoneTuning {
     /// zone (owner-may-flip: yes, no extra button; false = zones only on
     /// the selected body and while aiming).
     static let showAllFollowsFuturesToggle = true
-    /// Pool size: selected + aimed-near + show-all planets, with room to spare.
+    /// Pool size: show-all planets and moon, with room to spare.
     static let slots = 10
 }
 
@@ -35,22 +35,32 @@ enum PullZone {
         return r * cbrt(mass / (3 * primaryMass))
     }
 
-    /// A planet's or moon's primary: its planet for a moon, else the star.
-    static func primary(of id: BodyID) -> BodyID? {
-        switch DemoSystem.look(id)?.role {
-        case .moon: DemoSystem.atlas
-        case .planet: DemoSystem.star
-        default: nil
+    /// The instantaneous Hill radius r_H = r·(m / 3M)^(1/3) of massive body
+    /// `index`, r its current distance to its primary (it breathes on an
+    /// eccentric orbit). The primary is the heavier massive body with the
+    /// strongest pull on it (Atlas for the moon, the star for a planet). nil
+    /// for a pinned body or one with no heavier body to orbit. The one shared
+    /// helper: 0015's zones use it too.
+    static func hillRadius(ofBodyAt index: Int, in world: World) -> Double? {
+        let b = world.bodies[index]
+        guard b.kind == .massive, !b.pinned else { return nil }
+        var primary: Body?
+        var strongest = 0.0
+        for other in world.bodies where other.kind == .massive && other.mass > b.mass {
+            let d2 = (other.position - b.position).lengthSquared
+            guard d2 > 0 else { continue }
+            let pull = other.mass / d2
+            if pull > strongest { strongest = pull; primary = other }
         }
+        guard let primary else { return nil }
+        let r = (b.position - primary.position).length
+        guard r > 0 else { return nil }
+        let hill = hillRadius(distance: r, mass: b.mass, primaryMass: primary.mass)
+        return hill.isFinite && hill > 0 ? hill : nil
     }
 
-    /// `id`'s current Hill radius in `world`, nil for bodies that have none
-    /// (the star, ships, asteroids, missing bodies).
     static func hillRadius(of id: BodyID, in world: World) -> Double? {
-        guard let p = primary(of: id), let b = world.body(id), let m = world.body(p), b.kind == .massive
-        else { return nil }
-        let r = hillRadius(distance: (b.position - m.position).length, mass: b.mass, primaryMass: m.mass)
-        return r > 0 ? r : nil
+        world.index(of: id).flatMap { hillRadius(ofBodyAt: $0, in: world) }
     }
 
     /// Zone opacity (0…1) for a circle of `screenRadius` points: the zoom fade.
@@ -59,22 +69,24 @@ enum PullZone {
         return min(max(t, 0), 1)
     }
 
-    /// The bodies whose zones are drawn: the selected body; while a ship is
-    /// aimed, every zone it's within `aimNearFactor` Hill radii of; with
-    /// show-all, every planet. Ascending id order, no repeats.
-    static func shown(selected: BodyID?, aimingShip: BodyID?, showAll: Bool, in world: World) -> [BodyID] {
-        var ids: [BodyID] = []
-        func add(_ id: BodyID) { if !ids.contains(id), hillRadius(of: id, in: world) != nil { ids.append(id) } }
-        if let selected { add(selected) }
-        if let s = aimingShip.flatMap({ world.body($0) }) {
-            for b in world.bodies {
-                guard let h = hillRadius(of: b.id, in: world) else { continue }
-                if (s.position - b.position).length <= PullZoneTuning.aimNearFactor * h { add(b.id) }
-            }
+    /// Fills `out` (cleared first, its storage kept: no per-frame allocation)
+    /// with the bodies whose zones are drawn, in world (ascending id) order:
+    /// the selected body; while a ship is aimed, every zone it's within
+    /// `aimNearFactor` Hill radii of; with show-all, every planet and moon.
+    static func shown(selected: BodyID?, aimingShip: BodyID?, showAll: Bool, in world: World,
+                      into out: inout [BodyID]) {
+        out.removeAll(keepingCapacity: true)
+        let ship = aimingShip.flatMap { world.body($0) }
+        let all = showAll && PullZoneTuning.showAllFollowsFuturesToggle
+        for (i, b) in world.bodies.enumerated() where b.kind == .massive && !b.pinned {
+            guard out.count < PullZoneTuning.slots else { break }
+            let wanted: Bool
+            if b.id == selected { wanted = true }
+            else if all { wanted = true }
+            else if let ship, let h = hillRadius(ofBodyAt: i, in: world) {
+                wanted = (ship.position - b.position).length <= PullZoneTuning.aimNearFactor * h
+            } else { wanted = false }
+            if wanted, hillRadius(ofBodyAt: i, in: world) != nil { out.append(b.id) }
         }
-        if showAll && PullZoneTuning.showAllFollowsFuturesToggle {
-            for b in world.bodies where DemoSystem.look(b.id)?.role == .planet { add(b.id) }
-        }
-        return Array(ids.sorted().prefix(PullZoneTuning.slots))
     }
 }

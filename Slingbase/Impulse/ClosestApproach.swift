@@ -40,27 +40,10 @@ enum ClosestApproach {
         let positions: [Vec2]
     }
 
-    /// The instantaneous Hill radius r_H = r·(m / 3M)^(1/3) of massive body
-    /// `index`, r its current distance to its primary (the 0012 convention:
-    /// it breathes on an eccentric orbit). The primary is the heavier massive
-    /// body with the strongest pull on it. nil for a pinned body or one with
-    /// no heavier body to orbit.
+    /// The instantaneous Hill radius of massive body `index` (the shared
+    /// 0012 helper, `PullZone.hillRadius`).
     static func hillRadius(ofBodyAt index: Int, in world: World) -> Double? {
-        let b = world.bodies[index]
-        guard b.kind == .massive, !b.pinned else { return nil }
-        var primary: Body?
-        var strongest = 0.0
-        for other in world.bodies where other.kind == .massive && other.mass > b.mass {
-            let d2 = (other.position - b.position).lengthSquared
-            guard d2 > 0 else { continue }
-            let pull = other.mass / d2
-            if pull > strongest { strongest = pull; primary = other }
-        }
-        guard let primary else { return nil }
-        let rLen = (b.position - primary.position).length
-        guard rLen > 0 else { return nil }
-        let hill = rLen * Foundation.cbrt(b.mass / (3 * primary.mass))
-        return hill.isFinite && hill > 0 ? hill : nil
+        PullZone.hillRadius(ofBodyAt: index, in: world)
     }
 
     /// The zone radius of massive body `index`: its Hill radius or
