@@ -5,7 +5,8 @@ import SpriteKit
 /// Draws the live impulse preview: the predicted path as evenly spaced dots
 /// (clearly unlike the solid past trails), fading with time ahead; quiet ring
 /// markers where the path makes a close approach or hits something; and a
-/// thin tether from the ship along the drag.
+/// thin tether from the ship along the drag. Stretches where the ship is
+/// thrusting (a finite burn, 0013) are drawn as brighter, warmer, larger dots.
 ///
 /// Every node is created once; a frame only moves, fades and hides existing
 /// sprites. Dots are spaced in screen points, and segments entirely off
@@ -20,6 +21,11 @@ final class PredictionRenderer {
         static let dotSpacing = 7.0
         static let dotSize = 4.5
         static let peakAlpha = 0.9
+        /// Thrusting arc: a hot amber, a larger dot, and full opacity at the
+        /// ship, so the burn reads apart from the coast that follows.
+        static let burnColor = SKColor(red: 1.0, green: 0.74, blue: 0.42, alpha: 1)
+        static let burnDotSize = 6.0
+        static let burnPeakAlpha = 1.0
         /// Opacity falls as (1 − t)^fadeExponent over the horizon (t = 0…1).
         static let fadeExponent = 1.4
         /// Most dots drawn (the rest of a very long on-screen path is left off).
@@ -50,6 +56,8 @@ final class PredictionRenderer {
     #if DEBUG
     /// Dots placed in the last `update` (for tests and the debug overlay).
     private(set) var visibleDotCount = 0
+    /// How many of those are on a thrusting stretch (tests).
+    private(set) var burnDotCount = 0
     /// Screen position of each placed dot, oldest first (tests).
     private(set) var dotPositions: [Vec2] = []
     /// Screen positions of the shown approach rings and collision ring (tests).
@@ -107,6 +115,14 @@ final class PredictionRenderer {
         node.addChild(tetherEnd)
     }
 
+    /// Pooled dots switch between the coast and burn looks; only a change is written.
+    private static func style(_ s: SKSpriteNode, burning: Bool) {
+        let size = burning ? Look.burnDotSize : Look.dotSize
+        guard Double(s.size.width) != size else { return }
+        s.size = CGSize(width: size, height: size)
+        s.color = burning ? Look.burnColor : Look.pathColor
+    }
+
     /// Hides everything.
     func hide() {
         update(path: nil, tether: nil, viewSize: .zero) { _, _ in nil }
@@ -150,6 +166,7 @@ final class PredictionRenderer {
         var markersUsed = 0
         var collisionShown = false
         #if DEBUG
+        var burnDots = 0
         dotPositions.removeAll(keepingCapacity: true)
         approachMarkerPositions.removeAll(keepingCapacity: true)
         collisionMarkerPosition = nil
@@ -188,14 +205,21 @@ final class PredictionRenderer {
                         attempts += 1
                         let f = at / len
                         let p = a + d * f
-                        let ahead = (aStep + (bStep - aStep) * f - base) / horizon
-                        let alpha = Look.peakAlpha * path.opacity * Foundation.pow(max(0, 1 - ahead), Look.fadeExponent)
+                        let dotStep = aStep + (bStep - aStep) * f
+                        let ahead = (dotStep - base) / horizon
+                        let burning = !r.burns.isEmpty && r.isBurning(at: dotStep)
+                        let peak = burning ? Look.burnPeakAlpha : Look.peakAlpha
+                        let alpha = peak * path.opacity * Foundation.pow(max(0, 1 - ahead), Look.fadeExponent)
                         if alpha >= 0.01 {
                             let s = dots[used]
                             used += 1
                             s.isHidden = false
                             s.position = CGPoint(x: p.x, y: p.y)
                             s.alpha = CGFloat(alpha)
+                            Self.style(s, burning: burning)
+                            #if DEBUG
+                            if burning { burnDots += 1 }
+                            #endif
                             #if DEBUG
                             dotPositions.append(p)
                             #endif
@@ -245,6 +269,7 @@ final class PredictionRenderer {
 
         #if DEBUG
         visibleDotCount = used
+        burnDotCount = burnDots
         #endif
         for i in used..<dots.count where !dots[i].isHidden { dots[i].isHidden = true }
         for i in markersUsed..<approachMarkers.count where !approachMarkers[i].isHidden {
