@@ -156,6 +156,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     private var futureShown: [Bool] = []
     private static let futureSlots = 12
     private let targetMark = SKShapeNode()
+    /// Pull zones (0012): a pool of faint circles and the radius each path was built for.
+    private var zoneNodes: [SKShapeNode] = []
+    private var zoneRadii: [Double] = []
     private var targetMarkRadius = 0.0
     /// How the current one-finger drag is being used (`none`: not at all,
     /// e.g. the rest of a drag whose impulse a second finger abandoned).
@@ -313,6 +316,18 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         selectionRing.lineWidth = Look.ringWidth
         selectionRing.isAntialiased = true
         selectionRing.zPosition = 20
+        for _ in 0..<PullZoneTuning.slots {
+            let z = SKShapeNode()
+            z.strokeColor = .white
+            z.fillColor = .clear
+            z.lineWidth = PullZoneTuning.lineWidth
+            z.isAntialiased = true
+            z.zPosition = 3.5
+            z.isHidden = true
+            addChild(z)
+            zoneNodes.append(z)
+            zoneRadii.append(0)
+        }
         selectionRing.isHidden = true
         selectionRing.run(.repeatForever(.sequence([.fadeAlpha(to: 0.45, duration: 1.6),
                                                     .fadeAlpha(to: 0.9, duration: 1.6)])))
@@ -861,6 +876,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         }
 
         renderFutures(clock, ids: futureIDs)
+        renderPullZones(world)
         updateSelectionRing(world)
         updateTargetMark(world)
     }
@@ -885,6 +901,30 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             futureRenderers[k].hide()
             futureShown[k] = false
         }
+    }
+
+    /// Draws the pull zones (0012): centred on the body's display position, so
+    /// they follow it in every frame; radius from the live state, faded by zoom.
+    private func renderPullZones(_ world: World) {
+        let aiming = impulse.drag.map(\.shipID)
+        let ids = PullZone.shown(selected: selectedID, aimingShip: aiming, showAll: showsAllFutures, in: world)
+        var slot = 0
+        for id in ids {
+            guard let i = world.index(of: id), let h = PullZone.hillRadius(of: id, in: world) else { continue }
+            let r = h * viewCamera.scale
+            let alpha = PullZone.fade(screenRadius: r)
+            guard alpha > 0, r <= PullZoneTuning.maxScreenRadius else { continue }
+            let node = zoneNodes[slot]
+            if abs(r - zoneRadii[slot]) > 0.5 || node.path == nil {
+                zoneRadii[slot] = r
+                node.path = CGPath(ellipseIn: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r), transform: nil)
+            }
+            node.position = CGPoint(x: screenPositions[i].x, y: screenPositions[i].y)
+            node.alpha = CGFloat(alpha * PullZoneTuning.alpha)
+            node.isHidden = false
+            slot += 1
+        }
+        for k in slot..<zoneNodes.count where !zoneNodes[k].isHidden { zoneNodes[k].isHidden = true }
     }
 
     private func updateTargetMark(_ world: World) {
@@ -1037,6 +1077,12 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// The target mark's screen position, if showing (after a render).
     var targetMarkPositionForTesting: Vec2? {
         targetMark.isHidden ? nil : Vec2(Double(targetMark.position.x), Double(targetMark.position.y))
+    }
+    /// Pull-zone circles showing (after a render): screen centre and radius.
+    var pullZonesForTesting: [(center: Vec2, radius: Double, alpha: Double)] {
+        zip(zoneNodes, zoneRadii).filter { !$0.0.isHidden }.map {
+            (Vec2(Double($0.0.position.x), Double($0.0.position.y)), $0.1, Double($0.0.alpha))
+        }
     }
     func setTargetForTesting(_ id: BodyID?) { targetID = id }
     var futuresComputingForTesting: Bool { futures.isComputing }
