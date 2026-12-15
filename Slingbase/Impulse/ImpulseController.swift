@@ -79,10 +79,28 @@ final class ImpulseController {
         afterglow = Afterglow(result: result)
     }
 
-    /// The Δv the current drag would commit (zero when not dragging).
-    var deltaV: Vec2 {
+    /// The Δv the finger asks for, before the fuel limit (zero when not dragging).
+    var requestedDeltaV: Vec2 {
         guard let drag else { return .zero }
         return ThrustMapping.deltaV(forDrag: drag.offset, style: style)
+    }
+
+    /// The Δv the current drag would commit: the finger's, clamped to what the
+    /// ship has left (0014). Zero when not dragging or out of fuel.
+    func deltaV(for clock: SimClock) -> Vec2 {
+        guard let drag else { return .zero }
+        return deltaV(for: clock, ship: drag.shipID, offset: drag.offset)
+    }
+
+    private func deltaV(for clock: SimClock, ship: BodyID, offset: Vec2) -> Vec2 {
+        FuelTuning.clamp(ThrustMapping.deltaV(forDrag: offset, style: style),
+                         toRemaining: clock.timeline.fuelRemaining(for: ship))
+    }
+
+    /// The gauge for the ship being aimed: what is left and what this drag spends.
+    func fuelReadout(for clock: SimClock) -> FuelReadout? {
+        guard let drag else { return nil }
+        return clock.timeline.fuelReadout(for: drag.shipID, aiming: requestedDeltaV)
     }
 
     /// Whether `id` can take an impulse in `world` (a ship that hasn't crashed).
@@ -136,7 +154,8 @@ final class ImpulseController {
         let stepsPerRealSecond = running ? base.world.config.stepsPerSecond * clock.speed.multiplier : 0
         let ahead = lead ?? PreviewTuning.leadSteps(latency: scheduler.latency, stepsPerRealSecond: stepsPerRealSecond)
         let earliest = clock.timeline.burnEnd(for: drag.shipID) ?? base.world.step
-        let candidate = Impulse(shipID: drag.shipID, deltaV: deltaV,
+        let candidate = Impulse(shipID: drag.shipID,
+                                deltaV: deltaV(for: clock),
                                 atStep: max(base.world.step + max(0, ahead), earliest), thrust: thrust)
         return PreviewRequest(world: base.world, keptInputs: base.inputs, candidate: candidate,
                               revision: base.revision, inputVersion: base.inputVersion)
@@ -204,6 +223,8 @@ final class ImpulseController {
         self.drag = nil
         scheduler.cancel()
         guard ThrustMapping.deltaV(forDrag: drag.offset, style: style) != .zero else { return nil }
+        // Out of fuel: the clamp leaves nothing to commit (0014).
+        guard deltaV(for: time.clock, ship: drag.shipID, offset: drag.offset) != .zero else { return nil }
         if let shown, shown.deltaV != .zero {
             do {
                 try time.commit(shipID: shown.shipID, deltaV: shown.deltaV, atStep: shown.applyStep,

@@ -148,6 +148,8 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     private let trailLayer = SKNode()
     private let bodyLayer = SKNode()
     private let selectionRing = SKShapeNode()
+    /// Remaining Δv of the selected ship, and the aimed burn's cost (0014).
+    private let fuelGauge = FuelGaugeNode()
     private let prediction = PredictionRenderer()
     /// Coasting futures (0010): the model, and a fixed pool of quiet renderers
     /// (selected + target + every planet and ship, with room to spare).
@@ -317,6 +319,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         selectionRing.run(.repeatForever(.sequence([.fadeAlpha(to: 0.45, duration: 1.6),
                                                     .fadeAlpha(to: 0.9, duration: 1.6)])))
         addChild(selectionRing)
+        addChild(fuelGauge)
 
         targetMark.strokeColor = PredictionRenderer.Look.pathColor
         targetMark.fillColor = .clear
@@ -862,6 +865,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
         renderFutures(clock, ids: futureIDs)
         updateSelectionRing(world)
+        updateFuelGauge(clock)
         updateTargetMark(world)
     }
 
@@ -937,6 +941,20 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         prediction.update(path: path, tether: tether, viewSize: size) { p, step in
             self.predictionOrigin(at: step, ship: shipIndex).map { cam.worldToScreen(p - $0) }
         }
+    }
+
+    /// The selected ship's Δv arc; while aiming, with this drag's cost.
+    private func updateFuelGauge(_ clock: SimClock) {
+        let world = clock.world
+        guard let id = selectedID, let i = world.index(of: id), world.bodies[i].isShip,
+              world.bodies[i].crash == nil else {
+            fuelGauge.update(nil, center: .zero, ringRadius: 0, aiming: false)
+            return
+        }
+        let aiming = impulse.drag?.shipID == id
+        let readout = aiming ? impulse.fuelReadout(for: clock) : clock.timeline.fuelReadout(for: id)
+        fuelGauge.update(readout, center: CGPoint(x: screenPositions[i].x, y: screenPositions[i].y),
+                         ringRadius: screenRadii[i] + Look.ringGap, aiming: aiming)
     }
 
     private func updateSelectionRing(_ world: World) {
@@ -1039,6 +1057,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         targetMark.isHidden ? nil : Vec2(Double(targetMark.position.x), Double(targetMark.position.y))
     }
     func setTargetForTesting(_ id: BodyID?) { targetID = id }
+    /// The fuel gauge's readout text while aiming, and whether it is showing (after a render).
+    var fuelGaugeTextForTesting: String? { fuelGauge.labelText }
+    var fuelGaugeVisibleForTesting: Bool { !fuelGauge.isHidden }
     var futuresComputingForTesting: Bool { futures.isComputing }
     /// Whether ship `id`'s exhaust is showing (after a render).
     func exhaustVisibleForTesting(_ id: BodyID) -> Bool {
