@@ -168,7 +168,13 @@ struct SimClock: Sendable {
     }
 
     mutating func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil,
-                         thrust: Impulse.Thrust = .instant) throws(SimError) {
+                         thrust: Impulse.Thrust = .instant) throws {
+        // A burn reserves its whole Δv now (0014): refuse one the ship can't pay for.
+        let remaining = timeline.fuelRemaining(for: shipID)
+        let requested = deltaV.length
+        if requested.isFinite, requested > remaining + FuelTuning.epsilon {
+            throw FuelError.insufficient(shipID, requested: requested, remaining: remaining)
+        }
         try timeline.commit(shipID: shipID, deltaV: deltaV, atStep: step, thrust: thrust)
         inputVersion &+= 1
     }
