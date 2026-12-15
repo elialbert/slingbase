@@ -39,6 +39,8 @@ export interface Readout {
   value: number;
   /** Relative speed at the point (miss), or fuel need. */
   extra: number;
+  /** dock: how it went in — a base's catch or the ship's own brake, arrival speed over gravity and the limit. */
+  arrival?: { caught: boolean; excess: number; limit: number };
 }
 
 export class App {
@@ -501,7 +503,12 @@ export class App {
     let end = Infinity;
     for (const e of p.events) {
       if (e.type === 'collision' && e.body === ship) { out.push({ kind: 'collision', step: e.step, body: e.with, value: 0, extra: 0 }); end = Math.min(end, e.step); }
-      else if (e.type === 'docked' && e.ship === ship) { out.push({ kind: 'dock', step: e.step, body: e.body, value: e.cost, extra: 0 }); end = Math.min(end, e.step); }
+      else if (e.type === 'docked' && e.ship === ship) {
+        let arrival: Readout['arrival'];
+        for (const q of p.events) if (q.type === 'dockBraking' && q.ship === ship && q.step <= e.step) arrival = { caught: q.caught, excess: q.excess, limit: q.limit };
+        out.push({ kind: 'dock', step: e.step, body: e.body, value: e.cost, extra: 0, arrival });
+        end = Math.min(end, e.step);
+      }
       else if (e.type === 'dockFailed' && e.ship === ship) out.push({ kind: 'dockFail', step: e.step, body: e.body, value: e.need, extra: e.reason === 'fast' ? 1 : 0 });
     }
     const sb = this.world.body(ship);

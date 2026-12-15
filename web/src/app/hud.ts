@@ -283,7 +283,11 @@ export class Hud {
     const dock = rs.find((r) => r.kind === 'dock');
     const crash = rs.find((r) => r.kind === 'collision');
     const miss = rs.find((r) => r.kind === 'miss');
-    if (dock) txt = `✓ docks at ${a.look(dock.body).name} in ${((dock.step - a.world.step) / STEPS_PER_SEC).toFixed(1)}s, Δv ${dock.value.toFixed(1)}`;
+    if (dock) {
+      const n = a.look(dock.body).name, t = ((dock.step - a.world.step) / STEPS_PER_SEC).toFixed(1), A = dock.arrival;
+      const sp = A ? `arriving ${A.excess.toFixed(1)} of max ${A.limit}` : '';
+      txt = A?.caught ? `✓ ${n} catches you in ${t}s (${sp}), free` : A ? `✓ docks at ${n} in ${t}s (${sp}), braking costs Δv ${dock.value.toFixed(1)}` : `✓ lands on ${n} in ${t}s`;
+    }
     else if (crash) txt = `✕ hits ${a.look(crash.body).name} in ${((crash.step - a.world.step) / STEPS_PER_SEC).toFixed(1)}s`;
     else if (miss) txt = `misses ${a.look(miss.body).name} by ${miss.value.toFixed(1)} (rel ${miss.extra.toFixed(1)} u/s)`;
     else if (b.attach) txt = '';

@@ -29,6 +29,14 @@ export function shipColor(id: number): RGB {
 
 interface Star { x: number; y: number; r: number; a: number; d: number; tw: number; c: RGB }
 
+/** Preview tag for a docking: a base's free catch, or the ship's own brake and what it costs. */
+export function dockLabel(name: string, r: Readout, tsec: string): string {
+  const v = r.arrival ? ` · in at ${r.arrival.excess.toFixed(1)} of ${r.arrival.limit}` : '';
+  if (r.arrival?.caught) return `caught by ${name}${v} · free · ${tsec}s`;
+  if (!r.arrival) return `lands on ${name} · ${tsec}s`;
+  return `dock · ${name}${v} · brake Δv ${r.value.toFixed(1)} · ${tsec}s`;
+}
+
 export interface Fx { kind: 'dock' | 'crash' | 'launch' | 'deliver' | 'burn'; x: number; y: number; t0: number; color: RGB; text?: string }
 
 export class Renderer {
@@ -615,7 +623,7 @@ export class Renderer {
       } else if (r.kind === 'dock') {
         g.strokeStyle = css(GREEN, 0.95); g.lineWidth = 2;
         g.beginPath(); g.arc(x, y, 7, 0, Math.PI * 2); g.stroke();
-        this.tag(x, y, `dock · ${name} · Δv ${r.value.toFixed(1)} · ${tsec}s`, GREEN);
+        this.tag(x, y, dockLabel(name, r, tsec), GREEN);
       } else if (r.kind === 'dockFail') {
         g.strokeStyle = css(AMBER, 0.9); g.lineWidth = 1.5;
         g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.stroke();

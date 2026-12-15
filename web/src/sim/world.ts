@@ -96,7 +96,8 @@ export type SimEvent =
   | { step: number; type: 'docked'; ship: number; body: number; cost: number }
   /** reason fast: need = excess arrival speed (vs config.dockSpeed). fuel: need = Δv to stop. */
   | { step: number; type: 'dockFailed'; ship: number; body: number; need: number; reason: 'fast' | 'fuel' }
-  | { step: number; type: 'dockBraking'; ship: number; body: number; caught: boolean }
+  /** excess: arrival speed beyond the target's escape speed; limit: the most it accepts there. */
+  | { step: number; type: 'dockBraking'; ship: number; body: number; caught: boolean; excess: number; limit: number }
   | { step: number; type: 'launched'; ship: number; body: number }
   | { step: number; type: 'burnStart'; ship: number }
   | { step: number; type: 'burnEnd'; ship: number }
@@ -727,7 +728,8 @@ export class World {
     const decel = accel - gm / (rs * rs);
     if ((v * v) / (2 * decel) < toStop - v * cfg.dt) return false;
     const excess = Math.sqrt(Math.max(0, v * v - (2 * gm) / d));
-    if (excess > (tb.base ? cfg.baseDockSpeed : cfg.dockSpeed)) {
+    const limit = tb.base ? cfg.baseDockSpeed : cfg.dockSpeed;
+    if (excess > limit) {
       sb.dockState = 2;
       events.push({ step: this.step, type: 'dockFailed', ship: sb.id, body: tb.id, need: excess, reason: 'fast' });
     } else if (!tb.base && sb.fuel < v) {
@@ -738,7 +740,7 @@ export class World {
       sb.brakeSpent = 0;
       this.burns.push({ ship: sb.id, dx: -ux, dy: -uy, remaining: Infinity, accel, brake: tb.id, free: tb.base });
       events.push({ step: this.step, type: 'burnStart', ship: sb.id });
-      events.push({ step: this.step, type: 'dockBraking', ship: sb.id, body: tb.id, caught: tb.base });
+      events.push({ step: this.step, type: 'dockBraking', ship: sb.id, body: tb.id, caught: tb.base, excess, limit });
     }
     return false;
   }
