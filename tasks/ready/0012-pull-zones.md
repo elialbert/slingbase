@@ -12,12 +12,16 @@ branch: task/0012-pull-zones
 ## Goal
 
 Show where a flyby is worth aiming: a faint circle at each planet's and moon's
-Hill radius (its "pull zone", where its gravity beats the star's).
+Hill radius (its "pull zone": inside it the body's own gravity dominates over
+the primary's tidal pull, so paths bend strongly).
 
 ## Scope
 
-- Compute the Hill radius from the live state (a·(m/3M)^(1/3), using the
-  body's current distance to its primary; the moon's primary is its planet).
+- Compute an instantaneous Hill radius from the live state,
+  r_H ≈ r(m/3M)^(1/3) with r the body's current distance to its primary
+  (the moon's primary is its planet), the same convention as the 0009 table.
+  It breathes slightly on eccentric orbits; that's fine (it is a display aid,
+  not the periapsis-based stability scale 0009 tests with).
 - Draw a very faint circle (understated, matches the visual direction) that
   follows the body in every reference frame. Shown on the selected body and
   while aiming a burn near a body; owner-may-flip toggle to show all.

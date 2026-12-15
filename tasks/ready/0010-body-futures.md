@@ -24,8 +24,13 @@ target will be.
   can use the ship path.
 - A small toggle (minimal chrome, ≥ 44 pt touch target) shows every planet's
   and ship's future path at once (not asteroids).
-- While aiming a burn, the target's coasting path stays visible alongside the
-  burn preview, so an intercept can be read by eye.
+- **Target** (owner-may-flip default): while a ship is selected, tapping a
+  non-ship body (planet, moon or asteroid) makes it that ship's target instead
+  of changing the selection; the ship stays selected and any burn in progress
+  is kept. Tapping another ship selects that ship as today; tapping empty
+  space clears selection and target. The target's coasting path (and a small
+  target mark) stays visible while the ship is aimed, so an intercept can be
+  read by eye.
 - Respect the existing preview/ephemeris frame budget; never hitch the frame.
 
 ## Acceptance criteria
@@ -33,6 +38,9 @@ target will be.
 - Tests: selecting a planet shows a path matching its true future positions
   (re-expressed in a planet frame); selecting a ship shows its no-burn path;
   toggling show-all draws one path per planet/ship; deselecting hides it.
+- Interaction test: select a ship, tap a moon (and separately an asteroid),
+  then aim a burn: the ship stays selected, the burn preview and the target's
+  coasting path are both drawn; tapping empty space clears both.
 - No frame-time regression at 16× (FrameStats).
 - scripts/ci.sh passes; simulator screenshot.
 

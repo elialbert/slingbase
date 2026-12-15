@@ -22,7 +22,8 @@ radius (Ember's is smaller), so a ship crashes before it gets a real bend.
   out; hit-testing uses the larger of drawn and collision size). Give the
   smallest planets (Ember at least) extra mass so each Hill radius is several
   times its radius. Put the chosen numbers and the resulting Hill radii in a
-  comment table in `DemoSystem.swift`.
+  comment table in `DemoSystem.swift`
+  (convention r_H ≈ r(m/3M)^(1/3) at the orbit radius; 0012 uses the same).
 - **More planets on elliptical orbits**: add 2–3 planets with visibly
   eccentric orbits (e ≈ 0.1–0.3), including a **Neptune–Pluto pair**: an outer
   giant and a small body in a 3:2 mean-motion resonance whose eccentric orbit
@@ -43,9 +44,16 @@ radius (Ember's is smaller), so a ship crashes before it gets a real bend.
 
 ## Acceptance criteria
 
-- Long-run stability test: 20 000 game seconds headless, no planet–planet
-  close encounters, every planet's semi-major axis drifts < 2 %, and the
-  resonant pair's minimum separation stays well above the giant's Hill radius.
+- Long-run stability test: 20 000 game seconds headless, measured explicitly
+  (the engine's encounter events only cover ships): no two massive bodies
+  ever come within 3 Hill radii (r_H ≈ a(m/3M)^(1/3), periapsis-based for
+  eccentric orbits) of the larger one; every planet's osculating semi-major
+  axis drifts < 2 % (not the radial distance: orbits are eccentric now).
+- Resonance is real, not luck: the resonant angle
+  φ = 3λ_small − 2λ_giant − ϖ_small librates about 180° with bounded
+  amplitude (< 90°) over the whole run; the small body is at some times
+  closer to the star than the giant (radial order reverses); and the pair's
+  minimum separation stays ≥ 5 giant Hill radii.
 - A test shows a ship flyby past a small planet (e.g. Tide) at a few radii
   bends the ship's path by a clearly visible angle (state the angle; aim
   ≥ 15°) without crashing.
