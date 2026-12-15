@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { defaultConfig } from '../src/sim/config';
 import { circular, elements } from '../src/sim/kepler';
 import { predict } from '../src/sim/predict';
-import { AttachMode, makeMassive, makeRock, makeShip, World, type Input } from '../src/sim/world';
+import { AttachMode, makeMassive, makeRock, makeShip, World, type Input, type SimEvent } from '../src/sim/world';
 import { phase1 } from '../src/game/scenarios';
 
 function fixture(fuel = Infinity) {
@@ -106,18 +106,81 @@ describe('engine', () => {
     expect(w.body(10)!.attach?.mode).toBe(AttachMode.Crash);
   });
 
-  it('docks with a target rock at closest approach, paying relative speed', () => {
+  it('docks with a target rock by braking over time, paying the relative speed', () => {
     const sun = makeMassive(1, 0, 0, 0, 0, 0, 1, true);
     const w = new World([sun, makeShip(10, -10, 51, 2, 0, 0.2, 10), makeRock(20, 0, 50, 0.5, 0, 0.3)]);
     w.schedule({ kind: 'target', ship: 10, step: 0, target: 20 });
-    const ev = w.advance(1200);
-    const d = ev.find((e) => e.type === 'docked');
-    expect(d).toBeTruthy();
+    const speeds: number[] = [];
+    const ev: SimEvent[] = [];
+    for (let i = 0; i < 1200 && !w.body(10)!.attach; i++) {
+      w.stepOnce(ev);
+      if (ev.some((e) => e.type === 'dockBraking')) speeds.push(Math.hypot(w.body(10)!.vx - 0.5, w.body(10)!.vy));
+    }
+    const brake = ev.find((e) => e.type === 'dockBraking')!;
+    const d = ev.find((e) => e.type === 'docked')!;
+    expect(brake && d).toBeTruthy();
+    // Shedding 1.5 u/s down to the 0.3 latch speed at 10 u/s² takes 0.12 s ≈ 14 steps, not one.
+    expect(d.step - brake.step).toBeGreaterThanOrEqual(14);
+    for (let i = 1; i < speeds.length; i++) expect(speeds[i]).toBeLessThan(speeds[i - 1]);
     const s = w.body(10)!;
     expect(s.attach?.host).toBe(20);
+    // No gravity here, so the brake spends exactly the relative speed (float rounding only).
     expect(s.fuel).toBeCloseTo(10 - 1.5, 9);
-    // Rides along.
+    expect(d.type === 'docked' && d.cost).toBeCloseTo(1.5, 9);
+    // Stops off the rock's surface, inside its capture ring.
+    const r = Math.hypot(s.attach!.ox, s.attach!.oy);
+    expect(r).toBeGreaterThan(0.3);
+    expect(r).toBeLessThan(w.captureRadius(w.body(20)!));
     expect(s.vx).toBe(w.body(20)!.vx);
+  });
+
+  it('refuses an arrival too fast for its target and flies past, fuel untouched', () => {
+    const sun = makeMassive(1, 0, 0, 0, 0, 0, 1, true);
+    const w = new World([sun, makeShip(10, -30, 51, 12, 0, 0.2, 40), makeRock(20, 0, 50, 0, 0, 0.3)]);
+    w.schedule({ kind: 'target', ship: 10, step: 0, target: 20 });
+    const ev = w.advance(600);
+    const f = ev.filter((e) => e.type === 'dockFailed');
+    expect(f.length).toBe(1);
+    expect(f[0].type === 'dockFailed' && f[0].reason).toBe('fast');
+    expect(ev.some((e) => e.type === 'docked' || e.type === 'dockBraking')).toBe(false);
+    expect(w.body(10)!.fuel).toBe(40);
+    expect(w.body(10)!.x).toBeGreaterThan(30);
+  });
+
+  it("the target's gravity is free: speed gained falling in does not count against the limit", () => {
+    const cfg = { ...defaultConfig(), dockSpeed: 3 };
+    // A heavy planet (Atlas-like). Fall in from 60 away at 2.5: raw speed near it is well over 3.
+    const run = (mass: number, v0: number) => {
+      const w = new World([makeMassive(1, 0, 0, 0, 0, mass, 1.8, true), makeShip(10, -60, 0.5, v0, 0, 0.2, 40)], cfg);
+      w.schedule({ kind: 'target', ship: 10, step: 0, target: 1 });
+      const ev: SimEvent[] = [];
+      let raw = 0;
+      for (let i = 0; i < 120 * 60 && !w.body(10)!.attach; i++) {
+        w.stepOnce(ev);
+        if (!raw && ev.some((e) => e.type === 'dockBraking' || e.type === 'dockFailed')) raw = Math.hypot(w.body(10)!.vx, w.body(10)!.vy);
+      }
+      return { w, ev, raw };
+    };
+    const heavy = run(150, 2.5);
+    expect(heavy.raw).toBeGreaterThan(3);
+    expect(heavy.ev.some((e) => e.type === 'docked')).toBe(true);
+    expect(heavy.ev.some((e) => e.type === 'collision')).toBe(false);
+    expect(heavy.w.body(10)!.attach?.mode).toBe(AttachMode.Dock);
+    // A ship arriving that fast at something without gravity is refused.
+    const light = run(0, heavy.raw);
+    expect(light.ev.some((e) => e.type === 'dockFailed' && e.reason === 'fast')).toBe(true);
+    expect(light.ev.some((e) => e.type === 'docked')).toBe(false);
+  });
+
+  it('a predicted docking is the docking that happens', () => {
+    const sun = makeMassive(1, 0, 0, 0, 0, 0, 1, true);
+    const w = new World([sun, makeShip(10, -10, 51, 2, 0, 0.2, 10), makeRock(20, 0, 50, 0.5, 0, 0.3)]);
+    w.schedule({ kind: 'target', ship: 10, step: 0, target: 20 });
+    const p = predict(w, [], 1200, 1, [10]);
+    const ev = w.advance(1200);
+    expect(p.events.filter((e) => e.type === 'docked')).toEqual(ev.filter((e) => e.type === 'docked'));
+    const a = p.final.body(10)!, b = w.body(10)!;
+    expect([a.x, a.y, a.fuel]).toEqual([b.x, b.y, b.fuel]);
   });
 
   it('a docked ship launches with a burn and does not re-dock or crash on its host', () => {

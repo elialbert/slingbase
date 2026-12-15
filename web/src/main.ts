@@ -78,7 +78,7 @@ app.listeners.onEvents = (evs) => {
       hud.toast(`${s?.name ?? 'Robot'} is out of fuel`, 'bad');
       sound.fail();
     } else if (e.type === 'dockFailed') {
-      hud.toast(`Too fast to dock at ${app.look(e.body).name}`, 'bad');
+      hud.toast(e.reason === 'fast' ? `Too fast to dock at ${app.look(e.body).name} (${e.need.toFixed(1)} over gravity, limit ${app.settings.config.dockSpeed})` : `Not enough fuel to brake at ${app.look(e.body).name}`, 'bad');
     }
   }
 };

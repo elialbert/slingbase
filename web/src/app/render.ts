@@ -606,7 +606,7 @@ export class Renderer {
       } else if (r.kind === 'dockFail') {
         g.strokeStyle = css(AMBER, 0.9); g.lineWidth = 1.5;
         g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.stroke();
-        this.tag(x, y, `too fast to dock · need ${r.value.toFixed(1)}`, AMBER);
+        this.tag(x, y, r.extra ? `too fast to dock · ${r.value.toFixed(1)} over gravity` : `not enough fuel to brake · need ${r.value.toFixed(1)}`, AMBER);
       } else if (r.kind === 'approach') {
         g.fillStyle = css(WHITE, 0.8);
         g.beginPath(); g.arc(x, y, 2.5, 0, Math.PI * 2); g.fill();

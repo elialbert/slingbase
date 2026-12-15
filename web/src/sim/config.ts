@@ -10,12 +10,21 @@ export interface Config {
   closeEncounterFactor: number;
   /** Guards the force law against division by zero; far below any radius. */
   minForceDistance: number;
-  /** Ships dock with their target (spending |Δv_rel| of fuel) at closest approach in the capture zone. */
+  /** Ships whose path crosses their target's capture zone brake against it (finite thrust, paid in fuel) and dock. */
   docking: boolean;
   /** Capture zone radius as a multiple of the target's radius. */
   captureFactor: number;
   /** Minimum capture zone radius, game units (asteroids are tiny). */
   captureMin: number;
+  /** Fastest arrival a ship may dock from, as speed beyond what the target's own gravity adds
+   *  (√(v² − v_esc²) at the ship's distance), u/s. Heavier targets accept faster raw arrivals. */
+  dockSpeed: number;
+  /** Docking brake thrust, u/s². The brake starts just early enough to stop at the target. */
+  dockAccel: number;
+  /** Relative speed at which a braking ship latches on, u/s. */
+  dockSettle: number;
+  /** A ship touching its target's surface slower than this lands (docks) instead of crashing, u/s. */
+  landSpeed: number;
   /** A burn from a docked/landed ship starts with up to this much Δv as an instant push (mass driver). 0 = off. */
   launchImpulse: number;
 }
@@ -30,6 +39,10 @@ export function defaultConfig(): Config {
     docking: true,
     captureFactor: 4,
     captureMin: 3,
+    dockSpeed: 8,
+    dockAccel: 10,
+    dockSettle: 0.3,
+    landSpeed: 1.5,
     launchImpulse: 1e9,
   };
 }

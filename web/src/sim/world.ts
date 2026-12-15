@@ -9,7 +9,10 @@
 //   3. Accelerations recomputed, summed over massive bodies in ascending id order.
 //   4. Half kick.
 //   5. Attached ships follow their host. Ship collisions are swept across the
-//      step (earliest contact wins, ties to lower id). Target docking is checked.
+//      step (earliest contact wins, ties to lower id). Target docking is checked:
+//      a ship whose path crosses its target's capture zone starts a brake (a
+//      finite burn against the relative velocity, paid in fuel) just early
+//      enough to stop at the target, and latches on once it has stopped.
 //
 // No clock, no randomness, no unordered iteration, no Float32 state.
 // Nothing in here touches the DOM.
@@ -54,8 +57,10 @@ export interface Body {
   target: number;
   /** Ships: body just launched from; collisions/docking with it are ignored until clear. */
   departing: number;
-  /** Ships: distance to target at the previous step (Infinity when outside capture zone). */
-  dockPrev: number;
+  /** Ships: docking with the target. 0 idle, 1 braking, 2 refused on this pass (until receding). */
+  dockState: number;
+  /** Ships: fuel spent braking on the current docking. */
+  brakeSpent: number;
 }
 
 export type Input =
@@ -73,6 +78,8 @@ export interface ActiveBurn {
   dy: number;
   remaining: number;
   accel: number;
+  /** A docking brake against this target id: direction follows the relative velocity each step. */
+  brake?: number;
 }
 
 export type SimEvent =
@@ -81,7 +88,9 @@ export type SimEvent =
   | { step: number; type: 'closestApproach'; ship: number; body: number; distance: number }
   | { step: number; type: 'encounterEnded'; ship: number; body: number }
   | { step: number; type: 'docked'; ship: number; body: number; cost: number }
-  | { step: number; type: 'dockFailed'; ship: number; body: number; need: number }
+  /** reason fast: need = excess arrival speed (vs config.dockSpeed). fuel: need = Δv to stop. */
+  | { step: number; type: 'dockFailed'; ship: number; body: number; need: number; reason: 'fast' | 'fuel' }
+  | { step: number; type: 'dockBraking'; ship: number; body: number }
   | { step: number; type: 'launched'; ship: number; body: number }
   | { step: number; type: 'burnStart'; ship: number }
   | { step: number; type: 'burnEnd'; ship: number }
@@ -89,21 +98,21 @@ export type SimEvent =
   | { step: number; type: 'inputDiscarded'; ship: number };
 
 export function makeMassive(id: number, x: number, y: number, vx: number, vy: number, mass: number, radius: number, pinned = false): Body {
-  return { id, kind: Kind.Massive, x, y, vx: pinned ? 0 : vx, vy: pinned ? 0 : vy, mass, radius, pinned, attach: null, fuel: 0, target: -1, departing: -1, dockPrev: Infinity };
+  return { id, kind: Kind.Massive, x, y, vx: pinned ? 0 : vx, vy: pinned ? 0 : vy, mass, radius, pinned, attach: null, fuel: 0, target: -1, departing: -1, dockState: 0, brakeSpent: 0 };
 }
 
 export function makeShip(id: number, x: number, y: number, vx: number, vy: number, radius: number, fuel = Infinity): Body {
-  return { id, kind: Kind.Ship, x, y, vx, vy, mass: 0, radius, pinned: false, attach: null, fuel, target: -1, departing: -1, dockPrev: Infinity };
+  return { id, kind: Kind.Ship, x, y, vx, vy, mass: 0, radius, pinned: false, attach: null, fuel, target: -1, departing: -1, dockState: 0, brakeSpent: 0 };
 }
 
 export function makeRock(id: number, x: number, y: number, vx: number, vy: number, radius: number): Body {
-  return { id, kind: Kind.Rock, x, y, vx, vy, mass: 0, radius, pinned: false, attach: null, fuel: 0, target: -1, departing: -1, dockPrev: Infinity };
+  return { id, kind: Kind.Rock, x, y, vx, vy, mass: 0, radius, pinned: false, attach: null, fuel: 0, target: -1, departing: -1, dockState: 0, brakeSpent: 0 };
 }
 
 function cloneBody(b: Body): Body {
   return {
     id: b.id, kind: b.kind, x: b.x, y: b.y, vx: b.vx, vy: b.vy, mass: b.mass, radius: b.radius, pinned: b.pinned,
-    attach: b.attach ? { ...b.attach } : null, fuel: b.fuel, target: b.target, departing: b.departing, dockPrev: b.dockPrev,
+    attach: b.attach ? { ...b.attach } : null, fuel: b.fuel, target: b.target, departing: b.departing, dockState: b.dockState, brakeSpent: b.brakeSpent,
   };
 }
 
@@ -339,8 +348,9 @@ export class World {
       if (i < 0) continue;
       const s = this.bodies[i];
       if (inp.kind === 'target') {
+        this.cancelBrake(s);
         s.target = inp.target;
-        s.dockPrev = Infinity;
+        s.dockState = 0;
         continue;
       }
       if (inp.kind === 'fuel') {
@@ -351,6 +361,8 @@ export class World {
         events.push({ step: this.step, type: 'inputDiscarded', ship: s.id });
         continue;
       }
+      // Steering by hand takes over from a docking brake.
+      if (s.dockState === 1) { this.cancelBrake(s); s.dockState = 0; }
       if (inp.kind === 'impulse') {
         const want = Math.hypot(inp.dvx, inp.dvy);
         if (want === 0) continue;
@@ -398,7 +410,7 @@ export class World {
     const host = s.attach.host;
     s.departing = host;
     s.attach = null;
-    s.dockPrev = Infinity;
+    s.dockState = 0;
     if (s.target === host) s.target = -1;
     events.push({ step: this.step, type: 'launched', ship: s.id, body: host });
   }
@@ -413,6 +425,34 @@ export class World {
       const s = i >= 0 ? this.bodies[i] : undefined;
       if (!s || (s.attach && s.attach.mode === AttachMode.Crash)) {
         events.push({ step: this.step, type: 'burnEnd', ship: b.ship });
+        continue;
+      }
+      if (b.brake !== undefined) {
+        // Docking brake: thrust against the velocity relative to the target.
+        const t = this.body(b.brake);
+        if (!t || s.attach) {
+          s.dockState = 0;
+          events.push({ step: this.step, type: 'burnEnd', ship: b.ship });
+          continue;
+        }
+        const rvx = s.vx - t.vx, rvy = s.vy - t.vy;
+        const sp = Math.hypot(rvx, rvy);
+        if (sp > 0) {
+          b.dx = -rvx / sp;
+          b.dy = -rvy / sp;
+          const want = Math.min(b.accel * dt, sp);
+          const got = this.spend(s, want, events);
+          s.vx = s.vx + b.dx * got;
+          s.vy = s.vy + b.dy * got;
+          s.brakeSpent = s.brakeSpent + got;
+          if (got < want) {
+            s.dockState = 2;
+            events.push({ step: this.step, type: 'dockFailed', ship: s.id, body: b.brake, need: sp - got, reason: 'fuel' });
+            events.push({ step: this.step, type: 'burnEnd', ship: b.ship });
+            continue;
+          }
+        }
+        this.burns[w++] = b;
         continue;
       }
       const slice = Math.min(b.accel * dt, b.remaining);
@@ -430,6 +470,10 @@ export class World {
       this.burns[w++] = b;
     }
     this.burns.length = w;
+  }
+
+  private cancelBrake(s: Body) {
+    this.burns = this.burns.filter((b) => b.ship !== s.id || b.brake === undefined);
   }
 
   isBurning(id: number): boolean {
@@ -581,39 +625,20 @@ export class World {
       if (hitB >= 0) {
         const bb = bs[hitB];
         const contact = sb.radius + bb.radius;
-        if (sb.target === bb.id && cfg.docking) {
-          // Contact with the target: dock on the surface if fuel can match speed.
-          const need = Math.hypot(sb.vx - bb.vx, sb.vy - bb.vy);
-          if (sb.fuel >= need) {
-            this.dock(s, hitB, hx, hy, contact, need, events);
-            continue;
-          }
-          events.push({ step: this.step, type: 'dockFailed', ship: sb.id, body: bb.id, need });
+        if (sb.target === bb.id && cfg.docking && Math.hypot(sb.vx - bb.vx, sb.vy - bb.vy) <= cfg.landSpeed) {
+          // Touching the target gently enough: land on it.
+          this.dock(s, hitB, hx, hy, contact, events);
+          continue;
         }
         this.attachShip(s, hitB, hx, hy, contact, AttachMode.Crash);
         events.push({ step: this.step, type: 'collision', body: sb.id, with: bb.id });
         continue;
       }
 
-      // Target docking: inside the capture zone, dock at closest approach.
+      // Target docking: brake to a stop at the target, then latch on.
       if (sb.target >= 0 && cfg.docking && sb.target !== sb.departing) {
         const t = this.index(sb.target);
-        if (t >= 0) {
-          const tb = bs[t];
-          const d = Math.hypot(sb.x - tb.x, sb.y - tb.y);
-          const cap = this.captureRadius(tb);
-          if (d < cap) {
-            if (d > sb.dockPrev) {
-              const need = Math.hypot(sb.vx - tb.vx, sb.vy - tb.vy);
-              if (sb.fuel >= need) {
-                this.dock(s, t, sb.x - tb.x, sb.y - tb.y, d, need, events);
-                continue;
-              }
-              events.push({ step: this.step, type: 'dockFailed', ship: sb.id, body: tb.id, need });
-              sb.dockPrev = -Infinity; // one attempt per pass
-            } else if (sb.dockPrev !== -Infinity) sb.dockPrev = d;
-          } else sb.dockPrev = Infinity;
-        }
+        if (t >= 0 && this.dockCheck(s, t, events)) continue;
       }
 
       if (!(factor > 0)) continue;
@@ -643,11 +668,71 @@ export class World {
     return Math.max(b.radius * c.captureFactor, c.captureMin);
   }
 
-  private dock(s: number, host: number, dx: number, dy: number, dist: number, cost: number, events: SimEvent[]) {
+  /**
+   * Docking for a free ship with a target. Returns true if it docked. The
+   * brake starts when the straight-line stopping distance at the brake's net
+   * deceleration reaches the distance to the stop point: the closest point of
+   * the relative path, held off the surface (and out where the target's
+   * gravity is at most half the brake). Arrivals faster than config.dockSpeed
+   * beyond the target's own escape speed, or with too little fuel to stop,
+   * are refused for the pass.
+   */
+  private dockCheck(s: number, t: number, events: SimEvent[]): boolean {
+    const cfg = this.config;
+    const sb = this.bodies[s], tb = this.bodies[t];
+    const rx = sb.x - tb.x, ry = sb.y - tb.y;
+    const vx = sb.vx - tb.vx, vy = sb.vy - tb.vy;
+    const d = Math.hypot(rx, ry), v = Math.hypot(vx, vy);
+    if (sb.dockState === 1) {
+      if (v <= Math.max(cfg.dockSettle, cfg.dockAccel * cfg.dt)) {
+        // The last sliver of relative speed is paid too.
+        sb.brakeSpent = sb.brakeSpent + this.spend(sb, v, events);
+        this.dock(s, t, rx, ry, d, events);
+        return true;
+      }
+      return false;
+    }
+    const closing = rx * vx + ry * vy < 0;
+    if (!closing) {
+      sb.dockState = 0;
+      return false;
+    }
+    if (sb.dockState !== 0 || !(v > 0) || this.isBurning(sb.id)) return false;
+    const cap = this.captureRadius(tb);
+    const ux = vx / v, uy = vy / v;
+    const along = -(rx * ux + ry * uy);
+    const miss = Math.abs(rx * uy - ry * ux);
+    if (miss >= cap) return false;
+    const gm = cfg.G * tb.mass;
+    const rs = Math.max(miss, tb.radius * 1.5 + sb.radius, Math.sqrt((2 * gm) / cfg.dockAccel));
+    if (rs > cap) return false; // can't hold station anywhere in the zone (the star)
+    const toStop = along - Math.sqrt(Math.max(0, rs * rs - miss * miss));
+    const decel = cfg.dockAccel - gm / (rs * rs);
+    if ((v * v) / (2 * decel) < toStop - v * cfg.dt) return false;
+    const excess = Math.sqrt(Math.max(0, v * v - (2 * gm) / d));
+    if (excess > cfg.dockSpeed) {
+      sb.dockState = 2;
+      events.push({ step: this.step, type: 'dockFailed', ship: sb.id, body: tb.id, need: excess, reason: 'fast' });
+    } else if (sb.fuel < v) {
+      sb.dockState = 2;
+      events.push({ step: this.step, type: 'dockFailed', ship: sb.id, body: tb.id, need: v, reason: 'fuel' });
+    } else {
+      sb.dockState = 1;
+      sb.brakeSpent = 0;
+      this.burns.push({ ship: sb.id, dx: -ux, dy: -uy, remaining: Infinity, accel: cfg.dockAccel, brake: tb.id });
+      events.push({ step: this.step, type: 'burnStart', ship: sb.id });
+      events.push({ step: this.step, type: 'dockBraking', ship: sb.id, body: tb.id });
+    }
+    return false;
+  }
+
+  private dock(s: number, host: number, dx: number, dy: number, dist: number, events: SimEvent[]) {
     const sb = this.bodies[s];
-    sb.fuel = sb.fuel - cost;
+    const cost = sb.dockState === 1 ? sb.brakeSpent : 0;
     this.attachShip(s, host, dx, dy, dist, AttachMode.Dock);
     sb.target = -1;
+    sb.dockState = 0;
+    sb.brakeSpent = 0;
     // Any burn still running on a ship that has just docked is spent.
     this.burns = this.burns.filter((b) => b.ship !== sb.id);
     events.push({ step: this.step, type: 'docked', ship: sb.id, body: this.bodies[host].id, cost });
@@ -663,7 +748,7 @@ export class World {
     sb.y = bb.y + oy;
     sb.vx = bb.vx;
     sb.vy = bb.vy;
-    sb.dockPrev = Infinity;
+    sb.dockState = 0;
     sb.departing = -1;
     this.acc[2 * s] = 0;
     this.acc[2 * s + 1] = 0;

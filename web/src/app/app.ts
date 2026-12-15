@@ -502,7 +502,7 @@ export class App {
     for (const e of p.events) {
       if (e.type === 'collision' && e.body === ship) { out.push({ kind: 'collision', step: e.step, body: e.with, value: 0, extra: 0 }); end = Math.min(end, e.step); }
       else if (e.type === 'docked' && e.ship === ship) { out.push({ kind: 'dock', step: e.step, body: e.body, value: e.cost, extra: 0 }); end = Math.min(end, e.step); }
-      else if (e.type === 'dockFailed' && e.ship === ship) out.push({ kind: 'dockFail', step: e.step, body: e.body, value: e.need, extra: 0 });
+      else if (e.type === 'dockFailed' && e.ship === ship) out.push({ kind: 'dockFail', step: e.step, body: e.body, value: e.need, extra: e.reason === 'fast' ? 1 : 0 });
     }
     const sb = this.world.body(ship);
     const home = sb ? (sb.attach ? sb.attach.host : sb.departing) : -1;

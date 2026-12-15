@@ -64,6 +64,9 @@ export class Panel {
     live(dk, s.config, 'docking').name('docking on');
     live(dk, s.config, 'captureFactor', 1, 20, 0.5).name('capture × radius');
     live(dk, s.config, 'captureMin', 0, 30, 0.5).name('capture min');
+    live(dk, s.config, 'dockSpeed', 0, 40, 0.5).name('max arrival over gravity');
+    live(dk, s.config, 'dockAccel', 1, 60, 0.5).name('brake accel (u/s²)');
+    live(dk, s.config, 'landSpeed', 0, 10, 0.1).name('soft landing speed');
     live(dk, s.tuning, 'captureZones').name('show capture ring');
 
     // Economy (§6 minimal rules).
