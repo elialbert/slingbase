@@ -167,8 +167,9 @@ struct SimClock: Sendable {
         discontinuity()
     }
 
-    mutating func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil) throws(SimError) {
-        try timeline.commit(shipID: shipID, deltaV: deltaV, atStep: step)
+    mutating func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil,
+                         thrust: Impulse.Thrust = .instant) throws(SimError) {
+        try timeline.commit(shipID: shipID, deltaV: deltaV, atStep: step, thrust: thrust)
         inputVersion &+= 1
     }
 

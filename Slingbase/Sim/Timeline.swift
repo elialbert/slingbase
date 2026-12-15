@@ -82,16 +82,22 @@ struct Timeline: Sendable {
 
     // MARK: Inputs
 
-    /// Commits an impulse at `step` (default: the current step; a later step
-    /// is allowed, for an impulse aimed slightly ahead while the world runs).
-    /// Several can be committed at the same step (they apply in commit
-    /// order). After a rewind, anything logged at or after the current step
-    /// is an abandoned future and is dropped: this is the alternative future.
-    /// Throws the engine's error for a bad impulse or a past step.
-    mutating func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil) throws(SimError) {
-        let impulse = Impulse(shipID: shipID, deltaV: deltaV, atStep: step ?? world.step)
+    /// Commits an impulse or burn at `step` (default: the current step; a
+    /// later step is allowed, for an impulse aimed slightly ahead while the
+    /// world runs). Several can be committed at the same step (they apply in
+    /// commit order). After a rewind, anything logged at or after the current
+    /// step is an abandoned future and is dropped: this is the alternative future.
+    /// Throws the engine's error for a bad impulse or a past step, and
+    /// `burnOverlap` while the ship has a finite burn pending or active
+    /// (ticket 0013: at most one at a time; see `burnEnd(for:)`).
+    mutating func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil,
+                         thrust: Impulse.Thrust = .instant) throws(SimError) {
+        let impulse = Impulse(shipID: shipID, deltaV: deltaV, atStep: step ?? world.step, thrust: thrust)
         var probe = world
         try probe.schedule(impulse)
+        // Judged against the log, not only the live world: a burn committed
+        // ahead (the preview lead) or while paused hasn't started yet.
+        if let end = burnEnd(for: shipID), end > world.step { throw .burnOverlap(shipID) }
         if world.step < horizon {
             let step = world.step
             removeInputs { $0.atStep >= step }
@@ -133,6 +139,21 @@ struct Timeline: Sendable {
     var inputsKeptByCommit: [Impulse] {
         guard world.step >= horizon else { return [] }
         return inputs.filter { $0.atStep >= world.step }
+    }
+
+    /// The step at which `ship`'s last committed finite burn that is still
+    /// pending or active ends, or nil if it has none: the burn in progress in
+    /// `world`, and any a commit now would keep (`inputsKeptByCommit`). A
+    /// commit for the ship is refused until the world reaches this step, and
+    /// the preview aims its burn to start there at the earliest.
+    func burnEnd(for ship: BodyID) -> Int? {
+        let dt = world.config.dt
+        var end = world.activeBurn(for: ship)?.endStep
+        for input in inputsKeptByCommit where input.shipID == ship && input.isBurn {
+            let e = input.endStep(dt: dt)
+            if e > input.atStep { end = max(end ?? e, e) }
+        }
+        return end
     }
 
     /// Whether `undo()` would do anything.

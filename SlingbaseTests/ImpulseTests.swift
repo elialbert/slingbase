@@ -128,7 +128,8 @@ struct PreviewCommitTests {
         let dv = c.end(time: time)
         #expect(dv == preview.deltaV)
         #expect(commits.value == 1)
-        #expect(time.clock.timeline.inputs.last == Impulse(shipID: Self.ship, deltaV: preview.deltaV, atStep: step))
+        #expect(time.clock.timeline.inputs.last
+                == Impulse(shipID: Self.ship, deltaV: preview.deltaV, atStep: step, thrust: ThrustTuning.burn))
         Self.expectRealRunMatches(preview, timeline: time.clock.timeline)
     }
 
@@ -175,7 +176,7 @@ struct PreviewCommitTests {
         let dv = c.end(time: time)
         #expect(dv == shown.deltaV)
         #expect(time.clock.timeline.inputs.last
-                == Impulse(shipID: Self.ship, deltaV: shown.deltaV, atStep: shown.applyStep))
+                == Impulse(shipID: Self.ship, deltaV: shown.deltaV, atStep: shown.applyStep, thrust: ThrustTuning.burn))
         #expect(c.afterglow?.result == shown)
         // Play on past the impulse, then replay the committed log from the
         // preview's start and compare every displayed sample.
@@ -203,7 +204,8 @@ struct PreviewCommitTests {
         let step = time.clock.world.step
         let dv = try #require(c.end(time: time))
         #expect(commits.value == 1)
-        #expect(time.clock.timeline.inputs.last == Impulse(shipID: Self.ship, deltaV: dv, atStep: step))
+        #expect(time.clock.timeline.inputs.last
+                == Impulse(shipID: Self.ship, deltaV: dv, atStep: step, thrust: ThrustTuning.burn))
         #expect(c.afterglow == nil)                          // never the expired one
         let glow = try await Self.waitForAfterglow(c)
         #expect(glow.startStep == step && glow.applyStep == step && glow.deltaV == dv)
@@ -235,7 +237,7 @@ struct PreviewCommitTests {
         let dv = c.end(time: time)
         #expect(dv == drawnA.deltaV)
         #expect(time.clock.timeline.inputs.last
-                == Impulse(shipID: Self.ship, deltaV: drawnA.deltaV, atStep: drawnA.applyStep))
+                == Impulse(shipID: Self.ship, deltaV: drawnA.deltaV, atStep: drawnA.applyStep, thrust: ThrustTuning.burn))
         #expect(c.afterglow?.result == drawnA)
         Self.expectRealRunMatches(drawnA, timeline: time.clock.timeline)
     }
@@ -279,7 +281,8 @@ struct PreviewCommitTests {
         time.togglePause()
         let step = time.clock.world.step
         let dv = try #require(c.end(time: time))
-        #expect(time.clock.timeline.inputs.last == Impulse(shipID: Self.ship, deltaV: dv, atStep: step))
+        #expect(time.clock.timeline.inputs.last
+                == Impulse(shipID: Self.ship, deltaV: dv, atStep: step, thrust: ThrustTuning.burn))
         #expect(time.clock.timeline.inputs.contains { $0.atStep == p })   // P happened and stays
         let glow = try await Self.waitForAfterglow(c)
         #expect(glow.startStep == step)
@@ -321,7 +324,7 @@ struct PreviewCommitTests {
         #expect(c.preview(for: time.clock) == nil)
         time.togglePause()
         let dv = try #require(c.end(time: time))
-        #expect(time.clock.timeline.inputs == [a, Impulse(shipID: Self.ship, deltaV: dv, atStep: p)])
+        #expect(time.clock.timeline.inputs == [a, Impulse(shipID: Self.ship, deltaV: dv, atStep: p, thrust: ThrustTuning.burn)])
         let glow = try await Self.waitForAfterglow(c)
         #expect(glow.key.keptInputs == [a])
         Self.expectRealRunMatches(glow, timeline: time.clock.timeline)

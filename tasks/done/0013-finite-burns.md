@@ -1,7 +1,7 @@
 ---
 id: 0013
 title: Finite constant-thrust burns with an acceleration cap
-owner: slingbase-0013
+owner: mini/slingbase-0013 (opus worker)
 depends-on: 0009
 model: opus
 branch: task/0013-finite-burns

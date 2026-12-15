@@ -72,6 +72,14 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         static let maxGlowDiameter = 5000.0
         /// Ship marker size is fixed in points.
         static let shipMarkerLength = 11.0
+        /// Exhaust while a ship burns (0013): a small warm plume opposite the
+        /// thrust, length × width in points, flickering between two opacities.
+        static let exhaustSize = (length: 24.0, width: 9.0)
+        static let exhaustColor: Textures.RGB = (1.0, 0.80, 0.55)
+        static let exhaustAlpha = (low: 0.75, high: 1.0)
+        /// A preview that can't be committed yet (the ship's previous burn
+        /// hasn't ended) is drawn at this opacity.
+        static let blockedPreviewOpacity = 0.35
         /// Asteroids: a dim dot of fixed size (points) and opacity.
         static let asteroidDiameter = 2.0, asteroidAlpha = 0.55
         /// Trails: width in points, and opacity of the newest segment.
@@ -152,7 +160,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     private enum BodyVisual {
         case star(core: SKSpriteNode, glow: SKSpriteNode, corona: SKSpriteNode)
         case sphere(root: SKNode, rotor: SKNode, body: SKSpriteNode, halo: SKSpriteNode, minDiameter: Double)
-        case ship(SKShapeNode)
+        case ship(SKShapeNode, exhaust: SKSpriteNode)
         case asteroid(SKSpriteNode)
     }
 
@@ -190,6 +198,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
         let segment = Textures.trailSegment()
         let dot = Textures.dot()
+        let exhaustTexture = Textures.glow(Look.exhaustColor, falloff: 1.4, size: 64)
         let bodies = time.clock.world.bodies
         screenPositions = Array(repeating: .zero, count: bodies.count)
         screenRadii = Array(repeating: 0, count: bodies.count)
@@ -235,7 +244,18 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
                 let marker = Self.shipMarker(color: color, length: Look.shipMarkerLength)
                 marker.zPosition = 3
                 bodyLayer.addChild(marker)
-                visuals.append(.ship(marker))
+                let exhaust = SKSpriteNode(texture: exhaustTexture)
+                exhaust.size = CGSize(width: Look.exhaustSize.length, height: Look.exhaustSize.width)
+                // Anchored near its inner end, so it trails from the ship.
+                exhaust.anchorPoint = CGPoint(x: 0.1, y: 0.5)
+                exhaust.blendMode = .add
+                exhaust.zPosition = 2.9
+                exhaust.isHidden = true
+                exhaust.alpha = Look.exhaustAlpha.high
+                exhaust.run(.repeatForever(.sequence([.fadeAlpha(to: Look.exhaustAlpha.low, duration: 0.09),
+                                                      .fadeAlpha(to: Look.exhaustAlpha.high, duration: 0.13)])))
+                bodyLayer.addChild(exhaust)
+                visuals.append(.ship(marker, exhaust: exhaust))
             case .asteroid:
                 // One shared texture: SpriteKit batches all of them into one draw.
                 let sprite = SKSpriteNode(texture: dot)
@@ -712,11 +732,19 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
                 sphere.size = CGSize(width: d, height: d)
                 let h = d * Textures.haloScale
                 halo.size = CGSize(width: h, height: h)
-            case let .ship(marker):
+            case let .ship(marker, exhaust):
                 screenRadii[i] = Look.shipMarkerLength / 2
                 marker.position = point
                 let v = body.velocity
                 if v != .zero { marker.zRotation = CGFloat(atan2(v.y, v.x)) }
+                // Screen and world axes are parallel (no camera rotation).
+                if let burn = world.activeBurn(for: body.id) {
+                    exhaust.isHidden = false
+                    exhaust.position = point
+                    exhaust.zRotation = CGFloat(atan2(-burn.direction.y, -burn.direction.x))
+                } else if !exhaust.isHidden {
+                    exhaust.isHidden = true
+                }
             case let .asteroid(sprite):
                 screenRadii[i] = Look.asteroidDiameter / 2
                 sprite.position = point
@@ -744,7 +772,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         if let drag = impulse.drag, let i = world.index(of: drag.shipID) {
             shipIndex = i
             if let result = impulse.drawPreview(for: clock) {
-                path = .init(result: result, currentStep: world.step, head: screenPositions[i])
+                // Dimmed while the ship's last burn is still pending or running:
+                // releasing now commits nothing (0013).
+                path = .init(result: result, currentStep: world.step, head: screenPositions[i],
+                             opacity: impulse.isBlocked(result, clock) ? Look.blockedPreviewOpacity : 1)
             }
             tether = (screenPositions[i], drag.offset, ThrustMapping.curve(drag.offset.length))
         } else if let glow = impulse.afterglow {
@@ -791,7 +822,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// the frame, `-SBScale <pt per unit>` sets the zoom, `-SBSelect <name>` selects a body,
     /// `-SBHideStats YES` hides the frame overlay, `-SBPause YES` starts
     /// paused, `-SBThrust direct|slingshot` picks the gesture, `-SBAim dx,dy`
-    /// holds an impulse drag on the selected ship.
+    /// holds an impulse drag on the selected ship, `-SBBurn dx,dy[,seconds]`
+    /// commits that drag's burn on the selected ship and plays `seconds`
+    /// (default 0.5) of game time, for mid-burn screenshots.
     private func applyDebugLaunchArguments() {
         let defaults = UserDefaults.standard
         func id(named key: String) -> BodyID? {
@@ -806,6 +839,21 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         }
         selectedID = id(named: "SBSelect")
         statsLabel.isHidden = defaults.bool(forKey: "SBHideStats")
+        if let burn = defaults.string(forKey: "SBBurn"), let id = selectedID {
+            let parts = burn.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if parts.count >= 2 {
+                let deltaV = ThrustMapping.deltaV(forDrag: Vec2(parts[0], parts[1]), style: impulse.style)
+                if (try? time.commit(shipID: id, deltaV: deltaV, thrust: ThrustTuning.burn)) != nil {
+                    let seconds = parts.count > 2 ? parts[2] : 0.5
+                    var t = 0.0
+                    time.frame(t)
+                    while t < seconds - 1e-9 {
+                        t += min(0.05, seconds - t)
+                        time.frame(t)
+                    }
+                }
+            }
+        }
         if defaults.bool(forKey: "SBPause") { time.togglePause() }
         if let name = defaults.string(forKey: "SBThrust"), let style = ThrustStyle(rawValue: name) {
             impulse.style = style
@@ -836,5 +884,11 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     func setPanVelocityForTesting(_ v: Vec2) { panVelocity = v }
     func renderForTesting() { render(time.clock) }
     var predictionDotsForTesting: [Vec2] { prediction.dotPositions }
+    var predictionBurnDotCountForTesting: Int { prediction.burnDotCount }
+    /// Whether ship `id`'s exhaust is showing (after a render).
+    func exhaustVisibleForTesting(_ id: BodyID) -> Bool {
+        guard let i = time.clock.world.index(of: id), case let .ship(_, exhaust) = visuals[i] else { return false }
+        return !exhaust.isHidden
+    }
     #endif
 }
