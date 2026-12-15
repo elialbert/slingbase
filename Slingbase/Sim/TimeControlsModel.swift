@@ -65,7 +65,7 @@ final class TimeControlsModel {
     /// Commits an impulse or burn at `step` (default: the current step), the
     /// impulse gesture's release.
     func commit(shipID: BodyID, deltaV: Vec2, atStep step: Int? = nil,
-                thrust: Impulse.Thrust = .instant) throws(SimError) {
+                thrust: Impulse.Thrust = .instant) throws {
         wake()
         try clock.commit(shipID: shipID, deltaV: deltaV, atStep: step, thrust: thrust)
     }

@@ -35,6 +35,10 @@ struct Timeline: Sendable {
     /// The furthest step the world has reached. Below it (after a rewind),
     /// logged inputs at or after `step` are an abandoned-to-be future.
     private(set) var horizon: Int
+    /// Δv each ship spent in inputs that aged out of kept history (0014), so
+    /// dropping old inputs never refunds fuel. Only changes where history is
+    /// dropped, which rewind can't reach back to.
+    private(set) var retiredFuelSpent: [BodyID: Double] = [:]
 
     init(initial: World, policy: Policy = Policy()) {
         precondition(policy.snapshotInterval > 0 && policy.maxSnapshots >= 4)
@@ -226,6 +230,10 @@ struct Timeline: Sendable {
         if dropCount > 0 {
             snapshots.removeFirst(dropCount)
             let floor = snapshots[0].step
+            // In log order, so the sums are deterministic.
+            for input in inputs where input.atStep < floor {
+                retiredFuelSpent[input.shipID, default: 0] += input.deltaV.length
+            }
             removeInputs { $0.atStep < floor }
         }
         // Over budget: keep the newest half, halve the density of the rest.
