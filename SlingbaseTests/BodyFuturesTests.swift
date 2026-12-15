@@ -208,4 +208,59 @@ struct BodyFuturesTests {
         #expect(scene.selectedID == DemoSystem.rime)
         #expect(scene.targetID == nil)
     }
+
+    /// After a rewind, a ship's passive future includes the logged burn that
+    /// playback will replay: it matches the real run across the burn.
+    @Test func shipFutureAfterARewindIncludesTheLoggedBurn() async throws {
+        let time = PreviewCommitTests.makeTime(policy: .init(snapshotInterval: 50))
+        var t = PreviewCommitTests.play(time, steps: 200)
+        time.togglePause()
+        let burnStep = time.clock.world.step
+        try time.commit(shipID: DemoSystem.shipInner, deltaV: Vec2(3, 2))
+        time.beginRewind()
+        while time.clock.world.step > burnStep - 60 {
+            t += 1.0 / 480
+            time.frame(t)
+        }
+        time.endRewind()
+        #expect(!time.clock.isRewinding)
+        #expect(time.clock.world.step < burnStep)
+
+        let futures = BodyFutures()
+        let ephemeris = Ephemeris()
+        _ = futures.paths(for: [DemoSystem.shipInner], clock: time.clock, ephemeris: ephemeris)
+        try await PreviewSchedulerTests.waitUntil("future") { !futures.isComputing }
+        let drawn = futures.paths(for: [DemoSystem.shipInner], clock: time.clock, ephemeris: ephemeris)
+        let result = try #require(drawn.first?.result)
+        #expect(result.steps.contains { $0 > burnStep })
+
+        // The real run: play forward over the burn and compare each sample.
+        var real = time.clock.timeline
+        var checked = 0
+        for (step, position) in zip(result.steps, result.positions) where step > real.world.step {
+            real.advance(steps: step - real.world.step)
+            let ship = try #require(real.world.body(DemoSystem.shipInner))
+            #expect(ship.position == position, "step \(step)")   // same engine, same inputs: exact
+            checked += 1
+            if checked >= 60 { break }
+        }
+        #expect(real.world.step > burnStep)
+    }
+
+    /// A thrusting stretch in a future path keeps the quiet look (0010): the
+    /// same size and opacity as the coast, not the burn preview's.
+    @Test func burningStretchesOfAFuturePathStayQuiet() {
+        var path = PredictionRendererTests.straightPath(count: 200, stepLength: 5)
+        path.burns = [20..<120]
+        func run(_ appearance: PredictionRenderer.Appearance) -> PredictionRenderer {
+            let r = PredictionRenderer(appearance: appearance)
+            r.update(path: .init(result: path, currentStep: 0, head: .zero), tether: nil,
+                     viewSize: CGSize(width: 2000, height: 400)) { p, _ in p }
+            return r
+        }
+        #expect(run(.preview).burnDotCount > 0)
+        let quiet = run(.future)
+        #expect(quiet.burnDotCount == 0)
+        #expect(quiet.visibleDotCount > 10)
+    }
 }

@@ -116,7 +116,7 @@ final class BodyFutures {
         let now = clock.world.step
         let latest = scheduler.latest.flatMap { Self.isDrawable($0, clock) ? $0 : nil }
         if !scheduler.isBusy, latest.map({ now - $0.startStep >= FutureTuning.refreshSteps }) ?? true {
-            let base = clock.previewBase
+            let base = clock.futureBase
             scheduler.submit(PreviewRequest(
                 world: base.world, keptInputs: base.inputs,
                 candidate: Impulse(shipID: id, deltaV: .zero, atStep: base.world.step),

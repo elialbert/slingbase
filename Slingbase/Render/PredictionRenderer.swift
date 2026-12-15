@@ -55,9 +55,12 @@ final class PredictionRenderer {
         var peakAlpha = Look.peakAlpha
         var maxDots = Look.maxDots
         var showsMarkers = true
+        /// Whether thrusting stretches get the brighter burn look.
+        var showsBurns = true
 
         static let preview = Appearance()
-        static let future = Appearance(dotSpacing: 10, dotSize: 3, peakAlpha: 0.34, maxDots: 260, showsMarkers: false)
+        static let future = Appearance(dotSpacing: 10, dotSize: 3, peakAlpha: 0.34, maxDots: 260,
+                                       showsMarkers: false, showsBurns: false)
     }
 
     let appearance: Appearance
@@ -224,7 +227,7 @@ final class PredictionRenderer {
                         let p = a + d * f
                         let dotStep = aStep + (bStep - aStep) * f
                         let ahead = (dotStep - base) / horizon
-                        let burning = !r.burns.isEmpty && r.isBurning(at: dotStep)
+                        let burning = appearance.showsBurns && !r.burns.isEmpty && r.isBurning(at: dotStep)
                         let peak = burning ? Look.burnPeakAlpha : appearance.peakAlpha
                         let alpha = peak * path.opacity * Foundation.pow(max(0, 1 - ahead), Look.fadeExponent)
                         if alpha >= 0.01 {
