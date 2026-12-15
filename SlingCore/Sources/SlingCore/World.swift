@@ -109,6 +109,15 @@ public struct World: Equatable, Sendable {
         return keep.count == bodies.count ? self : World(self, keeping: keep)
     }
 
+    /// This world without its particles except `ids` (0010: a particle's own
+    /// future path). Same exactness as `withoutParticles()`: a particle
+    /// exerts no force on anything, so each one kept moves bit-identically
+    /// whichever others are dropped.
+    public func withoutParticles(except ids: [BodyID]) -> World {
+        let keep = bodies.indices.filter { bodies[$0].kind != .particle || ids.contains(bodies[$0].id) }
+        return keep.count == bodies.count ? self : World(self, keeping: keep)
+    }
+
     // MARK: Lookup
 
     /// Index of `id` in `bodies` (binary search; bodies are sorted by id).

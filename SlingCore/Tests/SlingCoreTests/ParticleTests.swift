@@ -132,6 +132,19 @@ struct ParticleTests {
         #expect(a.sampleSteps == b.sampleSteps)
     }
 
+    /// Keeping one particle (0010: its own future path): it runs exactly as
+    /// in the full world, with the other particles gone.
+    @Test func keepingOneParticleIsExact() throws {
+        let world = try Self.systemWithParticles()
+        let keep = BodyID(1007)
+        let one = world.withoutParticles(except: [keep])
+        #expect(one.bodies.filter(\.isParticle).map(\.id) == [keep])
+        #expect(one.withoutParticles(except: [keep]) == one)
+        let a = try World.predict(from: world, steps: 3000, sampleEvery: 5, tracking: [keep])
+        let b = try World.predict(from: one, steps: 3000, sampleEvery: 5, tracking: [keep])
+        #expect(a.tracks == b.tracks)
+    }
+
     /// Particles survive snapshot + replay exactly (rewind and undo).
     @Test func particlesReplayBitIdentically() throws {
         var world = try Self.systemWithParticles()
