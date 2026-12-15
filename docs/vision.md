@@ -160,6 +160,12 @@ Avoid cartoonish spaceship aesthetics, busy dashboards and conventional mobile-g
 
 The simulation itself is the artwork.
 
+### Theme: robots (Eli, 2026-12-14)
+
+The player is a central planning AI that teaches robot ships to fly orbital transfers and logistics missions. Robots fit the physics: real transfers take months or years and sharp burns pull high g, which suits patient machines, not human crews. Crashes are setbacks, not tragedies, so experimenting stays guilt-free.
+
+Keep the theme minimal. It shows in ship shapes, names, sounds and haptics, never in story text, cutscenes or extra rules.
+
 ## 6. Potential game A: Orbital Logistics
 
 A peaceful strategy game about constructing a functioning interplanetary economy.
@@ -355,6 +361,8 @@ Experiment with:
 * Multiple spacecraft operating simultaneously.
 
 Determine which interactions are intrinsically enjoyable and which feel like work.
+
+Open question from Phase 1 play (Eli, 2026-12-14): close-in mechanics such as landing on a body or docking with a station or another ship are missing, and the toy is weakest there. How they work (a capture radius, matching velocity within a tolerance, a dedicated close-range view) is not decided yet.
 
 ### Phase 3: Two small gameplay experiments
 
