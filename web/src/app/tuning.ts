@@ -1,0 +1,132 @@
+// Every app-side constant, in one object the tuning panel edits and the URL
+// can carry (?t=<json>). Engine constants live in Config, rules in Rules,
+// scenario layout in ScenarioParams; all four are serialised together.
+
+import { defaultConfig, type Config } from '../sim/config';
+import { defaultRules, type Rules } from '../game/rules';
+import { defaultParams, type ScenarioParams } from '../game/scenarios';
+
+export interface Tuning {
+  // Burn gesture (handoff: dead zone 14 pt, |Δv| = maxDv·u^1.6, u = (len−14)/200).
+  thrustStyle: 'slingshot' | 'direct';
+  deadZone: number;
+  fullScale: number;
+  exponent: number;
+  maxDv: number;
+  /** finite = constant-thrust burn at `accel`; impulse = instant (Phase 1). */
+  burnMode: 'finite' | 'impulse';
+  /** Thrust cap, u/s² (the ship's "20 g"). 10 → a 10 u/s burn takes 1 s. */
+  accel: number;
+  /** Time scale while aiming (1 = keep running, 0 = pause). */
+  aimTimeScale: number;
+
+  // Prediction.
+  horizonSec: number;
+  sampleEvery: number;
+  /** Lead (real seconds) between release and the burn when running. */
+  leadSec: number;
+  /** Recompute the coasting preview this often (real s). */
+  coastRefresh: number;
+  showFutures: boolean;
+  futureSec: number;
+
+  // Visuals.
+  minPlanetPx: number;
+  minMoonPx: number;
+  starGlow: number;
+  trailScale: number;
+  pullZones: boolean;
+  captureZones: boolean;
+  labels: boolean;
+  frameEase: number;
+  starfield: number;
+
+  // Time.
+  maxStepsPerFrame: number;
+  rewindSpeed: number;
+
+  // Sound.
+  sound: boolean;
+  volume: number;
+}
+
+export function defaultTuning(): Tuning {
+  return {
+    thrustStyle: 'slingshot',
+    deadZone: 14,
+    fullScale: 200,
+    exponent: 1.6,
+    maxDv: 24,
+    burnMode: 'finite',
+    accel: 10,
+    aimTimeScale: 1,
+    horizonSec: 60,
+    sampleEvery: 4,
+    leadSec: 0.08,
+    coastRefresh: 0.2,
+    showFutures: true,
+    futureSec: 30,
+    minPlanetPx: 5,
+    minMoonPx: 3,
+    starGlow: 1,
+    trailScale: 1,
+    pullZones: true,
+    captureZones: true,
+    labels: true,
+    frameEase: 0.7,
+    starfield: 1,
+    maxStepsPerFrame: 256,
+    rewindSpeed: 4,
+    sound: true,
+    volume: 0.5,
+  };
+}
+
+export interface Settings {
+  scenario: string;
+  tuning: Tuning;
+  config: Config;
+  rules: Rules;
+  params: ScenarioParams;
+}
+
+export function defaultSettings(): Settings {
+  return { scenario: 'haul', tuning: defaultTuning(), config: defaultConfig(), rules: defaultRules(), params: defaultParams() };
+}
+
+/** Only values that differ from the defaults go into the URL. */
+export function encodeSettings(s: Settings): string {
+  const d = defaultSettings();
+  const diff = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+    const o: Record<string, unknown> = {};
+    for (const k of Object.keys(a)) if (a[k] !== b[k] && !(typeof a[k] === 'number' && !Number.isFinite(a[k] as number))) o[k] = a[k];
+    return o;
+  };
+  const out: Record<string, unknown> = { s: s.scenario };
+  const t = diff(s.tuning as never, d.tuning as never); if (Object.keys(t).length) out.t = t;
+  const c = diff(s.config as never, d.config as never); if (Object.keys(c).length) out.c = c;
+  const r = diff(s.rules as never, d.rules as never); if (Object.keys(r).length) out.r = r;
+  const p = diff(s.params as never, d.params as never); if (Object.keys(p).length) out.p = p;
+  return encodeURIComponent(JSON.stringify(out));
+}
+
+export function decodeSettings(q: string | null): Settings {
+  const s = defaultSettings();
+  if (!q) return s;
+  try {
+    const o = JSON.parse(decodeURIComponent(q));
+    if (typeof o.s === 'string') s.scenario = o.s;
+    Object.assign(s.tuning, o.t ?? {});
+    Object.assign(s.config, o.c ?? {});
+    Object.assign(s.rules, o.r ?? {});
+    Object.assign(s.params, o.p ?? {});
+  } catch { /* ignore a bad preset */ }
+  return s;
+}
+
+/** Drag length (CSS px) → fraction 0…1 of maxDv. */
+export function thrustCurve(t: Tuning, len: number): number {
+  if (!(len > t.deadZone)) return 0;
+  const u = Math.min((len - t.deadZone) / t.fullScale, 1);
+  return Math.pow(u, t.exponent);
+}

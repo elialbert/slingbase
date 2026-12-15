@@ -17,7 +17,10 @@ export interface Prediction {
  */
 export function predict(state: World, extra: Input[], steps: number, every: number, track: number[], includeAllMassive = false): Prediction {
   const w = state.reduced(track);
-  for (const i of extra) w.schedule(i);
+  for (const i of extra) {
+    if (i.kind !== 'spawn' && !w.body(i.ship)) continue;
+    w.schedule(i);
+  }
   const ids = includeAllMassive ? [...new Set([...track, ...w.massive.map((i) => w.bodies[i].id)])] : track.slice();
   const n = Math.floor(steps / every) + 1;
   const bufs = ids.map(() => new Float64Array(n * 2));

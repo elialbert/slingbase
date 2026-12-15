@@ -178,7 +178,7 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
   ]);
 
   const game = emptyGame();
-  let id = 20;
+  let id = 1000; // rocks; ships use 100–999
   // Trojans: ±60° from Atlas along its orbit.
   for (let t = 0; t < p.trojanCount; t++) {
     const side = t % 2 === 0 ? 1 : -1;
@@ -230,8 +230,7 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
     bodies.push(ship);
     game.ships.push(newShipState(100, robotName(0)));
     game.nextShipId = 101;
-    startExtent = 60;
-    focus = 3;
+    startExtent = 230;
     if (level === 'haul') {
       game.goal = { ore: p.goalOre, time: p.goalTime };
       hint = 'Fly to the Moon or a trojan, mine, bring the ore home to Tide.';

@@ -1,0 +1,409 @@
+// DOM overlay: top stats, selection card (logistics actions), time bar,
+// toasts, help and the goal screen. Cards are rebuilt only when their
+// structure changes; live numbers update in place every frame.
+
+import { elements, hill, period } from '../sim/kepler';
+import { AttachMode, Kind, type Body } from '../sim/world';
+import { SCENARIOS } from '../game/scenarios';
+import type { Route, ShipState } from '../game/rules';
+import { type App, SPEEDS, STEPS_PER_SEC } from './app';
+import { shipColor } from './render';
+
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+const rgb = (c: number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(',')})`;
+
+export function fmtTime(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export interface HudHooks {
+  onScenario?: (key: string) => void;
+  onRestart?: () => void;
+  onPanel?: () => void;
+  onSound?: () => void;
+}
+
+export class Hud {
+  root: HTMLElement;
+  top: HTMLElement;
+  card: HTMLElement;
+  bar: HTMLElement;
+  toasts: HTMLElement;
+  overlay: HTMLElement;
+  hintEl: HTMLElement;
+  cardKey = '';
+  barKey = '';
+  topKey = '';
+  goalShown = -1;
+  values = new Map<string, string>();
+
+  constructor(public app: App, public hooks: HudHooks = {}) {
+    this.root = document.getElementById('hud')!;
+    this.root.innerHTML = `
+      <div id="top" class="glass"></div>
+      <div id="topright">
+        <button class="icon" data-act="help" title="Help (?)">?</button>
+        <button class="icon" data-act="sound" title="Sound (M)">♪</button>
+        <button class="icon" data-act="panel" title="Tuning panel (G)">⚙</button>
+      </div>
+      <div id="card" class="glass hidden"></div>
+      <div id="bar" class="glass"></div>
+      <div id="toasts"></div>
+      <div id="hint" class="hidden"></div>
+      <div id="overlay" class="hidden"></div>`;
+    this.top = this.root.querySelector('#top')!;
+    this.card = this.root.querySelector('#card')!;
+    this.bar = this.root.querySelector('#bar')!;
+    this.toasts = this.root.querySelector('#toasts')!;
+    this.overlay = this.root.querySelector('#overlay')!;
+    this.hintEl = this.root.querySelector('#hint')!;
+    this.root.addEventListener('click', (e) => this.click(e));
+    this.root.addEventListener('change', (e) => this.change(e));
+    // Hold-to-rewind button.
+    this.bar.addEventListener('pointerdown', (e) => {
+      const t = (e.target as HTMLElement).closest('[data-hold]');
+      if (t) { app.rewinding = true; (t as HTMLElement).setPointerCapture(e.pointerId); }
+    });
+    const stop = () => { app.rewinding = false; };
+    this.bar.addEventListener('pointerup', stop);
+    this.bar.addEventListener('pointercancel', stop);
+  }
+
+  reset() {
+    this.cardKey = ''; this.barKey = ''; this.topKey = '';
+    this.goalShown = -1;
+    this.overlay.classList.add('hidden');
+    const hint = this.app.built.hint;
+    if (hint) this.hint(hint, 9);
+  }
+
+  hint(text: string, secs = 5) {
+    this.hintEl.textContent = text;
+    this.hintEl.classList.remove('hidden');
+    clearTimeout((this.hintEl as unknown as { _t: number })._t);
+    (this.hintEl as unknown as { _t: number })._t = window.setTimeout(() => this.hintEl.classList.add('hidden'), secs * 1000);
+  }
+
+  toast(text: string, kind = 'info', color?: string) {
+    const el = document.createElement('div');
+    el.className = `toast ${kind}`;
+    if (color) el.style.borderLeftColor = color;
+    el.textContent = text;
+    this.toasts.appendChild(el);
+    while (this.toasts.children.length > 5) this.toasts.firstChild!.remove();
+    setTimeout(() => el.classList.add('out'), 3800);
+    setTimeout(() => el.remove(), 4400);
+  }
+
+  // --------------------------------------------------------------- update
+
+  update() {
+    this.updateTop();
+    this.updateCard();
+    this.updateBar();
+    this.updateGoal();
+    for (const el of this.root.querySelectorAll<HTMLElement>('[data-v]')) {
+      const v = this.values.get(el.dataset.v!);
+      if (v !== undefined && el.textContent !== v) el.textContent = v;
+    }
+    for (const el of this.root.querySelectorAll<HTMLElement>('[data-w]')) {
+      const v = this.values.get(el.dataset.w!);
+      if (v !== undefined) el.style.width = v;
+    }
+  }
+
+  private set(k: string, v: string) { this.values.set(k, v); }
+
+  private updateTop() {
+    const a = this.app;
+    const g = a.game;
+    const logistics = a.built.mode === 'logistics';
+    const key = `${a.settings.scenario}:${logistics}:${!!g.goal}:${g.goal?.time ?? 0}`;
+    if (key !== this.topKey) {
+      this.topKey = key;
+      const opts = SCENARIOS.map((s) => `<option value="${s.key}" ${s.key === a.settings.scenario ? 'selected' : ''}>${esc(s.label)}</option>`).join('');
+      this.top.innerHTML = `
+        <div class="brand">slingbase <span class="sub">web</span></div>
+        <select data-act="scenario">${opts}</select>
+        <button class="small" data-act="restart" title="Restart scenario">↺</button>
+        <div class="stats">
+          ${logistics ? `<div class="stat"><span class="k">ore</span><span class="v gold" data-v="stock"></span></div>
+          <div class="stat"><span class="k">delivered</span><span class="v" data-v="delivered"></span></div>
+          <div class="stat"><span class="k">robots</span><span class="v" data-v="robots"></span></div>` : ''}
+          <div class="stat"><span class="k">time</span><span class="v" data-v="time"></span></div>
+        </div>
+        ${g.goal ? `<div class="goalbar"><div class="fill" data-w="goalw"></div></div>` : ''}`;
+    }
+    const t = a.world.step / STEPS_PER_SEC;
+    this.set('stock', g.stock.toFixed(0));
+    this.set('delivered', g.goal ? `${g.delivered.toFixed(0)} / ${g.goal.ore}` : g.delivered.toFixed(0));
+    this.set('robots', String(a.world.ships.length));
+    this.set('time', g.goal && g.goal.time ? `${fmtTime(t)} / ${fmtTime(g.goal.time)}` : fmtTime(t));
+    if (g.goal) this.set('goalw', `${Math.min(100, (g.delivered / g.goal.ore) * 100).toFixed(1)}%`);
+  }
+
+  private updateBar() {
+    const a = this.app;
+    const frame = a.frame >= 0 ? a.look(a.frame).name : 'Sun';
+    const key = `${a.paused}:${a.speedIdx}:${frame}:${a.session.log.length > 0}`;
+    if (key !== this.barKey) {
+      this.barKey = key;
+      const sp = SPEEDS[a.speedIdx];
+      this.bar.innerHTML = `
+        <button class="tb" data-hold="1" title="Hold to rewind (R)">⟲</button>
+        <button class="tb" data-act="slower" title="Slower ([)">−</button>
+        <button class="tb play" data-act="pause" title="Pause (space)">${a.paused ? '▶' : '❚❚'}</button>
+        <button class="tb" data-act="faster" title="Faster (])">+</button>
+        <span class="speed">${sp < 1 ? `¼½`[sp === 0.25 ? 0 : 1] : sp}×</span>
+        <button class="tb" data-act="undo" title="Undo last burn/action (Z)" ${a.session.log.length ? '' : 'disabled'}>↶</button>
+        <span class="sep"></span>
+        <button class="chip" data-act="frame" title="Reference frame — double-tap a body to follow it; click to return to the Sun">◎ ${esc(frame)}</button>`;
+    }
+  }
+
+  private status(b: Body, s: ShipState | undefined): string {
+    const a = this.app;
+    if (b.attach) {
+      const host = a.look(b.attach.host).name;
+      if (b.attach.mode === AttachMode.Crash) return `Crashed on ${host}`;
+      const g = a.game;
+      let what = '';
+      if (s) {
+        if (a.rules.isDepot(g, b.attach.host)) what = s.cargo > 0 ? ' · unloading' : b.fuel < a.settings.rules.tank - 0.01 && g.stock > 0 ? ' · refuelling' : '';
+        else { const d = a.rules.deposit(g, b.attach.host); if (d && d.ore > 0 && s.cargo < a.settings.rules.cargoCap) what = ' · mining'; }
+        if (s.auto && !what) what = ' · waiting for window';
+      }
+      return `Docked at ${host}${what}`;
+    }
+    if (a.world.burns.some((u) => u.ship === b.id)) return 'Burning';
+    if (s?.fly) {
+      const r = a.game.routes.find((x) => x.id === s.fly!.route);
+      return r ? `Autopilot → ${a.look(r.to).name}` : 'Autopilot';
+    }
+    return 'Coasting';
+  }
+
+  private routeName(r: Route) {
+    return `${this.app.look(r.from).name} → ${this.app.look(r.to).name}`;
+  }
+
+  private updateCard() {
+    const a = this.app;
+    const id = a.selected;
+    const b = id >= 0 ? a.world.body(id) : undefined;
+    if (!b) {
+      if (this.cardKey !== '') { this.cardKey = ''; this.card.classList.add('hidden'); }
+      return;
+    }
+    this.card.classList.remove('hidden');
+    if (b.kind === Kind.Ship) this.shipCard(b);
+    else this.bodyCard(b);
+  }
+
+  private shipCard(b: Body) {
+    const a = this.app;
+    const g = a.game;
+    const R = a.settings.rules;
+    const s = a.rules.ship(g, b.id);
+    const logistics = a.built.mode === 'logistics' && !!s;
+    const docked = !!b.attach && b.attach.mode === AttachMode.Dock;
+    const crashed = b.attach?.mode === AttachMode.Crash;
+    const host = docked ? b.attach!.host : -1;
+    const tgt = a.targetOf(b.id);
+    const finiteFuel = Number.isFinite(b.fuel);
+    const canDepot = logistics && docked && s!.cargo >= R.depotCost - 1e-9 && !a.rules.isDepot(g, host);
+    const routes = g.routes;
+    const key = [b.id, docked, crashed, host, tgt, finiteFuel, logistics, s?.rec ? (s.rec.launch >= 0 ? 'f' : 'r') : '', s?.auto, s?.orders.join(','), s?.fly?.route ?? '', routes.map((r) => r.id).join(','), canDepot, a.frame === b.id].join('|');
+    if (key !== this.cardKey) {
+      this.cardKey = key;
+      const name = s?.name ?? a.look(b.id).name;
+      const col = rgb(shipColor(b.id));
+      let html = `<div class="ch"><span class="dot" style="background:${col}"></span><span class="title">${esc(name)}</span><span class="tag">robot</span>
+        <button class="small" data-act="follow" data-id="${b.id}">${a.frame === b.id ? 'unfollow' : 'follow'}</button></div>
+        <div class="status" data-v="status"></div>`;
+      if (finiteFuel) html += `<div class="meter"><span class="k">fuel Δv</span><div class="track"><div class="fill fuel" data-w="fuelw"></div></div><span class="v" data-v="fuel"></span></div>`;
+      if (logistics) html += `<div class="meter"><span class="k">cargo</span><div class="track"><div class="fill cargo" data-w="cargow"></div></div><span class="v" data-v="cargo"></span></div>`;
+      html += `<div class="row"><span class="k">target</span>${tgt >= 0 ? `<span class="v gold">${esc(a.look(tgt).name)}</span> <button class="small" data-act="untarget">clear</button>` : `<span class="v dim">tap a body to target it</span>`}</div>`;
+      html += `<div class="row read" data-v="readout"></div>`;
+      if (crashed) {
+        html += `<div class="hintline">Crashed. Hold ⟲ to rewind or ↶ to undo the last burn.</div>`;
+      } else if (logistics) {
+        const S = s!;
+        html += `<div class="sect">Routes</div>`;
+        if (S.rec) {
+          html += `<div class="rec"><span class="recdot"></span>${S.rec.launch < 0 ? `Teaching from <b>${esc(a.look(S.rec.from).name)}</b> — drag to launch, then fly and dock somewhere.` : `Recording… dock to finish the route.`}
+            <button class="small" data-act="cancelTeach">cancel</button></div>`;
+        } else if (docked) {
+          html += `<button class="wide" data-act="teach">● Teach a route from ${esc(a.look(host).name)}</button>`;
+        }
+        if (S.orders.length) {
+          html += `<div class="orders">${S.orders.map((rid, i) => {
+            const r = routes.find((x) => x.id === rid);
+            return r ? `<div class="order ${i === S.orderIdx % S.orders.length ? 'next' : ''}">${i + 1}. ${esc(this.routeName(r))} <span class="dim">Δv ${r.dv.toFixed(0)} · ${(r.flight / STEPS_PER_SEC).toFixed(0)}s</span></div>` : '';
+          }).join('')}</div>
+          <div class="btns"><button class="${S.auto ? 'on' : ''}" data-act="auto">${S.auto ? '◉ autopilot on' : '○ autopilot off'}</button><button class="small" data-act="clearOrders">clear orders</button></div>`;
+        }
+        const others = routes.filter((r) => !S.orders.includes(r.id) || true);
+        if (others.length) {
+          html += `<div class="sect">Known routes</div><div class="routes">${others.map((r) => `<div class="route"><span>${esc(this.routeName(r))}</span> <span class="dim">Δv ${r.dv.toFixed(0)} · ${(r.flight / STEPS_PER_SEC).toFixed(0)}s</span>
+            <button class="small" data-act="addOrder" data-id="${r.id}" title="Add to this robot's orders">+ order</button><button class="small ghost" data-act="deleteRoute" data-id="${r.id}" title="Forget route">✕</button></div>`).join('')}</div>`;
+        }
+        if (docked && !a.rules.isDepot(g, host)) {
+          html += `<button class="wide ${canDepot ? '' : 'disabled'}" data-act="depot" ${canDepot ? '' : 'disabled'}>⬡ Set up a depot here (${R.depotCost} ore cargo)</button>`;
+        }
+      }
+      this.card.innerHTML = html;
+    }
+    this.set('status', this.status(b, s));
+    if (finiteFuel) {
+      const tank = logistics ? R.tank : Math.max(R.tank * 3, b.fuel);
+      this.set('fuel', b.fuel.toFixed(1));
+      this.set('fuelw', `${Math.min(100, (b.fuel / tank) * 100).toFixed(1)}%`);
+    }
+    if (s) {
+      this.set('cargo', `${s.cargo.toFixed(1)} / ${R.cargoCap}`);
+      this.set('cargow', `${Math.min(100, (s.cargo / R.cargoCap) * 100).toFixed(1)}%`);
+    }
+    // Prediction readout, in words.
+    const rs = a.aim ? a.aimReadouts : a.coastReadouts;
+    let txt = '';
+    const dock = rs.find((r) => r.kind === 'dock');
+    const crash = rs.find((r) => r.kind === 'collision');
+    const miss = rs.find((r) => r.kind === 'miss');
+    if (dock) txt = `✓ docks at ${a.look(dock.body).name} in ${((dock.step - a.world.step) / STEPS_PER_SEC).toFixed(1)}s, Δv ${dock.value.toFixed(1)}`;
+    else if (crash) txt = `✕ hits ${a.look(crash.body).name} in ${((crash.step - a.world.step) / STEPS_PER_SEC).toFixed(1)}s`;
+    else if (miss) txt = `misses ${a.look(miss.body).name} by ${miss.value.toFixed(1)} (rel ${miss.extra.toFixed(1)} u/s)`;
+    else if (b.attach) txt = '';
+    else txt = 'no encounter in the preview';
+    this.set('readout', txt);
+  }
+
+  private bodyCard(b: Body) {
+    const a = this.app;
+    const g = a.game;
+    const look = a.look(b.id);
+    const isDepot = a.rules.isDepot(g, b.id);
+    const dep = a.rules.deposit(g, b.id);
+    const R = a.settings.rules;
+    const canBuild = isDepot && g.stock >= R.shipCost;
+    const key = [b.id, isDepot, !!dep, canBuild, a.frame === b.id].join('|');
+    if (key !== this.cardKey) {
+      this.cardKey = key;
+      let html = `<div class="ch"><span class="dot" style="background:${rgb(look.color)}"></span><span class="title">${esc(look.name)}</span><span class="tag">${look.role}</span>
+        <button class="small" data-act="follow" data-id="${b.id}">${a.frame === b.id ? 'unfollow' : 'follow'}</button></div>`;
+      if (b.kind === Kind.Massive) html += `<div class="row"><span class="k">mass</span><span class="v">${b.mass.toLocaleString()}</span><span class="k">radius</span><span class="v">${b.radius.toFixed(1)}</span></div>`;
+      html += `<div class="row" data-v="orbit"></div>`;
+      if (dep) html += `<div class="meter"><span class="k">ore</span><div class="track"><div class="fill cargo" data-w="orew"></div></div><span class="v" data-v="ore"></span></div>`;
+      if (isDepot) {
+        html += `<div class="sect">Depot</div><div class="hintline">Robots docked here unload cargo and refuel (${R.orePerDv} ore per Δv).</div>
+          <button class="wide ${canBuild ? '' : 'disabled'}" data-act="build" data-id="${b.id}" ${canBuild ? '' : 'disabled'}>⚙ Build a robot (${R.shipCost} ore)</button>`;
+      } else if (dep) {
+        html += `<div class="hintline">Dock a robot here to mine.</div>`;
+      }
+      this.card.innerHTML = html;
+    }
+    const star = a.world.bodies[a.world.massive[0]];
+    if (star && b !== star) {
+      const el = elements(a.settings.config.G * star.mass, b.x - star.x, b.y - star.y, b.vx - star.vx, b.vy - star.vy);
+      if (el.a > 0 && el.e < 1) {
+        const T = period(a.settings.config.G * star.mass, el.a);
+        const rh = b.mass > 0 ? hill(el.a, el.e, b.mass, star.mass) : 0;
+        this.set('orbit', `a ${el.a.toFixed(0)} · e ${el.e.toFixed(2)} · year ${T.toFixed(0)}s${rh ? ` · pull zone ${rh.toFixed(1)}` : ''}`);
+      } else this.set('orbit', '');
+    } else this.set('orbit', '');
+    if (dep) {
+      this.set('ore', dep.ore.toFixed(0));
+      this.set('orew', `${Math.min(100, (dep.ore / Math.max(1, dep.initial)) * 100).toFixed(1)}%`);
+    }
+  }
+
+  private updateGoal() {
+    const a = this.app;
+    const g = a.game;
+    if (!g.goal || this.goalShown === -3) return;
+    const failed = g.goal.time > 0 && g.doneStep < 0 && a.world.step / STEPS_PER_SEC > g.goal.time;
+    const state = g.doneStep >= 0 ? g.doneStep : failed ? -2 : -1;
+    if (state === this.goalShown) return;
+    this.goalShown = state;
+    if (state === -1) { this.overlay.classList.add('hidden'); return; }
+    const robots = g.ships.length;
+    const fuel = g.fuelBought;
+    this.overlay.innerHTML = state >= 0 ? `
+      <div class="panel glass">
+        <div class="big">Goal reached</div>
+        <div class="line">${g.goal.ore} ore delivered in <b>${fmtTime(state / STEPS_PER_SEC)}</b></div>
+        <div class="line dim">${robots} robot${robots === 1 ? '' : 's'} · ${g.routes.length} route${g.routes.length === 1 ? '' : 's'} · ${fuel.toFixed(0)} Δv bought</div>
+        <div class="btns"><button data-act="dismiss">keep playing</button><button data-act="restart">play again</button></div>
+      </div>` : `
+      <div class="panel glass">
+        <div class="big">Out of time</div>
+        <div class="line">${g.delivered.toFixed(0)} / ${g.goal.ore} ore delivered</div>
+        <div class="line dim">Hold ⟲ to rewind and try a different plan.</div>
+        <div class="btns"><button data-act="dismiss">keep playing</button><button data-act="restart">restart</button></div>
+      </div>`;
+    this.overlay.classList.remove('hidden');
+    if (state >= 0) a.paused = true;
+  }
+
+  showHelp() {
+    this.overlay.innerHTML = `
+      <div class="panel glass help">
+        <div class="big">slingbase</div>
+        <div class="line dim">You are the planning AI. Teach robot ships orbital routes; they repeat them for you.</div>
+        <table>
+          <tr><td>Drag from a robot</td><td>aim a burn (slingshot: pull back, like a catapult). The dotted line is the future. Release to commit; drag back onto the robot to cancel.</td></tr>
+          <tr><td>Tap a body</td><td>with a robot selected: target it. Docking happens at the closest approach inside the dashed capture ring, paying the relative speed in fuel.</td></tr>
+          <tr><td>Double-tap</td><td>follow a body (reference frame). Double-tap space to return.</td></tr>
+          <tr><td>Drag / wheel / pinch</td><td>pan and zoom</td></tr>
+          <tr><td>Space · [ ] · R · Z</td><td>pause · slower/faster · hold to rewind · undo</td></tr>
+          <tr><td>Tab · F · H · G</td><td>next robot · follow · home view · tuning panel</td></tr>
+        </table>
+        <div class="line"><b>Logistics:</b> docked at a body with ore, robots mine. At a depot (amber ring) they unload and refuel, paid in ore. <b>Teach a route</b>: fly a robot by hand from one body to another — it remembers the burns and the planets' alignment, and on autopilot repeats the trip whenever the alignment comes round again.</div>
+        <div class="btns"><button data-act="dismiss">got it</button></div>
+      </div>`;
+    this.overlay.classList.remove('hidden');
+    this.goalShown = -3;
+  }
+
+  // ---------------------------------------------------------------- input
+
+  private change(e: Event) {
+    const t = e.target as HTMLSelectElement;
+    if (t.dataset.act === 'scenario') this.hooks.onScenario?.(t.value);
+  }
+
+  private click(e: Event) {
+    const t = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
+    if (!t || t.tagName === 'SELECT') return;
+    const a = this.app;
+    const id = Number(t.dataset.id ?? -1);
+    const sel = a.selected;
+    switch (t.dataset.act) {
+      case 'pause': a.togglePause(); break;
+      case 'faster': a.faster(); break;
+      case 'slower': a.slower(); break;
+      case 'undo': a.undo(); break;
+      case 'frame': a.setFrame(-1); break;
+      case 'follow': a.setFrame(a.frame === id ? -1 : id); break;
+      case 'untarget': a.setTarget(sel, a.targetOf(sel)); break;
+      case 'teach': a.action({ kind: 'teach', ship: sel }); this.hint('Teaching: drag from the robot to launch. Target the destination, fly there and dock.', 7); break;
+      case 'cancelTeach': a.action({ kind: 'cancelTeach', ship: sel }); break;
+      case 'auto': { const s = a.rules.ship(a.game, sel); if (s) a.action({ kind: 'auto', ship: sel, on: !s.auto }); break; }
+      case 'clearOrders': a.action({ kind: 'clearOrders', ship: sel }); break;
+      case 'addOrder': a.action({ kind: 'addOrder', ship: sel, route: id }); break;
+      case 'deleteRoute': a.action({ kind: 'deleteRoute', route: id }); break;
+      case 'depot': a.action({ kind: 'depot', ship: sel }); break;
+      case 'build': a.action({ kind: 'build', depot: id }); break;
+      case 'restart': this.hooks.onRestart?.(); break;
+      case 'panel': this.hooks.onPanel?.(); break;
+      case 'sound': this.hooks.onSound?.(); break;
+      case 'help': this.showHelp(); break;
+      case 'dismiss': this.overlay.classList.add('hidden'); if (this.goalShown === -3) this.goalShown = -1; else a.paused = false; break;
+      default: return;
+    }
+    this.cardKey = '';
+    this.barKey = '';
+  }
+}
