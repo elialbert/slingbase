@@ -563,6 +563,9 @@ export class World {
           const hb = bs[h];
           const d = Math.hypot(sb.x - hb.x, sb.y - hb.y);
           if (d > (hb.radius + sb.radius) * 1.5 && d > this.captureRadius(hb) * 1.05) sb.departing = -1;
+          // A launch too weak to climb out falls back: once coasting inward, the host is solid again
+          // (otherwise the ship would tunnel through the point mass and get flung out for free).
+          else if ((sb.x - hb.x) * (sb.vx - hb.vx) + (sb.y - hb.y) * (sb.vy - hb.vy) < 0 && !this.burns.some((q) => q.ship === sb.id)) sb.departing = -1;
         }
       }
 

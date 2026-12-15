@@ -124,7 +124,7 @@ export class Hud {
     const a = this.app;
     const g = a.game;
     const logistics = a.built.mode === 'logistics';
-    const key = `${a.settings.scenario}:${logistics}:${!!g.goal}:${g.goal?.time ?? 0}`;
+    const key = `${a.settings.scenario}:${logistics}:${!!g.goal}:${g.goal?.time ?? 0}:${!!g.puzzle}`;
     if (key !== this.topKey) {
       this.topKey = key;
       const opts = SCENARIOS.map((s) => `<option value="${s.key}" ${s.key === a.settings.scenario ? 'selected' : ''}>${esc(s.label)}</option>`).join('');
@@ -133,7 +133,9 @@ export class Hud {
         <select data-act="scenario">${opts}</select>
         <button class="small" data-act="restart" title="Restart scenario">↺</button>
         <div class="stats">
-          ${logistics ? `<div class="stat"><span class="k">ore</span><span class="v gold" data-v="stock"></span></div>
+          ${g.puzzle ? `<div class="stat"><span class="k">Δv spent</span><span class="v gold" data-v="spent"></span></div>
+          <div class="stat"><span class="k">medals</span><span class="v medals">🥇 ${g.puzzle.medals[0]} · 🥈 ${g.puzzle.medals[1]} · 🥉 ${g.puzzle.medals[2]}</span></div>
+          ${g.puzzle.targets.length > 1 ? `<div class="stat"><span class="k">reached</span><span class="v" data-v="visited"></span></div>` : ''}` : logistics ? `<div class="stat"><span class="k">ore</span><span class="v gold" data-v="stock"></span></div>
           <div class="stat"><span class="k">delivered</span><span class="v" data-v="delivered"></span></div>
           <div class="stat"><span class="k">robots</span><span class="v" data-v="robots"></span></div>` : ''}
           <div class="stat"><span class="k">time</span><span class="v" data-v="time"></span></div>
@@ -141,6 +143,10 @@ export class Hud {
         ${g.goal ? `<div class="goalbar"><div class="fill" data-w="goalw"></div></div>` : ''}`;
     }
     const t = a.world.step / STEPS_PER_SEC;
+    if (g.puzzle) {
+      this.set('spent', (g.doneStep >= 0 ? g.score : a.rules.fuelSpent(g, a.world)).toFixed(1));
+      this.set('visited', `${g.visited.length} / ${g.puzzle.targets.length}`);
+    }
     this.set('stock', g.stock.toFixed(0));
     this.set('delivered', g.goal ? `${g.delivered.toFixed(0)} / ${g.goal.ore}` : g.delivered.toFixed(0));
     this.set('robots', String(a.world.ships.length));
@@ -211,7 +217,7 @@ export class Hud {
     const g = a.game;
     const R = a.settings.rules;
     const s = a.rules.ship(g, b.id);
-    const logistics = a.built.mode === 'logistics' && !!s;
+    const logistics = a.built.mode === 'logistics' && !!s && !g.puzzle;
     const docked = !!b.attach && b.attach.mode === AttachMode.Dock;
     const crashed = b.attach?.mode === AttachMode.Crash;
     const host = docked ? b.attach!.host : -1;
@@ -263,7 +269,7 @@ export class Hud {
     }
     this.set('status', this.status(b, s));
     if (finiteFuel) {
-      const tank = logistics ? R.tank : Math.max(R.tank * 3, b.fuel);
+      const tank = g.puzzle ? g.fuel0 : logistics ? R.tank : Math.max(R.tank * 3, b.fuel);
       this.set('fuel', b.fuel.toFixed(1));
       this.set('fuelw', `${Math.min(100, (b.fuel / tank) * 100).toFixed(1)}%`);
     }
@@ -334,6 +340,7 @@ export class Hud {
     }
     const g = a.game;
     if (g.doneStep >= 0) return '';
+    if (g.puzzle) return this.puzzleCoach();
     const ships = g.ships;
     if (!ships.length) return '';
     const routes = g.routes.length;
@@ -361,9 +368,9 @@ export class Hud {
       const dep = a.rules.deposit(g, host);
       const isDepot = a.rules.isDepot(g, host);
       if (!isDepot && dep && dep.ore > 0 && s.cargo < a.settings.rules.cargoCap - 0.01) return `Mining ${a.look(host).name}… (cargo fills on its own; + speeds time up)`;
-      if (!isDepot && s.cargo > 0 && tgt < 0) return 'Cargo loaded. Tap Tide (the depot) to target it, then drag to fly home.';
       if (isDepot && s.cargo > 0) return 'Unloading…';
-      if (s.auto) return `${s.name} waits for the planets to line up like they did when you taught the route.`;
+      if (s.auto) return `${s.name} is on autopilot: it rides to its launch pad and waits for the planets to line up like when you taught the route.`;
+      if (!isDepot && s.cargo > 0 && tgt < 0) return 'Cargo loaded. Tap Tide (the depot) to target it, then drag to fly home.';
       if (s.orders.length >= 2) return 'Turn on autopilot: the robot repeats its orders whenever the alignment comes back.';
       if (routes === 0 && g.delivered === 0 && tgt < 0) return 'Tap the Moon (beside Atlas) or a gold trojan rock to target it. Zoom out to find them.';
       if (routes === 0 && g.delivered > 0 && tgt < 0) return `Now automate it: press “Teach a route” and fly the trip again.`;
@@ -376,6 +383,31 @@ export class Hud {
     if (rs.some((r) => r.kind === 'collision')) return '✕ On course to crash! Drag from the robot to correct, or hold ⟲ to rewind.';
     if (tgt < 0) return 'Tap a body to target it: the preview then shows how close you pass.';
     return 'Correct course mid-flight: small drags near closest approach work best.';
+  }
+
+  private puzzleCoach(): string {
+    const a = this.app;
+    const g = a.game;
+    const P = g.puzzle!;
+    const selB = a.selected >= 0 ? a.world.body(a.selected) : undefined;
+    if (!selB || selB.kind !== Kind.Ship) return `Tap ${g.ships[0]?.name ?? 'your robot'}. ${P.brief.replace(/^Puzzle: /, '')}`;
+    if (selB.attach?.mode === AttachMode.Crash) return 'Crashed. Hold ⟲ (or R) to rewind, or ↶ to undo.';
+    if (a.aim) {
+      const rs = a.aimReadouts;
+      if (rs.some((r) => r.kind === 'dock')) return '✓ This burn docks — release to commit.';
+      if (rs.some((r) => r.kind === 'collision')) return '✕ That path crashes.';
+      return P.kind === 'escape' ? 'Escape is cheapest along your orbit (prograde) — and timing with a planet can help.' : 'Waiting for a better alignment (+ speeds time up) often costs less than a big burn.';
+    }
+    const tgt = a.targetOf(selB.id);
+    if (P.kind === 'reach') {
+      const left = P.targets.filter((t) => !g.visited.includes(t));
+      if (left.length && !left.includes(tgt)) return `Tap ${a.look(left[0]).name} to target it, then drag from the robot to aim.`;
+      if (selB.attach) return 'Drag from the robot to aim. Fewer, smaller burns score better medals.';
+      const rs = a.coastReadouts;
+      if (rs.some((r) => r.kind === 'dock')) return '✓ On course to dock. Press + to speed time up.';
+      return 'Small corrections near closest approach are cheap. ⌖ can find one for you.';
+    }
+    return selB.attach ? 'Drag from the robot to aim — prograde is cheapest.' : 'Coasting outward… speed up time with + to see if you make it.';
   }
 
   correct() {
@@ -399,6 +431,7 @@ export class Hud {
   private updateGoal() {
     const a = this.app;
     const g = a.game;
+    if (g.puzzle && this.goalShown !== -3) { this.updatePuzzle(); return; }
     if (!g.goal || this.goalShown === -3) return;
     const failed = g.goal.time > 0 && g.doneStep < 0 && a.world.step / STEPS_PER_SEC > g.goal.time;
     const state = g.doneStep >= 0 ? g.doneStep : failed ? -2 : -1;
@@ -422,6 +455,29 @@ export class Hud {
       </div>`;
     this.overlay.classList.remove('hidden');
     if (state >= 0) a.paused = true;
+  }
+
+  private updatePuzzle() {
+    const a = this.app;
+    const g = a.game;
+    const P = g.puzzle!;
+    const state = g.doneStep;
+    if (state === this.goalShown) return;
+    this.goalShown = state;
+    if (state < 0) { this.overlay.classList.add('hidden'); return; }
+    const m = P.medals;
+    const medal = g.score <= m[0] ? ['🥇', 'Gold'] : g.score <= m[1] ? ['🥈', 'Silver'] : g.score <= m[2] ? ['🥉', 'Bronze'] : ['·', 'Solved'];
+    const next = g.score > m[0] ? `<div class="line dim">${g.score <= m[1] ? 'Gold' : g.score <= m[2] ? 'Silver' : 'Bronze'} needs Δv ≤ ${g.score <= m[1] ? m[0] : g.score <= m[2] ? m[1] : m[2]}. Rewind and find a cheaper line.</div>` : '<div class="line dim">Nicely flown.</div>';
+    this.overlay.innerHTML = `
+      <div class="panel glass">
+        <div class="medal">${medal[0]}</div>
+        <div class="big">${medal[1]}</div>
+        <div class="line">Δv spent <b>${g.score.toFixed(1)}</b> · time ${fmtTime(state / STEPS_PER_SEC)}</div>
+        ${next}
+        <div class="btns"><button data-act="dismiss">keep playing</button><button data-act="restart">try again</button></div>
+      </div>`;
+    this.overlay.classList.remove('hidden');
+    a.paused = true;
   }
 
   showHelp() {

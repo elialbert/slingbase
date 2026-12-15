@@ -101,6 +101,7 @@ for (const m of ['simulateRoute', 'correction'] as const) {
   const f = (game as any)[m].bind(game);
   (game as any)[m] = (...a: unknown[]) => { const t = performance.now(); const r = f(...a); const p = (prof[m] ??= [0, 0]); p[0]++; p[1] += performance.now() - t; return r; };
 }
+if (process.env.DUMP) { console.log('ROUTES', JSON.stringify(S.game.routes)); process.exit(0); }
 S.commitAction({ kind: 'auto', ship: SHIP, on: true });
 const t0 = Date.now();
 let lastNote = 0;

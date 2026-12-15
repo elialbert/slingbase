@@ -5,7 +5,7 @@
 import { defaultConfig, type Config } from '../sim/config';
 import { circular, elliptical, trueFromMean } from '../sim/kepler';
 import { AttachMode, makeMassive, makeRock, makeShip, World, type Body } from '../sim/world';
-import { newShipState, robotName, type GameState, type Rules } from './rules';
+import { newShipState, robotName, type GameState, type Puzzle, type Route, type Rules } from './rules';
 
 export type Role = 'star' | 'planet' | 'moon' | 'ship' | 'rock';
 
@@ -61,7 +61,7 @@ function prng(seed: number) {
 }
 
 function emptyGame(): GameState {
-  return { stock: 0, delivered: 0, depots: [], deposits: [], ships: [], routes: [], nextRouteId: 1, nextShipId: 100, fuelBought: 0, goal: null, doneStep: -1, notes: [] };
+  return { stock: 0, delivered: 0, depots: [], deposits: [], ships: [], routes: [], nextRouteId: 1, nextShipId: 100, fuelBought: 0, goal: null, doneStep: -1, puzzle: null, visited: [], fuel0: 0, score: 0, notes: [] };
 }
 
 // ---------------------------------------------------------------- Phase 1
@@ -221,7 +221,8 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
     game.nextShipId = 100;
   } else {
     // Logistics: one robot parked at the Tide depot.
-    game.depots.push(3);
+    const puzzle = PUZZLES[level];
+    if (!puzzle) game.depots.push(3);
     game.stock = p.startStock;
     const ang = 0.8, dist = 1.1 * k * 1.6;
     const ox = Math.cos(ang) * dist, oy = Math.sin(ang) * dist;
@@ -231,7 +232,43 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
     game.ships.push(newShipState(100, robotName(0)));
     game.nextShipId = 101;
     startExtent = 230;
-    if (level === 'haul') {
+    if (puzzle) {
+      game.stock = 0;
+      game.puzzle = puzzle;
+      ship.fuel = puzzle.tank;
+      game.fuel0 = puzzle.tank;
+      hint = puzzle.brief;
+    } else if (level === 'demo') {
+      // A running company (vision §6 "aquarium"): routes taught by scripts/loop.ts, robots on autopilot.
+      game.routes = DEMO_ROUTES.map((r) => ({ ...r, legs: r.legs.map((l) => ({ ...l })) }));
+      game.nextRouteId = 1 + Math.max(...game.routes.map((r) => r.id));
+      const crew: { from: number; orders: number[]; idx: number }[] = [
+        { from: 3, orders: [1, 2], idx: 0 },
+        { from: 1001, orders: [1, 2], idx: 1 },
+        { from: 3, orders: [3, 4], idx: 0 },
+        { from: 1003, orders: [3, 4], idx: 1 },
+      ];
+      game.ships.length = 0;
+      bodies.pop();
+      crew.forEach((c, i) => {
+        const id = 100 + i;
+        const host = bodies.find((x) => x.id === c.from)!;
+        const hx = c.from === 3 ? ox : 1.5, hy = c.from === 3 ? oy : 0;
+        const sb = makeShip(id, host.x + hx, host.y + hy, host.vx, host.vy, 0.2, rules.tank);
+        sb.attach = { host: c.from, mode: AttachMode.Dock, step: 0, ox: hx, oy: hy };
+        bodies.push(sb);
+        const st = newShipState(id, robotName(i));
+        st.orders = c.orders.slice();
+        st.orderIdx = c.idx;
+        st.auto = true;
+        if (c.from !== 3) st.cargo = rules.cargoCap;
+        game.ships.push(st);
+      });
+      game.nextShipId = 100 + crew.length;
+      for (const d of game.deposits) if (DEMO_ROUTES.some((r) => r.to === d.body)) { d.ore = d.initial = 400; }
+      game.stock = 20;
+      hint = 'A running company: robots fly taught routes on autopilot. Speed time up and watch — or build more.';
+    } else if (level === 'haul') {
       game.goal = { ore: p.goalOre, time: p.goalTime };
       hint = 'Fly to the Moon or a trojan, mine, bring the ore home to Tide.';
     } else if (level === 'company') {
@@ -246,10 +283,29 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
   return { world: new World(bodies, cfg), game, looks, extent: 1150, startExtent, focus, hint, mode };
 }
 
+/** Routes learned by scripts/loop.ts (DUMP=1 npx tsx scripts/loop.ts <trojan>). */
+const DEMO_ROUTES: Route[] = [
+  { id: 1, from: 3, to: 1001, phase: 1.1273363773191967, legs: [{ at: 0, pro: 9.000000000000002, rad: 0 }, { at: 2311, pro: -0.5477539263051289, rad: -0.026593981955925924 }], flight: 6601, dv: 15.391955660411128, pad: { ang: -2.0674541202285472, r: 1.76 } },
+  { id: 2, from: 1001, to: 3, phase: 2.668329504211083, legs: [{ at: 0, pro: -3.999999999999999, rad: 0 }], flight: 4768, dv: 11.439005911112943, pad: { ang: -0.4042948417423351, r: 0.6631197181585978 } },
+  { id: 3, from: 3, to: 1003, phase: 1.6175928217885147, legs: [{ at: 0, pro: 8, rad: 0 }, { at: 1303, pro: 1.456907944336523, rad: -2.1658218615035914 }], flight: 3681, dv: 16.421869224729193, pad: { ang: -1.3715766282685058, r: 1.76 } },
+  { id: 4, from: 1003, to: 3, phase: 2.8021754378068593, legs: [{ at: 0, pro: -4.000000000000002, rad: 0 }], flight: 4724, dv: 11.443441975517331, pad: { ang: 1.748114289831184, r: 0.06311300494217333 } },
+];
+
+/** Daily-puzzle levels (vision §8): same system, one robot at Tide, a fixed tank, no depots. */
+export const PUZZLES: Record<string, Puzzle & { tank: number }> = {
+  'p-pell': { kind: 'reach', targets: [8], radius: 0, tank: 40, medals: [17, 21, 28], brief: 'Puzzle: dock at Pell, the far blush-pink planet, on as little Δv as you can.' },
+  'p-escape': { kind: 'escape', targets: [], radius: 1500, tank: 30, medals: [9.5, 11, 14], brief: 'Puzzle: leave the system — get 1500 units from the star — on as little Δv as you can.' },
+  'p-tour': { kind: 'reach', targets: [1000, 1002, 1004], radius: 0, tank: 60, medals: [32, 38, 46], brief: 'Puzzle: dock at all three L4 trojans (ahead of Atlas), in any order.' },
+};
+
 export const SCENARIOS: { key: string; label: string }[] = [
   { key: 'haul', label: 'Logistics · First haul' },
   { key: 'company', label: 'Logistics · Company (1 h)' },
   { key: 'freeplay', label: 'Logistics · Free play' },
+  { key: 'demo', label: 'Logistics · Running company (demo)' },
+  { key: 'p-pell', label: 'Puzzle · Reach Pell' },
+  { key: 'p-escape', label: 'Puzzle · Escape the star' },
+  { key: 'p-tour', label: 'Puzzle · Trojan tour' },
   { key: 'v2', label: 'Sandbox · System v2' },
   { key: 'phase1', label: 'Sandbox · Phase 1 (iOS)' },
 ];
@@ -264,6 +320,10 @@ export function build(key: string, cfg: Config, p: ScenarioParams, rules: Rules)
       return system2(cfg, p, rules, 'sandbox', '');
     case 'company':
     case 'freeplay':
+    case 'demo':
+    case 'p-pell':
+    case 'p-escape':
+    case 'p-tour':
     case 'haul':
     default:
       return system2(cfg, p, rules, 'logistics', key);

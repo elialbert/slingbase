@@ -293,7 +293,41 @@ export class Renderer {
       }
       g.restore();
     }
+    // Puzzle markers: the escape line, and beacons on targets not yet reached.
+    const P = game.puzzle;
+    if (P && P.kind === 'escape') {
+      const st = a.world.body(1);
+      if (st) {
+        const [x, y] = this.V(...a.posOf(st), ox, oy);
+        g.save();
+        g.setLineDash([10, 8]);
+        g.lineDashOffset = -t * 12;
+        g.strokeStyle = css(GREEN, 0.5);
+        g.lineWidth = 1.5;
+        g.beginPath(); g.arc(x, y, P.radius * a.zoom, 0, Math.PI * 2); g.stroke();
+        g.restore();
+      }
+    }
+    if (P && P.kind === 'reach') {
+      for (const id of P.targets) {
+        const b = a.world.body(id);
+        if (!b) continue;
+        const done = game.visited.includes(id);
+        const [x, y] = this.V(...a.posOf(b), ox, oy);
+        const r = a.drawRadius(b) + 9 + (done ? 0 : 3 * Math.sin(t * 3));
+        g.strokeStyle = css(done ? GREEN : GOLD, done ? 0.7 : 0.85);
+        g.lineWidth = 2;
+        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
+        if (done) {
+          g.fillStyle = css(GREEN, 0.9);
+          g.font = '600 11px system-ui, sans-serif';
+          g.textAlign = 'center';
+          g.fillText('✓', x, y - r - 4);
+        }
+      }
+    }
     for (const d of game.deposits) {
+      if (P) break; // no mining in puzzles
       const b = a.world.body(d.body);
       if (!b || d.ore <= 0) continue;
       if (b.kind === Kind.Rock) continue; // drawn with the rock

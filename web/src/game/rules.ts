@@ -72,13 +72,19 @@ export interface Route {
   id: number;
   from: number;
   to: number;
-  /** Angle of (to − from) in from's local frame at launch, radians. */
+  /** Relative longitude of `to` from `from` around the primary at launch (phaseOf), radians. */
   phase: number;
   legs: Leg[];
   /** Flight time when taught, steps. */
   flight: number;
   /** Fuel the taught flight used (burns + docking). */
   dv: number;
+  /**
+   * Launch pad: where on the host the ship sat when taught, as an angle from
+   * the host's prograde and a distance. Robots ride to it before launching, so
+   * every launch starts from the same spot in the host's well.
+   */
+  pad?: { ang: number; r: number };
 }
 
 export interface ShipState {
@@ -92,7 +98,7 @@ export interface ShipState {
   /** Autopilot on (follows orders). */
   auto: boolean;
   /** Recording a route: from body and launch step (-1 = not yet launched). */
-  rec: { from: number; launch: number; legs: Leg[]; dv0: number; phases: number[] } | null;
+  rec: { from: number; launch: number; legs: Leg[]; dv0: number; phases: number[]; pad?: { ang: number; r: number } } | null;
   /** Flying a route: route id, launch step, next leg index. */
   fly: { route: number; launch: number; leg: number; fixes: number; spent: number } | null;
   /** Previous wrapped phase error while waiting for a window (for crossing detection). */
@@ -117,6 +123,18 @@ export interface Goal {
   time: number;
 }
 
+/** A daily-puzzle objective (vision §8), built from existing mechanics only. */
+export interface Puzzle {
+  /** reach: dock at every target (any order). escape: get farther than `radius` from the star. */
+  kind: 'reach' | 'escape';
+  targets: number[];
+  radius: number;
+  /** Δv used for gold / silver / bronze (lower is better). */
+  medals: [number, number, number];
+  /** One-line brief shown on start. */
+  brief: string;
+}
+
 export interface GameState {
   stock: number;
   delivered: number;
@@ -129,6 +147,13 @@ export interface GameState {
   fuelBought: number;
   goal: Goal | null;
   doneStep: number;
+  puzzle: Puzzle | null;
+  /** Puzzle targets docked at so far (ids, in order). */
+  visited: number[];
+  /** Sum of the ships' starting fuel (puzzle score = fuel spent). */
+  fuel0: number;
+  /** Puzzle score, set when solved. */
+  score: number;
   /** Things to show/hear (not part of rules). Cleared by the app each frame. */
   notes: { step: number; text: string; kind: 'dock' | 'deliver' | 'build' | 'route' | 'goal' | 'info' }[];
 }
@@ -152,15 +177,19 @@ export function cloneGame(g: GameState): GameState {
     ships: g.ships.map((s) => ({
       ...s,
       orders: s.orders.slice(),
-      rec: s.rec ? { ...s.rec, legs: s.rec.legs.map((l) => ({ ...l })), phases: s.rec.phases.slice() } : null,
+      rec: s.rec ? { ...s.rec, legs: s.rec.legs.map((l) => ({ ...l })), phases: s.rec.phases.slice(), pad: s.rec.pad ? { ...s.rec.pad } : undefined } : null,
       fly: s.fly ? { ...s.fly } : null,
     })),
-    routes: g.routes.map((r) => ({ ...r, legs: r.legs.map((l) => ({ ...l })) })),
+    routes: g.routes.map((r) => ({ ...r, legs: r.legs.map((l) => ({ ...l })), pad: r.pad ? { ...r.pad } : undefined })),
     nextRouteId: g.nextRouteId,
     nextShipId: g.nextShipId,
     fuelBought: g.fuelBought,
     goal: g.goal ? { ...g.goal } : null,
     doneStep: g.doneStep,
+    puzzle: g.puzzle,
+    visited: g.visited.slice(),
+    fuel0: g.fuel0,
+    score: g.score,
     notes: [],
   };
 }
@@ -218,6 +247,12 @@ function lookupPhase(pairs: number[], id: number): number {
   return 0;
 }
 
+/** A docked ship's spot on its host: angle from the host's prograde (velocity) and distance. */
+export function padOf(b: Body, host: Body): { ang: number; r: number } | undefined {
+  if (!b.attach) return undefined;
+  return { ang: wrap(Math.atan2(b.attach.oy, b.attach.ox) - Math.atan2(host.vy, host.vx)), r: Math.hypot(b.attach.ox, b.attach.oy) };
+}
+
 export function wrap(a: number): number {
   while (a > Math.PI) a -= 2 * Math.PI;
   while (a < -Math.PI) a += 2 * Math.PI;
@@ -229,7 +264,7 @@ export function wrap(a: number): number {
 /** Robots check their predicted arrival this often in flight, steps. */
 const FIX_EVERY = 360;
 /** Launch scan cadence, steps. */
-const SCAN_EVERY = 12;
+const SCAN_EVERY = 30;
 
 export class Game {
   constructor(public rules: Rules) {}
@@ -343,6 +378,7 @@ export class Game {
       // Every body's phase in the launch body's frame (id, phase pairs, id order);
       // the destination is only known on arrival.
       const from = w.body(s.rec.from);
+      if (from) s.rec.pad = padOf(b, from);
       if (from) for (const o of w.bodies) if (o.kind !== Kind.Ship && o.id !== from.id) s.rec.phases.push(o.id, phaseOf(w, from, o));
     }
     const f = localFrame(w, b);
@@ -404,6 +440,16 @@ export class Game {
         continue;
       }
       if (!this.readyToLeave(g, w, s, b)) { s.prevPhaseErr = NaN; continue; }
+      // Ride to the route's launch pad (same spot relative to the host's prograde as when taught).
+      if (route.pad) {
+        const h = w.body(b.attach.host);
+        if (h) {
+          const a = Math.atan2(h.vy, h.vx) + route.pad.ang;
+          b.attach.ox = Math.cos(a) * route.pad.r;
+          b.attach.oy = Math.sin(a) * route.pad.r;
+          b.x = h.x + b.attach.ox; b.y = h.y + b.attach.oy;
+        }
+      }
       if (b.fuel < route.dv * 1.02 + 0.5) continue; // wait for fuel
       const from = w.body(route.from), to = w.body(route.to);
       if (!from || !to) continue;
@@ -424,7 +470,6 @@ export class Game {
         const cadence = Number.isFinite(s.prevMiss) && s.prevMiss < 3 * R.launchMiss ? SCAN_EVERY : SCAN_EVERY * 6;
         if (w.step % cadence !== 0) continue;
         const miss = this.simulateRoute(w, s.id, route);
-        if (typeof process !== "undefined" && process.env?.SCAN) console.log("scan", w.step / 120, (err * 180 / Math.PI).toFixed(1), miss.toFixed(2));
         const prev = s.prevMiss;
         s.prevMiss = miss;
         go = Number.isFinite(prev) && miss > prev && prev < R.launchMiss;
@@ -587,6 +632,7 @@ export class Game {
             legs: s.rec.legs,
             flight: w.step - s.rec.launch,
             dv: s.rec.dv0 - b.fuel,
+            pad: s.rec.pad,
           };
           g.routes.push(route);
           s.orders.push(route.id);
@@ -631,10 +677,44 @@ export class Game {
         }
       }
     }
+    if (g.puzzle && g.doneStep < 0) this.checkPuzzle(g, w, events, from);
     if (g.goal && g.doneStep < 0 && g.delivered >= g.goal.ore) {
       g.doneStep = w.step;
       g.notes.push({ step: w.step, text: 'Goal reached', kind: 'goal' });
     }
     return out;
+  }
+
+  /** Fuel spent by all ships so far. */
+  fuelSpent(g: GameState, w: World): number {
+    let f = 0;
+    for (const s of g.ships) { const b = w.body(s.id); if (b) f += b.fuel; }
+    return g.fuel0 - f;
+  }
+
+  private checkPuzzle(g: GameState, w: World, events: SimEvent[], from: number) {
+    const P = g.puzzle!;
+    let solved = false;
+    if (P.kind === 'reach') {
+      for (let e = from; e < events.length; e++) {
+        const ev = events[e];
+        if (ev.type === 'docked' && P.targets.includes(ev.body) && !g.visited.includes(ev.body)) {
+          g.visited.push(ev.body);
+          if (g.visited.length < P.targets.length) g.notes.push({ step: w.step, text: `${g.visited.length} / ${P.targets.length} reached`, kind: 'route' });
+        }
+      }
+      solved = P.targets.every((t) => g.visited.includes(t));
+    } else {
+      const p = primaryOf(w);
+      for (const s of g.ships) {
+        const b = w.body(s.id);
+        if (b && !b.attach && Math.hypot(b.x - p.x, b.y - p.y) > P.radius) solved = true;
+      }
+    }
+    if (solved) {
+      g.doneStep = w.step;
+      g.score = this.fuelSpent(g, w);
+      g.notes.push({ step: w.step, text: 'Puzzle solved', kind: 'goal' });
+    }
   }
 }

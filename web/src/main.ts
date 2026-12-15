@@ -9,7 +9,10 @@ import { decodeSettings } from './app/tuning';
 import { Kind } from './sim/world';
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
-const settings = decodeSettings(new URLSearchParams(location.search).get('p'));
+const query = new URLSearchParams(location.search);
+const settings = decodeSettings(query.get('p'));
+// ?s=<scenario key> — short links (e.g. ?s=p-escape for a puzzle).
+if (query.get('s')) settings.scenario = query.get('s')!;
 const app = new App(settings);
 const renderer = new Renderer(canvas, app);
 const sound = new Sound();

@@ -81,6 +81,10 @@ export class Panel {
     const au = gui.addFolder('Autopilot');
     live(au, s.rules, 'windowDeg', 0.1, 20, 0.1).name('launch window °');
     live(au, s.rules, 'ignoreWindows').name('ignore alignment');
+    live(au, s.rules, 'simulateLaunch').name('simulate before launch');
+    live(au, s.rules, 'scanDeg', 1, 90, 1).name('scan window ±°');
+    live(au, s.rules, 'launchMiss', 1, 120, 1).name('launch if miss <');
+    live(au, s.rules, 'correctionBudget', 0, 30, 0.5).name('in-flight correction Δv');
 
     // View (§5, reference frames).
     const vw = gui.addFolder('View');
