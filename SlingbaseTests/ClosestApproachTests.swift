@@ -108,6 +108,52 @@ struct ClosestApproachTests {
         #expect(try zone(DemoSystem.star) == 10 * DemoSystem.starRadius)
     }
 
+    @Test func hillRadiusFollowsTheCurrentSeparationNotThePeriapsis() throws {
+        // A body on an eccentric orbit, away from periapsis: r_H uses the
+        // current distance r (0012), so it is 2× at 2× the distance.
+        func hill(at x: Double) throws -> Double {
+            let w = try World(bodies: [
+                .massive(id: BodyID(1), position: .zero, mass: 3_000, radius: 5, pinned: true),
+                .massive(id: BodyID(2), position: Vec2(x, 0), velocity: Vec2(0, 1), mass: 1, radius: 0.1)])
+            return try #require(ClosestApproach.hillRadius(ofBodyAt: 1, in: w))
+        }
+        let expected = 10 * Foundation.cbrt(1.0 / 9_000)   // r (m/3M)^(1/3) at r = 10
+        #expect(abs(try hill(at: 10) - expected) < 1e-12)
+        #expect(abs(try hill(at: 25) - 2.5 * expected) < 1e-12)
+    }
+
+    @Test func minimaInsideASegmentAreFound() {
+        let zero = [Vec2](repeating: .zero, count: 3)
+        func find(_ ship: [Vec2]) -> [Approach] {
+            ClosestApproach.find(steps: [0, 6, 12], ship: ship, subjects: [.init(id: Self.near, zone: 10, positions: zero)])
+        }
+        // Passes over the body inside the first segment, never sampled near it.
+        let pass = find([Vec2(-2, 1), Vec2(2, 1), Vec2(3, 1)])
+        #expect(pass.count == 1)
+        #expect(pass.first.map { abs($0.distance - 1) < 1e-12 && $0.index == 0 && abs($0.fraction - 0.5) < 1e-12 } == true)
+        // Goes in and back out: two minima, one in each segment.
+        let there = find([Vec2(-2, 1), Vec2(1, 1), Vec2(-2, 1)])
+        #expect(there.map(\.index) == [0, 1])
+        #expect(there.allSatisfy { abs($0.distance - 1) < 1e-12 })
+        // A minimum on a sample is reported once, not by both its segments.
+        let onSample = find([Vec2(-2, 1), Vec2(0, 1), Vec2(2, 1)])
+        #expect(onSample.count == 1 && onSample[0].distance == 1)
+        // Still closing in at the last sample, or already receding at the first: none.
+        #expect(find([Vec2(5, 0), Vec2(3, 0), Vec2(1, 0)]).isEmpty)
+        #expect(find([Vec2(1, 0), Vec2(3, 0), Vec2(5, 0)]).isEmpty)
+        // A flat stretch (a ship sitting still) is not an approach.
+        #expect(find([Vec2(2, 0), Vec2(2, 0), Vec2(2, 0)]).isEmpty)
+    }
+
+    @Test func readoutNamesTheLabelledEncounterEvenWhenFadedByZoom() throws {
+        let r = try Self.result(try Self.world(offset: 4))
+        let a = try #require(r.approaches.first)
+        let expected = "Closest approach: Rock, " + String(format: "%.1f", a.distance) + " radii"
+        #expect(Self.draw(r).readout == expected)
+        #expect(Self.draw(r, scale: 0.5).readout == expected)   // label faded, readout kept
+        #expect(Self.draw(r, opacity: 0).readout == nil)
+    }
+
     @Test func recomputingGivesTheSameApproaches() throws {
         let w = try Self.world(offset: 4)
         #expect(try Self.result(w).approaches == Self.result(w).approaches)

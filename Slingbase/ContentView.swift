@@ -16,6 +16,8 @@ struct ContentView: View {
     @State private var shipSelected = false
     /// Mirrors `scene.showsAllFutures` (the show-all-futures toggle).
     @State private var showsFutures = false
+    /// The labelled closest approach, read out by VoiceOver as the scene's value.
+    @State private var approachReadout = ""
 
     init() {
         let start = DemoSystem.prewarmed()
@@ -33,6 +35,7 @@ struct ContentView: View {
             .accessibilityHint("Drag to pan, pinch to zoom, tap an object to select it. "
                 + "Double-tap an object to follow it; double-tap empty space to return to the star. "
                 + "Drag from a selected ship to aim a thrust; lift to fire.")
+            .accessibilityValue(approachReadout)
             .accessibilityAddTraits(.allowsDirectInteraction)
             .overlay(alignment: .trailing) { TimeControlsView(model: time) }
             .overlay(alignment: .bottomLeading) {
@@ -54,6 +57,7 @@ struct ContentView: View {
                     shipSelected = id.map { time.clock.world.body($0)?.isShip == true } ?? false
                 }
                 scene.onFuturesChange = { showsFutures = $0 }
+                scene.onApproachReadout = { approachReadout = $0 ?? "" }
                 showsFutures = scene.showsAllFutures
                 shipSelected = scene.selectedID.map { time.clock.world.body($0)?.isShip == true } ?? false
             }

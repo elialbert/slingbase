@@ -40,11 +40,11 @@ enum ClosestApproach {
         let positions: [Vec2]
     }
 
-    /// The Hill radius r_H = q·(m / 3M)^(1/3) of massive body `index`, q =
-    /// a(1 − e) its periapsis about its primary (the 0012 convention), from
-    /// its state in `world`. The primary is the heavier massive body with
-    /// the strongest pull on it. nil for a pinned body or one with no
-    /// heavier body to orbit.
+    /// The instantaneous Hill radius r_H = r·(m / 3M)^(1/3) of massive body
+    /// `index`, r its current distance to its primary (the 0012 convention:
+    /// it breathes on an eccentric orbit). The primary is the heavier massive
+    /// body with the strongest pull on it. nil for a pinned body or one with
+    /// no heavier body to orbit.
     static func hillRadius(ofBodyAt index: Int, in world: World) -> Double? {
         let b = world.bodies[index]
         guard b.kind == .massive, !b.pinned else { return nil }
@@ -57,21 +57,9 @@ enum ClosestApproach {
             if pull > strongest { strongest = pull; primary = other }
         }
         guard let primary else { return nil }
-        let mu = world.config.gravitationalConstant * primary.mass
-        let r = b.position - primary.position
-        let v = b.velocity - primary.velocity
-        let rLen = r.length
-        guard mu > 0, rLen > 0 else { return nil }
-        let energy = v.lengthSquared / 2 - mu / rLen
-        let h = r.cross(v)
-        let e = max(0, 1 + 2 * energy * h * h / (mu * mu)).squareRoot()
-        let q: Double
-        if energy < 0 {
-            q = (-mu / (2 * energy)) * (1 - e)   // a(1 − e)
-        } else {
-            q = h * h / (mu * (1 + e))           // parabolic or hyperbolic periapsis
-        }
-        let hill = q * Foundation.cbrt(b.mass / (3 * primary.mass))
+        let rLen = (b.position - primary.position).length
+        guard rLen > 0 else { return nil }
+        let hill = rLen * Foundation.cbrt(b.mass / (3 * primary.mass))
         return hill.isFinite && hill > 0 ? hill : nil
     }
 
@@ -87,26 +75,35 @@ enum ClosestApproach {
     /// (the very segments that are drawn), so a fast flyby that falls
     /// between samples is reported at its true minimum, not at a sample.
     /// A minimum on the first or last sample is not one (the path is still
-    /// closing in, or already receding): no tick.
+    /// closing in, or already receding): no tick, but one inside the first or
+    /// last segment is.
     static func find(steps: [Int], ship: [Vec2], subjects: [Subject]) -> [Approach] {
         let n = min(steps.count, ship.count)
-        guard n >= 3 else { return [] }
+        guard n >= 2 else { return [] }
         var found: [Approach] = []
         for s in subjects where s.positions.count >= n && s.zone > 0 {
             // Sampled distances; a local minimum of these brackets the true one.
-            var d = [Double](repeating: 0, count: n)
-            for k in 0..<n { d[k] = (ship[k] - s.positions[k]).length }
-            for k in 1..<(n - 1) where d[k] < d[k - 1] && d[k] <= d[k + 1] {
-                // Refine in both neighbouring intervals; keep the closer.
-                let before = refine(k - 1, ship: ship, body: s.positions)
-                let after = refine(k, ship: ship, body: s.positions)
-                let best = before.distance <= after.distance ? (k - 1, before) : (k, after)
-                guard best.1.distance < s.zone else { continue }
-                let i = best.0
-                let t = best.1.fraction
+            // Each segment's relative motion is linear, so its distance is
+            // convex: one minimum, interior when its unclamped parameter is
+            // in (0, 1). A sample is a minimum when the segment before it
+            // still falls to its end (parameter ≥ 1) and the one after
+            // rises from its start (≤ 0); that also dedupes a minimum
+            // shared by two segments, and a flat stretch counts once.
+            var raw = [Double](repeating: 0, count: n - 1)
+            for k in 0..<(n - 1) { raw[k] = refine(k, ship: ship, body: s.positions).raw }
+            func add(_ i: Int, _ t: Double, _ distance: Double) {
+                guard distance < s.zone else { return }
                 let step = Double(steps[i]) + Double(steps[i + 1] - steps[i]) * t
-                found.append(Approach(body: s.id, index: i, fraction: t, step: step, distance: best.1.distance,
+                found.append(Approach(body: s.id, index: i, fraction: t, step: step, distance: distance,
                                       position: ship[i] + (ship[i + 1] - ship[i]) * t))
+            }
+            for k in 0..<(n - 1) {
+                if raw[k] > 0, raw[k] < 1 {
+                    add(k, raw[k], refine(k, ship: ship, body: s.positions).distance)
+                }
+                if k >= 1, raw[k - 1] >= 1, raw[k] <= 0 {
+                    add(k, 0, (ship[k] - s.positions[k]).length)
+                }
             }
         }
         found.sort { ($0.step, $0.body) < ($1.step, $1.body) }
@@ -114,12 +111,15 @@ enum ClosestApproach {
     }
 
     /// Minimum of |ship − body| over sample interval `k`, both interpolated linearly.
-    private static func refine(_ k: Int, ship: [Vec2], body: [Vec2]) -> (distance: Double, fraction: Double) {
+    /// `raw` is the unclamped parameter of the line's minimum (0 if the
+    /// relative position doesn't change).
+    private static func refine(_ k: Int, ship: [Vec2], body: [Vec2]) -> (distance: Double, fraction: Double, raw: Double) {
         let r0 = ship[k] - body[k]
         let dr = (ship[k + 1] - body[k + 1]) - r0
         let len2 = dr.lengthSquared
-        let t = len2 > 0 ? min(max(-r0.dot(dr) / len2, 0), 1) : 0
-        return ((r0 + dr * t).length, t)
+        let raw = len2 > 0 ? -r0.dot(dr) / len2 : 0
+        let t = min(max(raw, 0), 1)
+        return ((r0 + dr * t).length, t, raw)
     }
 
     /// The approach to label: the earliest ahead of `currentStep` at the

@@ -31,6 +31,10 @@ final class ApproachMarks {
     private var ticks: [SKSpriteNode] = []
     private let label = SKLabelNode(fontNamed: "HelveticaNeue-Light")
     private var labelText = ""
+    /// The labelled encounter as a sentence for VoiceOver ("Closest approach:
+    /// Tide, 2.3 radii"), set whenever one is chosen, even while the drawn
+    /// label is faded out by zoom; nil when there is none.
+    private(set) var readout: String?
 
     #if DEBUG
     /// Screen positions of the shown ticks and the label's text and anchor (tests).
@@ -68,6 +72,7 @@ final class ApproachMarks {
                 radius: (BodyID) -> Double? = { _ in nil }, project: (Vec2, Int) -> Vec2?) {
         var used = 0
         var labelShown = false
+        var newReadout: String?
         #if DEBUG
         tickPositions.removeAll(keepingCapacity: true)
         shownLabel = nil
@@ -98,6 +103,7 @@ final class ApproachMarks {
                 if a == chosen, let bodyName = name(a.body) {
                     let rad = radius(a.body) ?? 0
                     let text = Self.text(name: bodyName, distance: a.distance, radius: rad)
+                    newReadout = "Closest approach: " + text.replacingOccurrences(of: " · ", with: ", ")
                     let zonePoints = (zone(a.body) ?? 0) * pointsPerUnit
                     let fade = min(max((zonePoints - Look.labelHiddenZone) / (Look.labelFullZone - Look.labelHiddenZone), 0), 1)
                     let alpha = Look.labelAlpha * opacity * fade
@@ -120,6 +126,7 @@ final class ApproachMarks {
                 }
             }
         }
+        if newReadout != readout { readout = newReadout }
         for k in used..<ticks.count where !ticks[k].isHidden { ticks[k].isHidden = true }
         if !labelShown, !label.isHidden { label.isHidden = true }
     }

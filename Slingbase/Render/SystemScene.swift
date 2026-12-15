@@ -70,6 +70,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     }
     /// Called on the main actor whenever `showsAllFutures` changes.
     var onFuturesChange: ((Bool) -> Void)?
+    /// Called when the labelled closest approach changes (nil: none), for the
+    /// scene's accessibility value.
+    var onApproachReadout: ((String?) -> Void)?
+    private var approachReadout: String?
     /// Called on the main actor whenever `selectedID` changes.
     var onSelectionChange: ((BodyID?) -> Void)?
 
@@ -689,6 +693,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
         render(clock)
         renderPrediction(clock, now: currentTime)
+        publishApproachReadout()
 
         #if DEBUG
         let maxFPS = Double(view?.window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
@@ -956,6 +961,14 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         } else {
             approachMarks.hide()
         }
+    }
+
+    /// Tells the accessibility layer when the labelled encounter changes.
+    private func publishApproachReadout() {
+        let readout = approachMarks.readout ?? futureApproachMarks.readout
+        guard readout != approachReadout else { return }
+        approachReadout = readout
+        onApproachReadout?(readout)
     }
 
     /// Ticks and the label for `result`'s closest approaches, in the current frame.
