@@ -364,6 +364,68 @@ Determine which interactions are intrinsically enjoyable and which feel like wor
 
 Open question from Phase 1 play (Eli, 2026-12-14): close-in mechanics such as landing on a body or docking with a station or another ship are missing, and the toy is weakest there. How they work (a capture radius, matching velocity within a tolerance, a dedicated close-range view) is not decided yet.
 
+#### Brainstorm (2026-12-15): Lagrange points, rendezvous and docking
+
+> **Brainstorming only. Nothing in this subsection is decided.** It records
+> a coordinator/Eli conversation so the ideas aren't lost. None of it is a
+> task until Eli picks it up. It may feed the Phase 3 logistics experiment.
+
+**Lagrange points.** In the ideal circular restricted three-body problem, every
+planet–star pair has five points where the two gravitational pulls combine
+to balance the centrifugal acceleration in the co-rotating frame, so an
+object keeps pace with the planet.
+
+* L4/L5 sit 60° ahead of and behind the planet on its orbit. They are stable
+  when the planet is under about 1/25 of the star's mass (Routh's criterion,
+  μ < 0.0385). Atlas is 1/400 of the star, so the mass ratio allows Trojans. This
+  engine would not yet show them: the demo pins the star, so there is no
+  recoil or frame treatment, and classical triangular equilibria assume
+  mutually orbiting primaries. Trojans would need a recoiling star or an
+  equivalent treatment, plus validation.
+* L1/L2 sit either side of the planet at about its Hill radius (≈ 32 units
+  for Atlas). They are unstable, so holding station there costs small
+  correction burns.
+* L3 is on the far side of the star and is weakly unstable.
+
+Possible uses:
+
+* L4/L5 as free parking: depots and storage that cost no fuel to hold.
+* A few seeded Trojan asteroids to show it off.
+* L1/L2 as gateways that cost fuel to hold.
+* Live markers for the selected planet's five points.
+* Optionally, a frame that co-rotates with the planet, so tadpole orbits
+  read clearly.
+
+**Rendezvous and docking.** Asteroids have almost no gravity, so docking is
+rendezvous: the same place, at the same velocity, at the same time. The final
+approach is far too small to see in the system view. One idea that fits the
+robot theme is that the player plans and the robots handle the last metres.
+
+* A docking envelope per ship: within D units, at relative speed under V.
+* The closest-approach readout (0015) gains relative speed and shows when a
+  planned path ends inside the envelope.
+* Auto-dock on entry, costing Δv equal to the remaining relative speed. This
+  rewards precise planning.
+* A docked ship and its target move as one. This needs small asteroid masses,
+  so that pushing one costs more fuel than flying the ship alone. It would
+  enable tug and delivery missions.
+* Maybe later: a target-centred proximity view where the player plans the
+  terminal approach (Clohessy–Wiltshire relative motion), as its own puzzle
+  mode.
+
+**Landing.** Landing could reuse the same envelope at a body's surface. The
+speed to cancel is roughly the surface orbital speed, so big planets are
+expensive and moons and Lagrange stations become staging points.
+
+**A possible order, if any of it is picked up.** Each step is small enough to
+judge for fun before the next:
+
+1. Lagrange markers plus Atlas Trojans.
+2. Relative speed and the docking envelope in the approach readout.
+3. Auto-dock with its Δv cost, and a docked state.
+4. Asteroid masses and tug pushing.
+5. One mission ("park an asteroid at Atlas L5") as the first logistics test.
+
 ### Phase 3: Two small gameplay experiments
 
 Using the same engine, implement two deliberately minimal game modes.
