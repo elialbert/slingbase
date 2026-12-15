@@ -187,15 +187,17 @@ struct FuelTests {
 
     static func controller() -> ImpulseController { ImpulseController(defaults: nil, onCommit: {}) }
 
-    @Test func aDragBeyondWhatIsLeftIsClampedInTheRequestAndTheCommit() throws {
-        let time = PreviewCommitTests.makeTime()
+    @Test func aDragBeyondWhatIsLeftIsClampedInTheRequestThePreviewAndTheCommit() async throws {
+        let time = PreviewCommitTests.makeTime(policy: .init(snapshotInterval: 50))
         _ = PreviewCommitTests.play(time, steps: 20)
         try time.commit(shipID: Self.ship, deltaV: Vec2(0, 14), thrust: Self.burn)
         let left = time.clock.timeline.fuelRemaining(for: Self.ship)
         #expect(abs(left - (Self.budget - 14)) < Self.tol)
-        // A burn is pending: wait it out so the commit isn't blocked.
+        // A burn is pending: wait it out so the commit isn't blocked, then pause
+        // so the preview and the commit are at the same step.
         let end = time.clock.timeline.burnEnd(for: Self.ship)!
-        var t = PreviewCommitTests.play(time, steps: end - time.clock.world.step + 5)
+        _ = PreviewCommitTests.play(time, steps: end - time.clock.world.step + 5)
+        time.togglePause()
 
         let c = Self.controller()
         c.style = .direct
@@ -207,15 +209,58 @@ struct FuelTests {
         #expect(clamped.y == 0 && clamped.x > 0)
         // The request, hence the preview, is the clamped burn.
         #expect(c.request(for: time.clock)?.candidate.deltaV == clamped)
+        c.frame(time.clock)
+        let preview = try await PreviewCommitTests.waitForPreview(c, time)   // drawn by a frame
+        #expect(preview.deltaV == clamped)
         let readout = try #require(c.fuelReadout(for: time.clock))
         #expect(readout.isClamped && !readout.isEmpty)
         #expect(abs(readout.spend - left) < 1e-9)
         #expect(readout.afterFraction == 0)
 
-        t += 1
+        let before = time.clock.timeline.inputs
+        let spentBefore = time.clock.timeline.fuelSpent(for: Self.ship)
+        let step = time.clock.world.step
         let dv = c.end(time: time)
         #expect(dv == clamped)
+        // Exactly one new input: the drawn clamped burn, spending exactly what is left.
+        let after = time.clock.timeline.inputs
+        #expect(after.count == before.count + 1)
+        #expect(after.last == Impulse(shipID: Self.ship, deltaV: preview.deltaV, atStep: step, thrust: Self.burn))
+        #expect(abs(time.clock.timeline.fuelSpent(for: Self.ship) - spentBefore - left) < 1e-9)
         #expect(time.clock.timeline.fuelRemaining(for: Self.ship) < FuelTuning.empty)
+        // The committed run is sample for sample the preview.
+        PreviewCommitTests.expectRealRunMatches(preview, timeline: time.clock.timeline)
+    }
+
+    @Test func theGaugeSpendIsWhatAReleaseCommitsNotTheFingersLatestPosition() async throws {
+        let time = PreviewCommitTests.makeTime()
+        _ = PreviewCommitTests.play(time, steps: 20)
+        time.togglePause()
+        let c = Self.controller()
+        c.style = .direct
+        #expect(c.begin(shipID: Self.ship, in: time.clock.world))
+        c.move(to: Vec2(70, 40))
+        c.frame(time.clock)
+        let preview = try await PreviewCommitTests.waitForPreview(c, time)
+        // The finger moves on after the frame drew that preview; a release still commits it.
+        c.move(to: Vec2(150, 90))
+        #expect(c.requestedDeltaV.length > preview.deltaV.length + 1)
+        let readout = try #require(c.fuelReadout(for: time.clock))
+        #expect(abs(readout.spend - preview.deltaV.length) < 1e-9)
+        #expect(c.end(time: time) == preview.deltaV)
+        #expect(abs(time.clock.timeline.fuelSpent(for: Self.ship) - preview.deltaV.length) < 1e-9)
+    }
+
+    @Test func theGaugeIsSpokenForVoiceOver() {
+        let plain = FuelReadout(budget: 20, remaining: 12.34)
+        #expect(plain.spoken(aiming: false) == "12.3 of 20.0 delta v left")
+        let aim = FuelReadout(budget: 20, remaining: 12.34, spend: 3.3, wanted: 3.3)
+        #expect(aim.spoken(aiming: true) == "Burn spends 3.3 delta v. 12.3 of 20.0 delta v left")
+        let clamped = FuelReadout(budget: 20, remaining: 5, spend: 5, wanted: 9)
+        #expect(clamped.spoken(aiming: true).hasPrefix("Burn clamped to all remaining delta v, 5.0."))
+        let empty = FuelReadout(budget: 20, remaining: 0)
+        #expect(empty.spoken(aiming: true) == "No delta v left, this ship can't burn")
+        #expect(empty.spoken(aiming: false) == "No delta v left")
     }
 
     @Test func aShipWithNoDeltaVCannotBurn() throws {
@@ -262,9 +307,11 @@ struct FuelTests {
         scene.update(10.01)
         #expect(scene.fuelGaugeVisibleForTesting)
         #expect(scene.fuelGaugeTextForTesting == nil)
+        #expect(scene.fuelSpeech == "20.0 of 20.0 delta v left")
         scene.select(DemoSystem.ember)
         scene.update(10.02)
         #expect(!scene.fuelGaugeVisibleForTesting)
+        #expect(scene.fuelSpeech == nil)
     }
 
     @Test func gaugeSaysWhenAShipIsOutOfFuel() throws {
@@ -277,6 +324,7 @@ struct FuelTests {
         scene.impulse.move(to: Vec2(100, 0))
         scene.update(10.01)
         #expect(scene.fuelGaugeTextForTesting == "no Δv")
+        #expect(scene.fuelSpeech == "No delta v left, this ship can't burn")
         scene.impulse.cancel()
         scene.update(10.02)
         #expect(scene.fuelGaugeTextForTesting == nil)

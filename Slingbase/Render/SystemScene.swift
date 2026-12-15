@@ -150,6 +150,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     private let selectionRing = SKShapeNode()
     /// Remaining Δv of the selected ship, and the aimed burn's cost (0014).
     private let fuelGauge = FuelGaugeNode()
+    private(set) var fuelSpeech: String?
+    /// Called when the spoken fuel readout of the selected ship changes.
+    var onFuelSpeechChange: ((String?) -> Void)?
     private let prediction = PredictionRenderer()
     /// Coasting futures (0010): the model, and a fixed pool of quiet renderers
     /// (selected + target + every planet and ship, with room to spare).
@@ -949,12 +952,22 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         guard let id = selectedID, let i = world.index(of: id), world.bodies[i].isShip,
               world.bodies[i].crash == nil else {
             fuelGauge.update(nil, center: .zero, ringRadius: 0, aiming: false)
+            setFuelSpeech(nil)
             return
         }
         let aiming = impulse.drag?.shipID == id
         let readout = aiming ? impulse.fuelReadout(for: clock) : clock.timeline.fuelReadout(for: id)
         fuelGauge.update(readout, center: CGPoint(x: screenPositions[i].x, y: screenPositions[i].y),
                          ringRadius: screenRadii[i] + Look.ringGap, aiming: aiming)
+        setFuelSpeech(readout?.spoken(aiming: aiming))
+    }
+
+    /// The gauge in words for VoiceOver (the host view's accessibility value);
+    /// reported only when it changes.
+    private func setFuelSpeech(_ text: String?) {
+        guard text != fuelSpeech else { return }
+        fuelSpeech = text
+        onFuelSpeechChange?(text)
     }
 
     private func updateSelectionRing(_ world: World) {

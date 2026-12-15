@@ -57,6 +57,17 @@ struct FuelReadout: Equatable {
     /// Fractions of the budget (0…1).
     var remainingFraction: Double { budget > 0 ? min(max(remaining / budget, 0), 1) : 0 }
     var afterFraction: Double { budget > 0 ? min(max((remaining - spend) / budget, 0), 1) : 0 }
+
+    /// The gauge in words, for VoiceOver: what is left, and while `aiming`
+    /// what this burn spends, whether it is clamped, or that nothing is left.
+    func spoken(aiming: Bool) -> String {
+        let left = String(format: "%.1f of %.1f delta v left", remaining, budget)
+        guard aiming else { return isEmpty ? "No delta v left" : left }
+        if isEmpty { return "No delta v left, this ship can't burn" }
+        let spent = String(format: "%.1f", spend)
+        if isClamped { return "Burn clamped to all remaining delta v, \(spent). \(left)" }
+        return "Burn spends \(spent) delta v. \(left)"
+    }
 }
 
 extension Timeline {

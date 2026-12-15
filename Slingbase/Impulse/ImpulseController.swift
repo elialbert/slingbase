@@ -97,10 +97,29 @@ final class ImpulseController {
                          toRemaining: clock.timeline.fuelRemaining(for: ship))
     }
 
-    /// The gauge for the ship being aimed: what is left and what this drag spends.
+    /// The Δv a release would commit right now: the preview on screen when it
+    /// is still valid (what `end` commits), else the finger's clamped Δv.
+    /// Zero when a release would commit nothing.
+    private func committableDeltaV(for clock: SimClock, drag: Drag) -> Vec2 {
+        guard ThrustMapping.deltaV(forDrag: drag.offset, style: style) != .zero,
+              deltaV(for: clock, ship: drag.shipID, offset: drag.offset) != .zero else { return .zero }
+        if let shown = drawn.flatMap({ isValid($0, clock) ? $0 : nil }), shown.deltaV != .zero {
+            return shown.deltaV
+        }
+        return deltaV(for: clock, ship: drag.shipID, offset: drag.offset)
+    }
+
+    /// The gauge for the ship being aimed: what is left and what a release
+    /// spends (the same Δv `end` commits, not the finger's latest position).
     func fuelReadout(for clock: SimClock) -> FuelReadout? {
         guard let drag else { return nil }
-        return clock.timeline.fuelReadout(for: drag.shipID, aiming: requestedDeltaV)
+        let committed = committableDeltaV(for: clock, drag: drag)
+        var readout = clock.timeline.fuelReadout(for: drag.shipID)
+        readout.spend = committed.length
+        // Clamped when the burn takes everything left and the finger asked for more.
+        readout.wanted = committed.length >= readout.remaining - FuelTuning.epsilon
+            ? max(committed.length, requestedDeltaV.length) : committed.length
+        return readout
     }
 
     /// Whether `id` can take an impulse in `world` (a ship that hasn't crashed).
