@@ -5,17 +5,25 @@
 /// Advancing from step `n` to `n + 1`:
 /// 0. Any free ship already touching a massive body (e.g. created inside a
 ///    planet) crashes now, reported at step `n`, before any force acts on it.
-/// 1. Impulses due at step `n` are applied (see `Impulse`).
-/// 2. Opening half kick `v += a·dt/2`, then drift `x += v·dt`, for every free body.
+/// 1. Impulses due at step `n` are applied (see `Impulse`); finite burns due
+///    at step `n` start (`activeBurns`).
+/// 2. A burning ship gets half of this step's thrust Δv; then opening half
+///    kick `v += a·dt/2` and drift `x += v·dt` for every free body.
 /// 3. Accelerations are recomputed at the new positions, summed over massive
 ///    bodies in ascending id order; the result is cached for the next step's
 ///    opening kick (one force evaluation per step).
-/// 4. Closing half kick `v += a·dt/2`. The world is now at step `n + 1`.
+/// 4. Closing half kick `v += a·dt/2`, then the other half of a burning
+///    ship's thrust Δv. The world is now at step `n + 1`.
 /// 5. Crashed ships are moved to their host body. Ship collisions are found
 ///    by sweeping each ship's straight segment, relative to each massive
 ///    body, across the step (so fast ships can't tunnel through a planet);
 ///    the earliest contact wins. Collisions and close encounters are
-///    reported for step `n + 1`.
+///    reported for step `n + 1`. Burns that have delivered their Δv, or
+///    whose ship crashed, end.
+///
+/// Splitting each step's thrust across the two half kicks keeps the
+/// integrator symmetric (second order for a constant thrust) and makes the
+/// delivered Δv exactly the sum of the per-step parts.
 ///
 /// Particles (`Body.Kind.particle`) only take part in steps 2–4: they are
 /// integrated like any free body but never collide or report events.
@@ -30,6 +38,8 @@ public struct World: Equatable, Sendable {
     public private(set) var bodies: [Body]
     /// Scheduled impulses not yet applied, in application order.
     public private(set) var pendingInputs: [Impulse] = []
+    /// Finite burns in progress, in the order they started. At most one per ship.
+    public private(set) var activeBurns: [ActiveBurn] = []
 
     /// Acceleration of each body (same indices as `bodies`) at its current position.
     var accelerations: [Vec2]
@@ -79,6 +89,7 @@ public struct World: Equatable, Sendable {
         config = w.config
         step = w.step
         pendingInputs = w.pendingInputs
+        activeBurns = w.activeBurns
         bodies = keep.map { w.bodies[$0] }
         accelerations = keep.map { w.accelerations[$0] }
         startPositions = keep.map { w.startPositions[$0] }
@@ -112,10 +123,16 @@ public struct World: Equatable, Sendable {
 
     public func body(_ id: BodyID) -> Body? { index(of: id).map { bodies[$0] } }
 
+    /// The finite burn `id` is executing, if any.
+    public func activeBurn(for id: BodyID) -> ActiveBurn? { activeBurns.first { $0.shipID == id } }
+
     // MARK: Inputs
 
-    /// Schedules an impulse. Throws for an unknown id, a body that isn't a
-    /// ship (massive or particle), a crashed ship, a non-finite delta-v, or a step before the current one.
+    /// Schedules an impulse or burn. Throws for an unknown id, a body that
+    /// isn't a ship (massive or particle), a crashed ship, a non-finite
+    /// delta-v, a step before the current one, a finite burn with a bad
+    /// acceleration, or a finite burn that overlaps another burn of the same
+    /// ship (active, or pending with an overlapping span of steps).
     /// An impulse at the current step applies at the start of the next advance.
     public mutating func schedule(_ impulse: Impulse) throws(SimError) {
         guard impulse.atStep >= step else { throw .stepInPast(requested: impulse.atStep, current: step) }
@@ -123,6 +140,20 @@ public struct World: Equatable, Sendable {
         guard bodies[i].kind == .ship else { throw .notAShip(impulse.shipID) }
         guard bodies[i].crash == nil else { throw .shipCrashed(impulse.shipID) }
         guard impulse.deltaV.x.isFinite, impulse.deltaV.y.isFinite else { throw .nonFiniteImpulse(impulse.shipID) }
+        if case let .finite(a) = impulse.thrust {
+            guard a.isFinite, a > 0 else { throw .invalidThrust(impulse.shipID) }
+            let dt = config.dt
+            let end = impulse.endStep(dt: dt)
+            if end > impulse.atStep {
+                if let active = activeBurn(for: impulse.shipID), active.endStep > impulse.atStep {
+                    throw .burnOverlap(impulse.shipID)
+                }
+                for p in pendingInputs where p.shipID == impulse.shipID && p.isBurn
+                    && p.atStep < end && impulse.atStep < p.endStep(dt: dt) {
+                    throw .burnOverlap(impulse.shipID)
+                }
+            }
+        }
         // After every impulse due at the same or an earlier step: stable order.
         var at = pendingInputs.count
         while at > 0, pendingInputs[at - 1].atStep > impulse.atStep { at -= 1 }
@@ -155,6 +186,7 @@ public struct World: Equatable, Sendable {
 
         let dt = config.dt
         let halfDt = dt * 0.5
+        applyThrustHalfKick()
         for i in bodies.indices where bodies[i].isFree {
             bodies[i].velocity = bodies[i].velocity + accelerations[i] * halfDt
             bodies[i].position = bodies[i].position + bodies[i].velocity * dt
@@ -163,11 +195,31 @@ public struct World: Equatable, Sendable {
         for i in bodies.indices where bodies[i].isFree {
             bodies[i].velocity = bodies[i].velocity + accelerations[i] * halfDt
         }
+        applyThrustHalfKick()
         step += 1
 
         followHosts()
         detectShipEvents(events: &events)
         updateMassiveContacts(events: &events)
+        endBurns()
+    }
+
+    /// Half of this step's thrust Δv for every burning ship (the step that
+    /// starts at `step`). Burns are only active on free ships.
+    private mutating func applyThrustHalfKick() {
+        for burn in activeBurns {
+            guard let i = index(of: burn.shipID), bodies[i].isFree else { continue }
+            bodies[i].velocity = bodies[i].velocity + burn.deltaV(forStepAt: step) * 0.5
+        }
+    }
+
+    /// Drops burns that have delivered their Δv or whose ship crashed.
+    private mutating func endBurns() {
+        guard !activeBurns.isEmpty else { return }
+        let kept = activeBurns.filter { burn in
+            step < burn.endStep && index(of: burn.shipID).map { bodies[$0].crash == nil } == true
+        }
+        if kept.count != activeBurns.count { activeBurns = kept }
     }
 
     private mutating func applyDueInputs(events: inout [Event]) {
@@ -179,6 +231,8 @@ public struct World: Equatable, Sendable {
             guard let i = index(of: impulse.shipID) else { continue }
             if bodies[i].crash != nil {
                 events.append(Event(step: step, kind: .impulseDiscarded(impulse)))
+            } else if impulse.isBurn {
+                if let burn = ActiveBurn(impulse, dt: config.dt) { activeBurns.append(burn) }
             } else {
                 bodies[i].velocity = bodies[i].velocity + impulse.deltaV
             }
