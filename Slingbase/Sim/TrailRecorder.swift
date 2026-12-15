@@ -17,7 +17,8 @@ import SlingCore
 /// the rewind steps).
 ///
 /// Every sample also records where all the bodies were at its step, so a
-/// trail can be redrawn relative to any body (0006 reference frames).
+/// trail can be redrawn relative to any body (0006 reference frames), except
+/// trailing particles (asteroids), which can't be frames.
 struct TrailRecorder: Sendable {
     /// Samples per trail. Fixed, so trail memory never grows.
     static let capacity = 96
@@ -30,7 +31,10 @@ struct TrailRecorder: Sendable {
 
     init(world: World, revision: Int = 0, undoCount: Int = 0, trailSeconds: (BodyID) -> Double) {
         let stepsPerSecond = world.config.stepsPerSecond
-        let bodyCount = world.bodies.count
+        // Context only for bodies up to the last non-particle: particles
+        // (asteroids) can't be frames, and the demo system lists them last,
+        // so 200 of them add nothing to each sample.
+        let bodyCount = (world.bodies.lastIndex { !$0.isParticle } ?? -1) + 1
         trails = world.bodies.map {
             let seconds = trailSeconds($0.id)
             return seconds > 0

@@ -3,15 +3,17 @@ import SlingCore
 /// Horizon and sampling of the live preview. Every tuning constant for it
 /// lives here.
 enum PreviewTuning {
-    /// Steps predicted ahead: 60 game seconds at 120 steps/s. Long enough to
-    /// see a transfer from the inner ship's orbit out to Atlas (~35 s) or most
-    /// of the outer ship's orbit (~76 s). In a Release build the demo system
-    /// predicts this in ~1–2 ms; Debug builds are ~100× slower, so a Debug
+    /// Steps predicted ahead: 120 game seconds at 120 steps/s (0009: up
+    /// from 60 for the bigger system). Long enough to see a transfer from
+    /// the inner ship's orbit out to Atlas (~35 s) or from the outer ship's
+    /// orbit out to Rime (~120 s). Previews run without the asteroid belt
+    /// (it can't affect a ship); in a Release build the demo system then
+    /// predicts this in ~2–4 ms; Debug builds are ~100× slower, so a Debug
     /// preview trails the finger.
-    static let horizonSteps = 7_200
-    /// One sample every this many steps (1/30 game s): 1 801 samples, smooth
+    static let horizonSteps = 14_400
+    /// One sample every this many steps (1/20 game s): 2 401 samples, smooth
     /// enough for a close moon flyby at full zoom.
-    static let sampleEvery = 4
+    static let sampleEvery = 6
 
     /// While the world runs, an aimed impulse applies a little ahead of the
     /// step its preview starts from, so the preview on screen stays exactly
@@ -114,7 +116,9 @@ struct PreviewResult: Equatable, Sendable {
         // one whose ship has already crashed is skipped, not an error, so it
         // can't abort the preview of another ship. One whose ship crashes
         // later is discarded by the engine at its step, as in playback.
-        var start = r.world
+        // Without particles (asteroids): the ship and every event come out
+        // bit-identical (SlingCore pins it), at a fraction of the cost.
+        var start = r.world.withoutParticles()
         for impulse in r.keptInputs { try? start.schedule(impulse) }
         let p = try World.predict(from: start, extraInputs: [r.candidate],
                                   steps: r.horizonSteps, sampleEvery: r.sampleEvery, tracking: [r.shipID])
