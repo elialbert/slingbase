@@ -108,6 +108,9 @@ struct PreviewResult: Equatable, Sendable {
     /// burn in progress, burns already committed, and the candidate's own),
     /// ascending, cut at a crash. The renderer draws them brighter (0013).
     var burns: [Range<Int>] = []
+    /// Closest points to each body the path passes through the zone of (0015),
+    /// ascending by step. Empty for a path built without them.
+    var approaches: [Approach] = []
 
     /// Whether the ship is thrusting during the step that starts at `step`.
     func isBurning(at step: Double) -> Bool {
@@ -129,8 +132,11 @@ struct PreviewResult: Equatable, Sendable {
         // bit-identical (SlingCore pins it), at a fraction of the cost.
         var start = r.world.withoutParticles()
         for impulse in r.keptInputs { try? start.schedule(impulse) }
+        // The massive bodies are tracked too, for the closest-approach search.
+        let massive = r.world.bodies.indices.filter { r.world.bodies[$0].kind == .massive }
         let p = try World.predict(from: start, extraInputs: [r.candidate],
-                                  steps: r.horizonSteps, sampleEvery: r.sampleEvery, tracking: [r.shipID])
+                                  steps: r.horizonSteps, sampleEvery: r.sampleEvery,
+                                  tracking: [r.shipID] + massive.map { r.world.bodies[$0].id })
         var steps = p.sampleSteps
         var positions = p.track(r.shipID)?.positions ?? []
         var markers: [Marker] = []
@@ -176,7 +182,14 @@ struct PreviewResult: Equatable, Sendable {
         burns = burns.compactMap { $0.lowerBound < cut ? $0.lowerBound..<min($0.upperBound, cut) : nil }
             .filter { !$0.isEmpty }
             .sorted { $0.lowerBound < $1.lowerBound }
-        return PreviewResult(key: r.key, steps: steps, positions: positions, markers: markers, burns: burns)
+        // Closest approaches over the (crash-truncated) path.
+        let subjects = zip(massive, p.tracks.dropFirst()).map { index, track in
+            ClosestApproach.Subject(id: track.id, zone: ClosestApproach.zoneRadius(ofBodyAt: index, in: r.world),
+                                    positions: track.positions)
+        }
+        let approaches = ClosestApproach.find(steps: steps, ship: positions, subjects: subjects)
+        return PreviewResult(key: r.key, steps: steps, positions: positions, markers: markers, burns: burns,
+                             approaches: approaches)
     }
 }
 

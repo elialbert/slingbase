@@ -70,6 +70,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     }
     /// Called on the main actor whenever `showsAllFutures` changes.
     var onFuturesChange: ((Bool) -> Void)?
+    /// Called when the labelled closest approach changes (nil: none), for the
+    /// scene's accessibility value.
+    var onApproachReadout: ((String?) -> Void)?
+    private var approachReadout: String?
     /// Called on the main actor whenever `selectedID` changes.
     var onSelectionChange: ((BodyID?) -> Void)?
 
@@ -154,6 +158,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// Called when the spoken fuel readout of the selected ship changes.
     var onFuelSpeechChange: ((String?) -> Void)?
     private let prediction = PredictionRenderer()
+    /// Closest-approach ticks and label (0015): on the burn preview, and on
+    /// the selected ship's coasting path.
+    private let approachMarks = ApproachMarks()
+    private let futureApproachMarks = ApproachMarks()
     /// Coasting futures (0010): the model, and a fixed pool of quiet renderers
     /// (selected + target + every planet and ship, with room to spare).
     private let futures = BodyFutures()
@@ -220,6 +228,10 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         addChild(starfield.node)
         addChild(trailLayer)
         addChild(prediction.node)
+        approachMarks.node.zPosition = 6
+        futureApproachMarks.node.zPosition = 6
+        addChild(approachMarks.node)
+        addChild(futureApproachMarks.node)
         for _ in 0..<Self.futureSlots {
             let r = PredictionRenderer(appearance: .future)
             r.node.zPosition = 4
@@ -687,6 +699,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
         render(clock)
         renderPrediction(clock, now: currentTime)
+        publishApproachReadout()
         // After the prediction latches this frame's preview (what a release commits).
         updateFuelGauge(clock)
 
@@ -879,6 +892,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         let paths = futures.paths(for: ids, clock: clock, ephemeris: ephemeris)
         let cam = viewCamera
         var slot = 0
+        var marked = false
         for (id, result) in paths {
             guard slot < futureRenderers.count, let i = world.index(of: id) else { continue }
             futureRenderers[slot].update(
@@ -888,7 +902,12 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
                 }
             futureShown[slot] = true
             slot += 1
+            if id == selectedID, world.body(id)?.isShip == true {
+                marked = true
+                updateApproachMarks(futureApproachMarks, result: result, world: world, opacity: 1, ship: i)
+            }
         }
+        if !marked { futureApproachMarks.hide() }
         for k in slot..<futureRenderers.count where futureShown[k] {
             futureRenderers[k].hide()
             futureShown[k] = false
@@ -945,6 +964,33 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         prediction.update(path: path, tether: tether, viewSize: size) { p, step in
             self.predictionOrigin(at: step, ship: shipIndex).map { cam.worldToScreen(p - $0) }
         }
+        if let path {
+            updateApproachMarks(approachMarks, result: path.result, world: world, opacity: path.opacity, ship: shipIndex)
+        } else {
+            approachMarks.hide()
+        }
+    }
+
+    /// Tells the accessibility layer when the labelled encounter changes.
+    private func publishApproachReadout() {
+        let readout = approachMarks.readout ?? futureApproachMarks.readout
+        guard readout != approachReadout else { return }
+        approachReadout = readout
+        onApproachReadout?(readout)
+    }
+
+    /// Ticks and the label for `result`'s closest approaches, in the current frame.
+    private func updateApproachMarks(_ marks: ApproachMarks, result: PreviewResult, world: World, opacity: Double,
+                                     ship shipIndex: Int) {
+        let cam = viewCamera
+        marks.update(
+            result: result, currentStep: world.step, opacity: opacity, target: targetID, viewSize: size,
+            pointsPerUnit: cam.scale,
+            name: { DemoSystem.look($0)?.name },
+            zone: { id in world.index(of: id).map { ClosestApproach.zoneRadius(ofBodyAt: $0, in: world) } },
+            radius: { world.body($0)?.radius }) { p, step in
+                self.predictionOrigin(at: step, ship: shipIndex).map { cam.worldToScreen(p - $0) }
+            }
     }
 
     /// The selected ship's Δv arc; while aiming, with this drag's cost.
