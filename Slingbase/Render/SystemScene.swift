@@ -74,9 +74,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         static let shipMarkerLength = 11.0
         /// Exhaust while a ship burns (0013): a small warm plume opposite the
         /// thrust, length × width in points, flickering between two opacities.
-        static let exhaustSize = (length: 16.0, width: 6.0)
+        static let exhaustSize = (length: 24.0, width: 9.0)
         static let exhaustColor: Textures.RGB = (1.0, 0.80, 0.55)
-        static let exhaustAlpha = (low: 0.55, high: 0.85)
+        static let exhaustAlpha = (low: 0.75, high: 1.0)
         /// A preview that can't be committed yet (the ship's previous burn
         /// hasn't ended) is drawn at this opacity.
         static let blockedPreviewOpacity = 0.35
@@ -198,7 +198,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
         let segment = Textures.trailSegment()
         let dot = Textures.dot()
-        let exhaustTexture = Textures.glow(Look.exhaustColor, falloff: 2.6, size: 64)
+        let exhaustTexture = Textures.glow(Look.exhaustColor, falloff: 1.4, size: 64)
         let bodies = time.clock.world.bodies
         screenPositions = Array(repeating: .zero, count: bodies.count)
         screenRadii = Array(repeating: 0, count: bodies.count)
