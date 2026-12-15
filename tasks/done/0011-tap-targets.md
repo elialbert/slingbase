@@ -1,7 +1,7 @@
 ---
 id: 0011
 title: Larger tap targets on the time controls
-owner: slingbase-0011
+owner: eli-desktop/t1c (coordinator t1c)
 depends-on: 0008
 model: sonnet
 branch: task/0011-tap-targets

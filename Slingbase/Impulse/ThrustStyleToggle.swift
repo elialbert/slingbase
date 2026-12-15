@@ -15,8 +15,9 @@ struct ThrustStyleToggle: View {
         } label: {
             Image(systemName: impulse.style == .direct ? "arrow.up.right" : "arrow.down.left.and.arrow.up.right")
                 .font(.footnote)
-                .frame(width: 34, height: 34)
+                .frame(width: TapTarget.minHit, height: TapTarget.minHit)
                 .contentShape(Rectangle())
+                .reportHitFrame("thrust")
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white.opacity(0.75))
