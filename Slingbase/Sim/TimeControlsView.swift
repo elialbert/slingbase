@@ -3,14 +3,40 @@ import SwiftUI
 /// Translucent time controls at the trailing edge. Fades out when idle and
 /// returns on touch (`wake`). Press-and-hold on rewind scrubs back.
 /// The only number shown is the current speed.
+/// Hit-area geometry for the time controls (and the thrust toggle). Glyphs stay
+/// small; every control's tappable frame is at least `minHit` square (Apple HIG).
+enum TapTarget {
+    /// Minimum hit edge, pt.
+    static let minHit: CGFloat = 44
+    /// Gap between stacked controls' hit frames, pt. Keeps speed −/+ apart.
+    static let spacing: CGFloat = 4
+    /// Controls top to bottom: rewind, undo, pause, faster, minus.
+    static let timeControlCount = 5
+    /// Height of the speed readout between faster and slower, pt.
+    static let speedLabelHeight: CGFloat = 20
+
+    /// Hit frames of the time controls in the stack's local space, top to bottom
+    /// (rewind, undo, pause, faster, slower). The speed label sits between the last two.
+    static func timeControlFrames() -> [CGRect] {
+        var y: CGFloat = 0
+        var frames: [CGRect] = []
+        for i in 0..<timeControlCount {
+            frames.append(CGRect(x: 0, y: y, width: minHit, height: minHit))
+            y += minHit + spacing
+            if i == 3 { y += speedLabelHeight + spacing }
+        }
+        return frames
+    }
+}
+
 struct TimeControlsView: View {
     @Bindable var model: TimeControlsModel
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: TapTarget.spacing) {
             // Not a Button: a touch-down/up hold. VoiceOver gets a one-shot jump instead.
             Image(systemName: "backward.end.fill")
-                .font(.body).frame(width: 34, height: 34)
+                .font(.body).frame(width: TapTarget.minHit, height: TapTarget.minHit)
                 .foregroundStyle(.white.opacity(0.85))
                 .contentShape(Rectangle())
                 .modifier(HoldGesture(onBegin: model.beginRewind, onEnd: model.interrupt))
@@ -24,10 +50,11 @@ struct TimeControlsView: View {
             button(model.isPaused ? "play.fill" : "pause.fill", model.isPaused ? "Resume" : "Pause") {
                 model.togglePause()
             }
-            VStack(spacing: 6) {
+            VStack(spacing: TapTarget.spacing) {
                 button("plus", "Faster") { model.faster() }
                 Text(model.speedLabel)
                     .font(.caption.monospacedDigit())
+                    .frame(height: TapTarget.speedLabelHeight)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("Speed \(model.speedLabel)")
                 button("minus", "Slower") { model.slower() }
@@ -43,7 +70,9 @@ struct TimeControlsView: View {
 
     private func button(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: { model.wake(); action() }) {
-            Image(systemName: symbol).font(.body).frame(width: 34, height: 34)
+            Image(systemName: symbol).font(.body)
+                .frame(width: TapTarget.minHit, height: TapTarget.minHit)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white.opacity(0.85))
