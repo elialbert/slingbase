@@ -125,12 +125,40 @@ struct BurnTests {
     }
 
     @Test func predictionWithoutParticlesKeepsTheActiveBurn() throws {
-        var world = try Self.orbit()
+        // The orbit plus two particles, one ordered before the ship and one
+        // after, so dropping them re-indexes the bodies around the ship.
+        let star = Fixture.pinnedStar(mass: 1000)
+        let o = Scenario.circularOrbit(around: star, radius: 10)
+        let inner = Scenario.circularOrbit(around: star, radius: 6, angle: 1)
+        let outer = Scenario.circularOrbit(around: star, radius: 15, angle: 2)
+        var world = try World(bodies: [
+            star,
+            .particle(id: BodyID(5), position: inner.position, velocity: inner.velocity),
+            .ship(id: Fixture.ship, position: o.position, velocity: o.velocity, radius: 0.1),
+            .particle(id: BodyID(50), position: outer.position, velocity: outer.velocity),
+        ])
         try world.schedule(Impulse(shipID: Fixture.ship, deltaV: Vec2(0, 3), atStep: 0, thrust: Self.thrust))
         try world.advance(steps: 10)
+        let burn = try #require(world.activeBurn(for: Fixture.ship))   // 45 steps: still running
+
+        let lean = world.withoutParticles()
+        #expect(world.bodies.filter(\.isParticle).count == 2)
+        #expect(!lean.bodies.contains { $0.isParticle })
+        #expect(lean.bodies.map(\.id) == [Fixture.star, Fixture.ship])
+        #expect(lean.activeBurns == [burn])
+        #expect(lean.activeBurn(for: Fixture.ship) == burn)
+
+        // Long enough to run past the burn's end (step 45).
         let a = try World.predict(from: world, steps: 200, tracking: [Fixture.ship])
-        let b = try World.predict(from: world.withoutParticles(), steps: 200, tracking: [Fixture.ship])
+        let b = try World.predict(from: lean, steps: 200, tracking: [Fixture.ship])
         #expect(a.tracks == b.tracks)
+        #expect(a.events == b.events)
+        #expect(a.finalState.body(Fixture.ship) == b.finalState.body(Fixture.ship))
+        // And the burn really acted: without it the ship ends elsewhere.
+        var coasting = try World(bodies: [star, .ship(id: Fixture.ship, position: o.position, velocity: o.velocity,
+                                                      radius: 0.1)])
+        try coasting.advance(steps: 210)
+        #expect(coasting.pos(Fixture.ship) != b.finalState.pos(Fixture.ship))
     }
 
     // MARK: Crash, overlap, validation
@@ -141,11 +169,18 @@ struct BurnTests {
         var world = try World(bodies: [star, .ship(id: Fixture.ship, position: Vec2(20, 0), radius: 0.1)])
         let burn = Impulse(shipID: Fixture.ship, deltaV: Vec2(-200, 0), atStep: 0, thrust: Self.thrust)
         try world.schedule(burn)
-        let events = try world.advance(to: burn.endStep(dt: Self.dt))
-        let crash = try #require(events.first { if case .collision = $0.kind { true } else { false } })
-        #expect(crash.step < burn.endStep(dt: Self.dt))
+        let scheduledEnd = burn.endStep(dt: Self.dt)
+        // Step until the collision, and stop there.
+        var crash: Event?
+        while crash == nil, world.step < scheduledEnd {
+            #expect(world.activeBurn(for: Fixture.ship) != nil || world.step == 0)
+            crash = try world.advance(steps: 1).first { if case .collision = $0.kind { true } else { false } }
+        }
+        let hit = try #require(crash)
+        #expect(hit.step == world.step)
+        #expect(hit.step < scheduledEnd)            // well before the burn would have ended
         #expect(world.body(Fixture.ship)?.crash != nil)
-        #expect(world.activeBurns.isEmpty)
+        #expect(world.activeBurns.isEmpty)          // ended by the crash, at the crash step
         #expect(world.vel(Fixture.ship) == .zero)  // riding the pinned star
         // A crashed ship takes no new burn.
         #expect(throws: SimError.shipCrashed(Fixture.ship)) {
@@ -197,6 +232,22 @@ struct BurnTests {
                 try world.schedule(Impulse(shipID: Fixture.ship, deltaV: Vec2(1, 0), atStep: 0, thrust: .finite(acceleration: a)))
             }
         }
+        // A vanishing acceleration: Δv / (a·dt) is ~1e22 steps, more than an
+        // Int holds. Refused before any conversion (no trap), and the public
+        // accessors saturate instead of overflowing.
+        let endless = Impulse(shipID: Fixture.ship, deltaV: Vec2(1, 0), atStep: 0, thrust: .finite(acceleration: 1e-20))
+        #expect(throws: SimError.burnTooLong(Fixture.ship)) { try world.schedule(endless) }
+        #expect(endless.burnSteps(dt: world.config.dt) == Int.max)
+        #expect(endless.endStep(dt: world.config.dt) == Int.max)
+        // A representable duration whose end step overflows: refused too.
+        let late = Impulse(shipID: Fixture.ship, deltaV: Vec2(1, 0), atStep: Int.max - 5, thrust: Self.thrust)
+        #expect(late.burnSteps(dt: world.config.dt) == 15)
+        #expect(throws: SimError.burnTooLong(Fixture.ship)) { try world.schedule(late) }
+        #expect(late.endStep(dt: world.config.dt) == Int.max)
+        // The largest that fits is accepted.
+        try world.schedule(Impulse(shipID: Fixture.ship, deltaV: Vec2(1, 0), atStep: Int.max - 15, thrust: Self.thrust))
+        #expect(world.pendingInputs.count == 1)
+
         // A zero-Δv burn is accepted and does nothing.
         let before = world
         try world.schedule(Impulse(shipID: Fixture.ship, deltaV: .zero, atStep: 0, thrust: Self.thrust))

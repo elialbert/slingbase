@@ -36,21 +36,37 @@ public struct Impulse: Equatable, Sendable {
 
     /// Steps a finite burn thrusts for at timestep `dt`: Δv / (a·dt) rounded
     /// up, so every step but the last delivers exactly `a·dt`. Zero for an
-    /// instant impulse or a zero Δv.
-    public func burnSteps(dt: Double) -> Int {
+    /// instant impulse or a zero Δv. Saturates at `Int.max` for a burn too
+    /// long to count in steps (e.g. a vanishing acceleration); `World.schedule`
+    /// refuses such a burn (`SimError.burnTooLong`).
+    public func burnSteps(dt: Double) -> Int { burnStepCount(dt: dt) ?? .max }
+
+    /// The step at which a finite burn has delivered all its Δv
+    /// (`atStep + burnSteps`); `atStep` for an instant impulse. Saturates at
+    /// `Int.max` where that isn't representable (a burn `schedule` refuses).
+    public func endStep(dt: Double) -> Int { checkedEndStep(dt: dt) ?? .max }
+
+    /// `burnSteps`, or nil if the count isn't representable as an `Int`.
+    func burnStepCount(dt: Double) -> Int? {
         guard case let .finite(a) = thrust else { return 0 }
         let dv = deltaV.length
         let perStep = a * dt
         guard dv > 0, perStep > 0, dv.isFinite, perStep.isFinite else { return 0 }
-        var n = Int((dv / perStep).rounded(.up))
+        let q = (dv / perStep).rounded(.up)
+        // Double(Int.max) is 2^63: anything below it converts without trapping.
+        guard q.isFinite, q < Double(Int.max) else { return nil }
+        var n = Int(q)
         // Rounding in the division can add a step that would deliver nothing.
         if n > 1, dv - Double(n - 1) * perStep <= 0 { n -= 1 }
         return max(n, 1)
     }
 
-    /// The step at which a finite burn has delivered all its Δv
-    /// (`atStep + burnSteps`); `atStep` for an instant impulse.
-    public func endStep(dt: Double) -> Int { atStep + burnSteps(dt: dt) }
+    /// `endStep`, or nil if the step count or `atStep + count` overflows.
+    func checkedEndStep(dt: Double) -> Int? {
+        guard let n = burnStepCount(dt: dt) else { return nil }
+        let (end, overflow) = atStep.addingReportingOverflow(n)
+        return overflow ? nil : end
+    }
 }
 
 /// A finite burn in progress (part of `World`'s state, so snapshots and
@@ -106,6 +122,9 @@ public enum SimError: Error, Equatable, Sendable {
     /// The ship already has a finite burn pending or in progress over the
     /// requested burn's start (at most one burn per ship at a time).
     case burnOverlap(BodyID)
+    /// A finite burn so long (tiny acceleration, or a start near the end of
+    /// time) that its step count or end step isn't representable.
+    case burnTooLong(BodyID)
     case invalidArgument(String)
 }
 

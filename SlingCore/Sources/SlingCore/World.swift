@@ -131,8 +131,9 @@ public struct World: Equatable, Sendable {
     /// Schedules an impulse or burn. Throws for an unknown id, a body that
     /// isn't a ship (massive or particle), a crashed ship, a non-finite
     /// delta-v, a step before the current one, a finite burn with a bad
-    /// acceleration, or a finite burn that overlaps another burn of the same
-    /// ship (active, or pending with an overlapping span of steps).
+    /// acceleration or an unrepresentable duration, or a finite burn that
+    /// overlaps another burn of the same ship (active, or pending with an
+    /// overlapping span of steps).
     /// An impulse at the current step applies at the start of the next advance.
     public mutating func schedule(_ impulse: Impulse) throws(SimError) {
         guard impulse.atStep >= step else { throw .stepInPast(requested: impulse.atStep, current: step) }
@@ -143,7 +144,8 @@ public struct World: Equatable, Sendable {
         if case let .finite(a) = impulse.thrust {
             guard a.isFinite, a > 0 else { throw .invalidThrust(impulse.shipID) }
             let dt = config.dt
-            let end = impulse.endStep(dt: dt)
+            // Checked before any conversion or addition can trap.
+            guard let end = impulse.checkedEndStep(dt: dt) else { throw .burnTooLong(impulse.shipID) }
             if end > impulse.atStep {
                 if let active = activeBurn(for: impulse.shipID), active.endStep > impulse.atStep {
                     throw .burnOverlap(impulse.shipID)
