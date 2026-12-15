@@ -27,6 +27,12 @@ export interface Rules {
   windowDeg: number;
   /** ...or immediately if the window is ignored. */
   ignoreWindows: boolean;
+  /** Robots simulate the taught burns inside a wide window and launch at the smallest predicted miss. */
+  simulateLaunch: boolean;
+  /** ...within ±this many degrees of the taught alignment. */
+  scanDeg: number;
+  /** ...and only if that miss is under this distance (corrections fix the rest). */
+  launchMiss: number;
   /** Robot course correction: max Δv it will spend fixing a drifting replay. */
   correctionBudget: number;
   /** Thrust cap the robots use, u/s² (copied from the app thrust settings). */
@@ -45,7 +51,10 @@ export function defaultRules(): Rules {
     depotCost: 20,
     windowDeg: 1.5,
     ignoreWindows: false,
-    correctionBudget: 3,
+    simulateLaunch: true,
+    scanDeg: 25,
+    launchMiss: 30,
+    correctionBudget: 6,
     accel: 10,
   };
 }
@@ -88,6 +97,8 @@ export interface ShipState {
   fly: { route: number; launch: number; leg: number; fixes: number; spent: number } | null;
   /** Previous wrapped phase error while waiting for a window (for crossing detection). */
   prevPhaseErr: number;
+  /** Launch scan: last simulated miss (NaN when not scanning). */
+  prevMiss: number;
   /** Lifetime stats. */
   delivered: number;
   trips: number;
@@ -155,7 +166,7 @@ export function cloneGame(g: GameState): GameState {
 }
 
 export function newShipState(id: number, name: string): ShipState {
-  return { id, name, cargo: 0, orders: [], orderIdx: 0, auto: false, rec: null, fly: null, prevPhaseErr: NaN, delivered: 0, trips: 0, dvUsed: 0 };
+  return { id, name, cargo: 0, orders: [], orderIdx: 0, auto: false, rec: null, fly: null, prevPhaseErr: NaN, prevMiss: NaN, delivered: 0, trips: 0, dvUsed: 0 };
 }
 
 const ROBOT_NAMES = ['Ada', 'Bolt', 'Cog', 'Dot', 'Echo', 'Flux', 'Gizmo', 'Hex', 'Ion', 'Jolt', 'Kip', 'Lumen', 'Mote', 'Nib', 'Ohm', 'Pip', 'Quill', 'Rivet', 'Sprocket', 'Tock', 'Unit', 'Volt', 'Widget', 'Xeno', 'Yoke', 'Zap'];
@@ -189,10 +200,17 @@ export function localFrame(w: World, b: Body): { px: number; py: number; rx: num
   return { px: vx, py: vy, rx: ox, ry: oy };
 }
 
+/**
+ * Alignment of `to` relative to `from`: the angle between them as seen from
+ * the primary (relative longitude, the quantity transfer windows depend on).
+ * Bodies orbiting a planet use their planet's longitude plus a small share of
+ * their own phase around it, so moons still repeat with their planet.
+ */
 export function phaseOf(w: World, from: Body, to: Body): number {
-  const f = localFrame(w, from);
-  const dx = to.x - from.x, dy = to.y - from.y;
-  return Math.atan2(dx * f.rx + dy * f.ry, dx * f.px + dy * f.py);
+  const p = primaryOf(w);
+  const ax = from.x - p.x, ay = from.y - p.y;
+  const bx = to.x - p.x, by = to.y - p.y;
+  return Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
 }
 
 function lookupPhase(pairs: number[], id: number): number {
@@ -208,8 +226,10 @@ export function wrap(a: number): number {
 
 // ---- rules ----
 
-/** Fractions of the taught flight time at which robots check and correct their course. */
-const FIX_AT = [0.4, 0.7, 0.88];
+/** Robots check their predicted arrival this often in flight, steps. */
+const FIX_EVERY = 360;
+/** Launch scan cadence, steps. */
+const SCAN_EVERY = 12;
 
 export class Game {
   constructor(public rules: Rules) {}
@@ -282,6 +302,7 @@ export class Game {
         if (s) {
           s.auto = a.on && s.orders.length > 0;
           s.prevPhaseErr = NaN;
+          s.prevMiss = NaN;
           if (!s.auto) s.fly = null;
         }
         break;
@@ -351,10 +372,13 @@ export class Game {
         }
         // Closed-loop course corrections once the taught burns are done.
         const el = w.step - s.fly.launch;
-        if (s.fly.leg >= route.legs.length && !b.attach && s.fly.fixes < FIX_AT.length && el >= Math.round(route.flight * FIX_AT[s.fly.fixes])) {
+        // Every FIX_EVERY steps (not within 1 s of a taught leg), check the
+        // predicted arrival and trim it with a small Newton burn if needed.
+        const nextLeg = s.fly.leg < route.legs.length ? route.legs[s.fly.leg].at - el : Infinity;
+        if (!b.attach && el > 0 && el % FIX_EVERY === 0 && nextLeg > 120 && R.correctionBudget - s.fly.spent > 0.01) {
           s.fly.fixes++;
           if (!w.burns.some((u) => u.ship === s.id)) {
-            const fix = this.correction(w, s.id, route.to, Math.max(240, Math.round(route.flight * 1.4) - el), R.correctionBudget - s.fly.spent);
+            const fix = this.correction(w, s.id, route.to, Math.max(240, route.flight - el + 240), R.correctionBudget - s.fly.spent);
             if (fix) {
               s.fly.spent += fix.dv;
               out.push(fix);
@@ -383,11 +407,34 @@ export class Game {
       if (b.fuel < route.dv * 1.02 + 0.5) continue; // wait for fuel
       const from = w.body(route.from), to = w.body(route.to);
       if (!from || !to) continue;
+      const dest = this.deposit(g, route.to);
+      if (dest && dest.ore <= 1e-9 && !this.isDepot(g, route.to) && s.cargo <= 1e-9) {
+        s.auto = false;
+        g.notes.push({ step: w.step, text: `${s.name}: destination mined out — autopilot off. Teach a new route.`, kind: 'info' });
+        continue;
+      }
       const err = wrap(phaseOf(w, from, to) - route.phase);
-      const go = R.ignoreWindows || Math.abs(err) < (R.windowDeg * Math.PI) / 180 ||
-        (Number.isFinite(s.prevPhaseErr) && Math.sign(err) !== Math.sign(s.prevPhaseErr) && Math.abs(err - s.prevPhaseErr) < 1);
+      let go: boolean;
+      if (R.ignoreWindows) go = true;
+      else if (R.simulateLaunch) {
+        // Inside the wide window, simulate the taught burns every SCAN_EVERY
+        // steps; launch once the predicted miss stops shrinking (one scan late).
+        if (Math.abs(err) > (R.scanDeg * Math.PI) / 180) { s.prevMiss = NaN; continue; }
+        // Coarse cadence while far off, fine near the minimum.
+        const cadence = Number.isFinite(s.prevMiss) && s.prevMiss < 3 * R.launchMiss ? SCAN_EVERY : SCAN_EVERY * 6;
+        if (w.step % cadence !== 0) continue;
+        const miss = this.simulateRoute(w, s.id, route);
+        if (typeof process !== "undefined" && process.env?.SCAN) console.log("scan", w.step / 120, (err * 180 / Math.PI).toFixed(1), miss.toFixed(2));
+        const prev = s.prevMiss;
+        s.prevMiss = miss;
+        go = Number.isFinite(prev) && miss > prev && prev < R.launchMiss;
+      } else {
+        go = Math.abs(err) < (R.windowDeg * Math.PI) / 180 ||
+          (Number.isFinite(s.prevPhaseErr) && Math.sign(err) !== Math.sign(s.prevPhaseErr) && Math.abs(err - s.prevPhaseErr) < 1);
+      }
       s.prevPhaseErr = err;
       if (!go) continue;
+      s.prevMiss = NaN;
       s.fly = { route: route.id, launch: w.step, leg: 0, fixes: 0, spent: 0 };
       s.prevPhaseErr = NaN;
       s.orderIdx = (s.orderIdx + 1) % s.orders.length;
@@ -411,7 +458,7 @@ export class Game {
    * time, with a finite-difference Jacobian (3 predictions), checked by a 4th.
    * Deterministic (prediction is). Returns null if nothing helps.
    */
-  correction(w: World, ship: number, target: number, horizon: number, budget: number): (Input & { dv: number }) | null {
+  correction(w: World, ship: number, target: number, horizon: number, budget: number, atStep = -1): (Input & { dv: number }) | null {
     if (budget <= 0.01) return null;
     const every = 4;
     const R = this.rules;
@@ -428,11 +475,18 @@ export class Game {
     const base = run(0, 0);
     if (base.docked) return null;
     let k = 0, best = Infinity;
-    for (let i = 0; i < base.n; i++) {
-      const d = Math.hypot(base.a[2 * i] - base.t[2 * i], base.a[2 * i + 1] - base.t[2 * i + 1]);
-      if (d < best) { best = d; k = i; }
+    const distAt = (r: { a: Float64Array; t: Float64Array }, i: number) => Math.hypot(r.a[2 * i] - r.t[2 * i], r.a[2 * i + 1] - r.t[2 * i + 1]);
+    if (atStep > w.step) {
+      // Rendezvous at a fixed time (robots: the taught arrival).
+      k = Math.min(base.n - 1, Math.round((atStep - w.step) / every));
+      best = distAt(base, k);
+    } else {
+      for (let i = 0; i < base.n; i++) {
+        const d = distAt(base, i);
+        if (d < best) { best = d; k = i; }
+      }
     }
-    if (k === 0) return null;
+    if (k < 3) return null;
     const rel = (r: { a: Float64Array; t: Float64Array }) => [r.a[2 * k] - r.t[2 * k], r.a[2 * k + 1] - r.t[2 * k + 1]];
     const r0 = rel(base);
     const eps = 0.05;
@@ -447,11 +501,51 @@ export class Game {
     if (dv < 1e-4) return null;
     if (dv > budget) { dvx *= budget / dv; dvy *= budget / dv; }
     const check = run(dvx, dvy);
-    let after = Infinity;
-    for (let i = 0; i < check.n; i++) after = Math.min(after, Math.hypot(check.a[2 * i] - check.t[2 * i], check.a[2 * i + 1] - check.t[2 * i + 1]));
+    const after = atStep > w.step ? distAt(check, k) : Math.min(...Array.from({ length: check.n }, (_, i) => distAt(check, i)));
     if (!check.docked && (check.crashed || after >= best)) return null;
     const m = Math.hypot(dvx, dvy);
     return { kind: 'burn', ship, step: w.step, dx: dvx / m, dy: dvy / m, dv: m, accel: R.accel };
+  }
+
+
+  /**
+   * Scores flying the taught burns starting now (each leg in the ship's local
+   * frame at its time): at the closest approach to the destination after the
+   * first 5 s, miss distance + 4 × relative speed beyond what the taught
+   * arrival paid (so robots skip fast fly-bys they can't afford to dock from).
+   */
+  simulateRoute(w: World, ship: number, route: Route): number {
+    const sw = w.reduced([ship, route.to]);
+    const R = this.rules;
+    const t0 = sw.step;
+    const end = t0 + Math.round(route.flight * 1.6) + 240;
+    const lo = t0 + 600;
+    const legDv = route.legs.reduce((a, l) => a + Math.hypot(l.pro, l.rad), 0);
+    const okSpeed = Math.max(0, route.dv - legDv) + 1;
+    let leg = 0, best = Infinity;
+    const sink: SimEvent[] = [];
+    while (sw.step < end) {
+      while (leg < route.legs.length && route.legs[leg].at <= sw.step - t0) {
+        const L = route.legs[leg++];
+        const b = sw.body(ship)!;
+        const f = localFrame(sw, b);
+        const dvx = L.pro * f.px + L.rad * f.rx, dvy = L.pro * f.py + L.rad * f.ry;
+        const dv = Math.hypot(dvx, dvy);
+        if (dv > 0) sw.schedule({ kind: 'burn', ship, step: sw.step, dx: dvx / dv, dy: dvy / dv, dv, accel: R.accel });
+      }
+      sw.stepOnce(sink);
+      sink.length = 0;
+      if (sw.step >= lo && sw.step % 4 === 0) {
+        const a = sw.body(ship)!, t = sw.body(route.to)!;
+        if (a.attach) return a.attach.host === route.to ? 0 : best;
+        const d = Math.hypot(a.x - t.x, a.y - t.y);
+        if (d < 60) {
+          const score = d + 4 * Math.max(0, Math.hypot(a.vx - t.vx, a.vy - t.vy) - okSpeed);
+          if (score < best) best = score;
+        } else if (best < 60 && d > 120) break; // past the encounter
+      }
+    }
+    return best;
   }
 
   /** A docked robot leaves a mine when full (or the rock is empty), a depot when empty and fuelled. */

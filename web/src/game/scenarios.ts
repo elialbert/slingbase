@@ -188,7 +188,7 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
     const r = makeRock(id, o.x, o.y, o.vx, o.vy, 0.25);
     bodies.push(r);
     looks.set(id, { name: `Trojan ${side > 0 ? 'L4' : 'L5'}-${(t >> 1) + 1}`, role: 'rock', color: [0.78, 0.66, 0.5], trail: 0 });
-    game.deposits.push({ body: id, ore: 30, initial: 30 });
+    game.deposits.push({ body: id, ore: 60, initial: 60 });
     id++;
   }
   // Kuiper belt.
