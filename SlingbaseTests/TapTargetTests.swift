@@ -1,28 +1,46 @@
-import CoreGraphics
+import SwiftUI
+import UIKit
 import Testing
 @testable import Slingbase
 
+@MainActor
 struct TapTargetTests {
-    @Test func everyTimeControlHitFrameIsAtLeast44() {
-        let frames = TapTarget.timeControlFrames()
-        #expect(frames.count == TapTarget.timeControlCount)
-        for f in frames {
-            #expect(f.width >= 44 && f.height >= 44)
+    /// Hosts `view` in a window, lays it out, and returns the hit frames the views reported.
+    private func measure<V: View>(_ view: V) -> [String: CGRect] {
+        var frames: [String: CGRect] = [:]
+        let host = UIHostingController(rootView: view.onPreferenceChange(HitFramesKey.self) { frames = $0 })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        // Layout and preference delivery are asynchronous; wait on the event with a deadline.
+        let deadline = Date().addingTimeInterval(5)
+        while frames.isEmpty && Date() < deadline {
+            host.view.setNeedsLayout(); host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
+        return frames
     }
 
-    @Test func hitFramesDoNotOverlap() {
-        let frames = TapTarget.timeControlFrames()
-        for i in frames.indices {
-            for j in frames.indices where j > i {
-                #expect(!frames[i].intersects(frames[j]))
-            }
-        }
-        // Speed −/+ also clear the readout between them.
-        #expect(frames[4].minY - frames[3].maxY >= TapTarget.speedLabelHeight)
+    private func timeFrames() -> [String: CGRect] {
+        let model = TimeControlsModel(clock: SimClock(timeline: Timeline(initial: DemoSystem.makeWorld())))
+        return measure(TimeControlsView(model: model))
     }
 
-    @Test func minimumIsTheHIGValue() {
-        #expect(TapTarget.minHit >= 44)
+    @Test func timeControlsReportEveryControlAtLeast44() {
+        let f = timeFrames()
+        #expect(Set(f.keys) == ["rewind", "undo", "pause", "faster", "slower"])
+        for (id, r) in f { #expect(r.width >= 44 && r.height >= 44, "\(id) is \(r.size)") }
+    }
+
+    @Test func timeControlHitFramesDoNotOverlap() {
+        let r = Array(timeFrames().values)
+        for i in r.indices { for j in r.indices where j > i { #expect(!r[i].intersects(r[j])) } }
+    }
+
+    @Test func thrustToggleIsAtLeast44() {
+        let model = TimeControlsModel(clock: SimClock(timeline: Timeline(initial: DemoSystem.makeWorld())))
+        let f = measure(ThrustStyleToggle(impulse: ImpulseController(defaults: nil), time: model))
+        let r = f["thrust"]
+        #expect(r != nil && r!.width >= 44 && r!.height >= 44)
     }
 }

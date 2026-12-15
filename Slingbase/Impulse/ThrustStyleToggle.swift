@@ -17,6 +17,7 @@ struct ThrustStyleToggle: View {
                 .font(.footnote)
                 .frame(width: TapTarget.minHit, height: TapTarget.minHit)
                 .contentShape(Rectangle())
+                .reportHitFrame("thrust")
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white.opacity(0.75))
