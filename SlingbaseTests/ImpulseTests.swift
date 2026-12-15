@@ -8,43 +8,39 @@ import Testing
 
 struct ThrustMappingTests {
     @Test func zeroAndDeadZoneGiveNoThrust() {
-        for style in ThrustStyle.allCases {
-            #expect(ThrustMapping.deltaV(forDrag: .zero, style: style) == .zero)
-            #expect(ThrustMapping.deltaV(forDrag: Vec2(ThrustMapping.deadZone, 0), style: style) == .zero)
-            #expect(ThrustMapping.deltaV(forDrag: Vec2(3, -4), style: style) == .zero)
-        }
+        #expect(ThrustMapping.deltaV(forDrag: .zero) == .zero)
+        #expect(ThrustMapping.deltaV(forDrag: Vec2(ThrustMapping.deadZone, 0)) == .zero)
+        #expect(ThrustMapping.deltaV(forDrag: Vec2(3, -4)) == .zero)
     }
 
-    @Test func directThrustsAlongTheDragAndSlingshotAgainstIt() {
+    @Test func thrustPointsAwayFromTheDrag() {
         let drag = Vec2(60, 80)   // 100 pt, up and to the right
-        let direct = ThrustMapping.deltaV(forDrag: drag, style: .direct)
-        let sling = ThrustMapping.deltaV(forDrag: drag, style: .slingshot)
-        #expect(direct.x > 0 && direct.y > 0)
-        #expect(sling == direct * -1)
-        // Same direction as the drag: cross product zero (to rounding), dot positive.
-        #expect(abs(direct.x * drag.y - direct.y * drag.x) < 1e-9)
+        let dv = ThrustMapping.deltaV(forDrag: drag)
+        #expect(dv.x < 0 && dv.y < 0)
+        // Opposite the drag: cross product zero (to rounding), dot negative.
+        #expect(abs(dv.x * drag.y - dv.y * drag.x) < 1e-9)
         let expected = ThrustMapping.maxDeltaV
             * Foundation.pow((100 - ThrustMapping.deadZone) / ThrustMapping.fullScale, ThrustMapping.exponent)
-        #expect(abs(direct.length - expected) < 1e-9)
+        #expect(abs(dv.length - expected) < 1e-9)
     }
 
     @Test func magnitudeGrowsWithDragAndCapsAtMax() {
         var last = 0.0
         for length in stride(from: ThrustMapping.deadZone + 1, through: 400, by: 7) {
-            let dv = ThrustMapping.deltaV(forDrag: Vec2(0, -length), style: .direct).length
+            let dv = ThrustMapping.deltaV(forDrag: Vec2(0, -length)).length
             // Past the cap the magnitude is constant; |direction·max| can differ in the last ulp.
             #expect(dv >= last - 1e-12)
             #expect(dv <= ThrustMapping.maxDeltaV + 1e-12)
             last = dv
         }
         let full = ThrustMapping.deadZone + ThrustMapping.fullScale
-        #expect(abs(ThrustMapping.deltaV(forDrag: Vec2(full, 0), style: .direct).length - ThrustMapping.maxDeltaV) < 1e-12)
-        #expect(abs(ThrustMapping.deltaV(forDrag: Vec2(1e9, 0), style: .slingshot).length - ThrustMapping.maxDeltaV) < 1e-9)
+        #expect(abs(ThrustMapping.deltaV(forDrag: Vec2(full, 0)).length - ThrustMapping.maxDeltaV) < 1e-12)
+        #expect(abs(ThrustMapping.deltaV(forDrag: Vec2(1e9, 0)).length - ThrustMapping.maxDeltaV) < 1e-9)
     }
 
     @Test func nonFiniteDragGivesNoThrust() {
-        #expect(ThrustMapping.deltaV(forDrag: Vec2(.infinity, 0), style: .direct) == .zero)
-        #expect(ThrustMapping.deltaV(forDrag: Vec2(.nan, 1), style: .slingshot) == .zero)
+        #expect(ThrustMapping.deltaV(forDrag: Vec2(.infinity, 0)) == .zero)
+        #expect(ThrustMapping.deltaV(forDrag: Vec2(.nan, 1)) == .zero)
     }
 }
 
@@ -117,9 +113,8 @@ struct PreviewCommitTests {
         _ = Self.play(time, steps: 333)
         time.togglePause()  // paused: the preview and the commit are at the same step
         let (c, commits) = Self.controller()
-        c.style = .direct
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(70, 40))
+        c.move(to: Vec2(-70, -40))
         c.frame(time.clock)
         let preview = try await Self.waitForPreview(c, time)
         #expect(preview.deltaV != .zero)
@@ -152,11 +147,10 @@ struct PreviewCommitTests {
         let gate = DelayedCompute()
         let c = ImpulseController(defaults: nil, scheduler: PreviewScheduler(compute: { try gate.run($0) }),
                                   onCommit: {})
-        c.style = .direct
         let time = Self.makeTime(policy: .init(snapshotInterval: 50))
         var t = Self.play(time, steps: 130)
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(60, -70))
+        c.move(to: Vec2(-60, 70))
         c.frame(time.clock)
         let start = time.clock.world.step
         // Two frames pass while the first preview is still computing.
@@ -172,7 +166,7 @@ struct PreviewCommitTests {
         #expect(shown.applyStep > time.clock.world.step - 1)
         #expect(shown.applyStep >= start + 2)                 // aimed ahead: still valid
         // The finger moves once more and lifts before that vector is computed.
-        c.move(to: Vec2(-90, 20))
+        c.move(to: Vec2(90, -20))
         let dv = c.end(time: time)
         #expect(dv == shown.deltaV)
         #expect(time.clock.timeline.inputs.last
@@ -219,16 +213,15 @@ struct PreviewCommitTests {
         let gate = CountingGate()
         let c = ImpulseController(defaults: nil, scheduler: PreviewScheduler(compute: { try gate.run($0) }),
                                   onCommit: {})
-        c.style = .direct
         let time = Self.makeTime()
         _ = Self.play(time, steps: 80)
         time.togglePause()
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(50, 50))
+        c.move(to: Vec2(-50, -50))
         c.frame(time.clock)
         gate.allow(1)
         let drawnA = try await Self.waitForPreview(c, time)       // drawn by a frame
-        c.move(to: Vec2(-80, 140))
+        c.move(to: Vec2(80, -140))
         c.frame(time.clock)                                        // B requested…
         gate.allow(2)
         try await PreviewSchedulerTests.waitUntil("B lands") { c.scheduler.latest?.deltaV == c.deltaV(for: time.clock) }
@@ -263,9 +256,8 @@ struct PreviewCommitTests {
         let start = time.clock.world.step
         #expect(start < p && start >= p - 3)
         let (c, _) = Self.controller()
-        c.style = .direct
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(0, 110))
+        c.move(to: Vec2(0, -110))
         c.frame(time.clock)
         let shown = try await Self.waitForPreview(c, time)
         #expect(shown.key.keptInputs.isEmpty)                         // abandoned future left out
@@ -309,9 +301,8 @@ struct PreviewCommitTests {
         time.togglePause()                                         // running again
         #expect(time.clock.world.step == p - 1)
         let (c, _) = Self.controller()
-        c.style = .direct
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(90, 30))
+        c.move(to: Vec2(-90, -30))
         c.frame(time.clock)
         let shown = try await Self.waitForPreview(c, time)
         #expect(shown.key.keptInputs.isEmpty && shown.applyStep > p)
@@ -485,17 +476,6 @@ struct PreviewCommitTests {
         #expect(p.steps.count < PreviewTuning.horizonSteps / PreviewTuning.sampleEvery + 1)
         #expect(p.steps.last.map { $0 >= hit.step && $0 < hit.step + PreviewTuning.sampleEvery } == true)
         #expect(p.positions.count == p.steps.count)
-    }
-
-    @Test func styleIsPersisted() throws {
-        let suite = "slingbase.tests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let a = ImpulseController(defaults: defaults, onCommit: {})
-        #expect(a.style == ThrustStyle.defaultStyle)
-        a.style = a.style.toggled
-        let b = ImpulseController(defaults: defaults, onCommit: {})
-        #expect(b.style == a.style)
     }
 }
 

@@ -91,7 +91,7 @@ Release to commit the impulse.
 
 The experience should resemble manipulating a physical object rather than issuing a command through a menu.
 
-Experiment with both direct thrust-vector dragging and a slingshot-style gesture to determine which feels more natural.
+The thrust gesture is a slingshot: pull back from the ship and it thrusts the opposite way (chosen over direct dragging by the owner, 2026-12-15).
 
 ### Time manipulation
 

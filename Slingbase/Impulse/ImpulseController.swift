@@ -20,13 +20,6 @@ import UIKit
 /// dimmed (`isBlocked`), and a release commits nothing.
 @MainActor @Observable
 final class ImpulseController {
-    static let styleDefaultsKey = "SBThrustStyle"
-
-    /// Which gesture variant is active. Persisted.
-    var style: ThrustStyle {
-        didSet { defaults?.set(style.rawValue, forKey: Self.styleDefaultsKey) }
-    }
-
     /// The drag in progress: which ship, and the finger's offset from where
     /// the drag started (screen points, y up).
     struct Drag: Equatable {
@@ -37,7 +30,6 @@ final class ImpulseController {
     private(set) var drag: Drag?
 
     @ObservationIgnored let scheduler: PreviewScheduler
-    @ObservationIgnored private let defaults: UserDefaults?
     /// How a commit delivers its Δv: a finite burn by default; `.instant`
     /// gives the 0004 impulse.
     @ObservationIgnored var thrust: Impulse.Thrust = ThrustTuning.burn
@@ -60,10 +52,7 @@ final class ImpulseController {
     init(defaults: UserDefaults? = .standard,
          scheduler: PreviewScheduler = PreviewScheduler(),
          onCommit: (() -> Void)? = nil) {
-        self.defaults = defaults
         self.scheduler = scheduler
-        style = defaults?.string(forKey: Self.styleDefaultsKey).flatMap(ThrustStyle.init(rawValue:))
-            ?? ThrustStyle.defaultStyle
         if let onCommit {
             self.onCommit = onCommit
         } else {
@@ -82,7 +71,7 @@ final class ImpulseController {
     /// The Δv the finger asks for, before the fuel limit (zero when not dragging).
     var requestedDeltaV: Vec2 {
         guard let drag else { return .zero }
-        return ThrustMapping.deltaV(forDrag: drag.offset, style: style)
+        return ThrustMapping.deltaV(forDrag: drag.offset)
     }
 
     /// The Δv the current drag would commit: the finger's, clamped to what the
@@ -93,7 +82,7 @@ final class ImpulseController {
     }
 
     private func deltaV(for clock: SimClock, ship: BodyID, offset: Vec2) -> Vec2 {
-        FuelTuning.clamp(ThrustMapping.deltaV(forDrag: offset, style: style),
+        FuelTuning.clamp(ThrustMapping.deltaV(forDrag: offset),
                          toRemaining: clock.timeline.fuelRemaining(for: ship))
     }
 
@@ -101,7 +90,7 @@ final class ImpulseController {
     /// is still valid (what `end` commits), else the finger's clamped Δv.
     /// Zero when a release would commit nothing.
     private func committableDeltaV(for clock: SimClock, drag: Drag) -> Vec2 {
-        guard ThrustMapping.deltaV(forDrag: drag.offset, style: style) != .zero,
+        guard ThrustMapping.deltaV(forDrag: drag.offset) != .zero,
               deltaV(for: clock, ship: drag.shipID, offset: drag.offset) != .zero else { return .zero }
         if let shown = drawn.flatMap({ isValid($0, clock) ? $0 : nil }), shown.deltaV != .zero {
             return shown.deltaV
@@ -241,7 +230,7 @@ final class ImpulseController {
         let now = request(for: time.clock, lead: 0)
         self.drag = nil
         scheduler.cancel()
-        guard ThrustMapping.deltaV(forDrag: drag.offset, style: style) != .zero else { return nil }
+        guard ThrustMapping.deltaV(forDrag: drag.offset) != .zero else { return nil }
         // Out of fuel: the clamp leaves nothing to commit (0014).
         guard deltaV(for: time.clock, ship: drag.shipID, offset: drag.offset) != .zero else { return nil }
         if let shown, shown.deltaV != .zero {

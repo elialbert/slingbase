@@ -1083,7 +1083,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     /// Screenshot hooks: `-SBFocus <name>` (or `-SBFrame <name>`) makes a body
     /// the frame, `-SBScale <pt per unit>` sets the zoom, `-SBSelect <name>` selects a body,
     /// `-SBHideStats YES` hides the frame overlay, `-SBPause YES` starts
-    /// paused, `-SBThrust direct|slingshot` picks the gesture, `-SBAim dx,dy`
+    /// paused, `-SBAim dx,dy`
     /// holds an impulse drag on the selected ship, `-SBBurn dx,dy[,seconds]`
     /// commits that drag's burn on the selected ship and plays `seconds`
     /// (default 0.5) of game time, for mid-burn screenshots.
@@ -1107,7 +1107,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         if let burn = defaults.string(forKey: "SBBurn"), let id = selectedID {
             let parts = burn.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             if parts.count >= 2 {
-                let deltaV = ThrustMapping.deltaV(forDrag: Vec2(parts[0], parts[1]), style: impulse.style)
+                let deltaV = ThrustMapping.deltaV(forDrag: Vec2(parts[0], parts[1]))
                 if (try? time.commit(shipID: id, deltaV: deltaV, thrust: ThrustTuning.burn)) != nil {
                     let seconds = parts.count > 2 ? parts[2] : 0.5
                     var t = 0.0
@@ -1120,9 +1120,6 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
             }
         }
         if defaults.bool(forKey: "SBPause") { time.togglePause() }
-        if let name = defaults.string(forKey: "SBThrust"), let style = ThrustStyle(rawValue: name) {
-            impulse.style = style
-        }
         // `-SBAim "dx,dy"`: hold an impulse drag on the selected ship with this
         // offset (points, y up), for mid-drag screenshots.
         if let aim = defaults.string(forKey: "SBAim"), let id = selectedID {
