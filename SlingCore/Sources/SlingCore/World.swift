@@ -17,6 +17,9 @@
 ///    the earliest contact wins. Collisions and close encounters are
 ///    reported for step `n + 1`.
 ///
+/// Particles (`Body.Kind.particle`) only take part in steps 2–4: they are
+/// integrated like any free body but never collide or report events.
+///
 /// Nothing in a step reads the clock, random numbers, or an unordered
 /// collection, and there is no concurrency inside a step.
 public struct World: Equatable, Sendable {
@@ -68,6 +71,33 @@ public struct World: Equatable, Sendable {
         updateMassiveContacts(events: &ignored)
     }
 
+    /// A copy of a world with only the bodies at `keep` (ascending indices,
+    /// every massive body and ship among them). Caches, pending inputs and
+    /// event state carry over: they are indexed by massive body and ship,
+    /// whose order doesn't change.
+    private init(_ w: World, keeping keep: [Int]) {
+        config = w.config
+        step = w.step
+        pendingInputs = w.pendingInputs
+        bodies = keep.map { w.bodies[$0] }
+        accelerations = keep.map { w.accelerations[$0] }
+        startPositions = keep.map { w.startPositions[$0] }
+        let kept = bodies
+        massiveIndices = kept.indices.filter { kept[$0].kind == .massive }
+        shipIndices = kept.indices.filter { kept[$0].kind == .ship }
+        encounters = w.encounters
+        contacts = w.contacts
+    }
+
+    /// This world without its particles. Particles feel gravity but exert
+    /// none, take no inputs and are never in an event, so every other body
+    /// (and every event) evolves bit-identically with or without them: a
+    /// prediction that only needs ships and massive bodies can drop them.
+    public func withoutParticles() -> World {
+        let keep = bodies.indices.filter { bodies[$0].kind != .particle }
+        return keep.count == bodies.count ? self : World(self, keeping: keep)
+    }
+
     // MARK: Lookup
 
     /// Index of `id` in `bodies` (binary search; bodies are sorted by id).
@@ -84,8 +114,8 @@ public struct World: Equatable, Sendable {
 
     // MARK: Inputs
 
-    /// Schedules an impulse. Throws for an unknown id, a massive body, a
-    /// crashed ship, a non-finite delta-v, or a step before the current one.
+    /// Schedules an impulse. Throws for an unknown id, a body that isn't a
+    /// ship (massive or particle), a crashed ship, a non-finite delta-v, or a step before the current one.
     /// An impulse at the current step applies at the start of the next advance.
     public mutating func schedule(_ impulse: Impulse) throws(SimError) {
         guard impulse.atStep >= step else { throw .stepInPast(requested: impulse.atStep, current: step) }
