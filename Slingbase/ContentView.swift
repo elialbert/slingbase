@@ -16,6 +16,8 @@ struct ContentView: View {
     @State private var shipSelected = false
     /// Mirrors `scene.showsAllFutures` (the show-all-futures toggle).
     @State private var showsFutures = false
+    /// The selected ship's fuel, in words, for VoiceOver (0014).
+    @State private var fuelSpeech = ""
 
     init() {
         let start = DemoSystem.prewarmed()
@@ -30,6 +32,7 @@ struct ContentView: View {
             .background(Color.black)
             .accessibilityElement()
             .accessibilityLabel("Solar system")
+            .accessibilityValue(fuelSpeech)
             .accessibilityHint("Drag to pan, pinch to zoom, tap an object to select it. "
                 + "Double-tap an object to follow it; double-tap empty space to return to the star. "
                 + "Drag from a selected ship to aim a thrust; lift to fire.")
@@ -54,6 +57,7 @@ struct ContentView: View {
                     shipSelected = id.map { time.clock.world.body($0)?.isShip == true } ?? false
                 }
                 scene.onFuturesChange = { showsFutures = $0 }
+                scene.onFuelSpeechChange = { fuelSpeech = $0 ?? "" }
                 showsFutures = scene.showsAllFutures
                 shipSelected = scene.selectedID.map { time.clock.world.body($0)?.isShip == true } ?? false
             }

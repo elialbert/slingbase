@@ -1,7 +1,7 @@
 ---
 id: 0014
 title: Per-ship delta-v budget and fuel gauge
-owner: slingbase-0014
+owner: slingbase-0014 worker (sonnet)
 depends-on: 0013
 model: sonnet
 branch: task/0014-fuel-budget

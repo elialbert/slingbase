@@ -148,6 +148,11 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     private let trailLayer = SKNode()
     private let bodyLayer = SKNode()
     private let selectionRing = SKShapeNode()
+    /// Remaining Δv of the selected ship, and the aimed burn's cost (0014).
+    private let fuelGauge = FuelGaugeNode()
+    private(set) var fuelSpeech: String?
+    /// Called when the spoken fuel readout of the selected ship changes.
+    var onFuelSpeechChange: ((String?) -> Void)?
     private let prediction = PredictionRenderer()
     /// Coasting futures (0010): the model, and a fixed pool of quiet renderers
     /// (selected + target + every planet and ship, with room to spare).
@@ -332,6 +337,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         selectionRing.run(.repeatForever(.sequence([.fadeAlpha(to: 0.45, duration: 1.6),
                                                     .fadeAlpha(to: 0.9, duration: 1.6)])))
         addChild(selectionRing)
+        addChild(fuelGauge)
 
         targetMark.strokeColor = PredictionRenderer.Look.pathColor
         targetMark.fillColor = .clear
@@ -696,6 +702,8 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
 
         render(clock)
         renderPrediction(clock, now: currentTime)
+        // After the prediction latches this frame's preview (what a release commits).
+        updateFuelGauge(clock)
 
         #if DEBUG
         let maxFPS = Double(view?.window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
@@ -979,6 +987,30 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         }
     }
 
+    /// The selected ship's Δv arc; while aiming, with this drag's cost.
+    private func updateFuelGauge(_ clock: SimClock) {
+        let world = clock.world
+        guard let id = selectedID, let i = world.index(of: id), world.bodies[i].isShip,
+              world.bodies[i].crash == nil else {
+            fuelGauge.update(nil, center: .zero, ringRadius: 0, aiming: false)
+            setFuelSpeech(nil)
+            return
+        }
+        let aiming = impulse.drag?.shipID == id
+        let readout = aiming ? impulse.fuelReadout(for: clock) : clock.timeline.fuelReadout(for: id)
+        fuelGauge.update(readout, center: CGPoint(x: screenPositions[i].x, y: screenPositions[i].y),
+                         ringRadius: screenRadii[i] + Look.ringGap, aiming: aiming)
+        setFuelSpeech(readout?.spoken(aiming: aiming))
+    }
+
+    /// The gauge in words for VoiceOver (the host view's accessibility value);
+    /// reported only when it changes.
+    private func setFuelSpeech(_ text: String?) {
+        guard text != fuelSpeech else { return }
+        fuelSpeech = text
+        onFuelSpeechChange?(text)
+    }
+
     private func updateSelectionRing(_ world: World) {
         guard let id = selectedID, let i = world.index(of: id) else {
             selectionRing.isHidden = true
@@ -1067,7 +1099,7 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
     }
     var ephemerisForTesting: Ephemeris { ephemeris }
     func setPanVelocityForTesting(_ v: Vec2) { panVelocity = v }
-    func renderForTesting() { render(time.clock) }
+    func renderForTesting() { render(time.clock); updateFuelGauge(time.clock) }
     var predictionDotsForTesting: [Vec2] { prediction.dotPositions }
     var predictionBurnDotCountForTesting: Int { prediction.burnDotCount }
     /// Screen dots of each drawn future path (0010), in slot order, after a render.
@@ -1085,6 +1117,9 @@ final class SystemScene: SKScene, UIGestureRecognizerDelegate {
         }
     }
     func setTargetForTesting(_ id: BodyID?) { targetID = id }
+    /// The fuel gauge's readout text while aiming, and whether it is showing (after a render).
+    var fuelGaugeTextForTesting: String? { fuelGauge.labelText }
+    var fuelGaugeVisibleForTesting: Bool { !fuelGauge.isHidden }
     var futuresComputingForTesting: Bool { futures.isComputing }
     /// Whether ship `id`'s exhaust is showing (after a render).
     func exhaustVisibleForTesting(_ id: BodyID) -> Bool {
