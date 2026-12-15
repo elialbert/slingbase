@@ -25,8 +25,13 @@ export interface Config {
   dockSettle: number;
   /** A ship touching its target's surface slower than this lands (docks) instead of crashing, u/s. */
   landSpeed: number;
-  /** A burn from a docked/landed ship starts with up to this much Δv as an instant push (mass driver). 0 = off. */
+  /** A burn from a ship docked at a base starts with up to this much Δv as an instant push (the base's
+   *  mass driver). From anywhere else it burns at its thrust. 0 = off. */
   launchImpulse: number;
+  /** At a base: fastest arrival (beyond the target's escape speed) its catcher can take, u/s. */
+  baseDockSpeed: number;
+  /** At a base: the catcher's pull, u/s². It brakes the ship for free (no fuel). */
+  baseCatchAccel: number;
 }
 
 export function defaultConfig(): Config {
@@ -44,5 +49,7 @@ export function defaultConfig(): Config {
     dockSettle: 0.3,
     landSpeed: 1.5,
     launchImpulse: 1e9,
+    baseDockSpeed: 20,
+    baseCatchAccel: 20,
   };
 }

@@ -468,8 +468,21 @@ export class Renderer {
     const h = this.heading(b);
     const s = Math.max(5.5, b.radius * a.zoom);
     const t = a.realTime;
-    const burning = a.world.burns.some((u) => u.ship === b.id);
+    const burning = a.world.burns.some((u) => u.ship === b.id && !u.free);
     const st = a.rules.ship(a.game, b.id);
+    // A base's catcher reeling the ship in: a pulsing tether instead of a flame.
+    const caught = a.world.burns.find((u) => u.ship === b.id && u.free && u.brake !== undefined);
+    const host = caught ? a.world.body(caught.brake!) : undefined;
+    if (host) {
+      const [hx, hy] = this.V(...a.posOf(host), ox, oy);
+      g.save();
+      g.strokeStyle = css(AMBER, 0.55 + 0.3 * Math.sin(t * 18));
+      g.lineWidth = 1.5;
+      g.setLineDash([3, 3]);
+      g.lineDashOffset = -t * 30;
+      g.beginPath(); g.moveTo(hx, hy); g.lineTo(x, y); g.stroke();
+      g.restore();
+    }
     g.save();
     g.translate(x, y);
     // Glow.

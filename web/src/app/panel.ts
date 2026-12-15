@@ -48,7 +48,7 @@ export class Panel {
     live(th, s.tuning, 'fullScale', 50, 600, 10).name('full drag px');
     live(th, s.tuning, 'exponent', 1, 3, 0.05).name('curve exponent');
     live(th, s.tuning, 'aimTimeScale', 0, 1, 0.05).name('time while aiming');
-    live(th, s.config, 'launchImpulse').name('launch: instant Δv up to');
+    live(th, s.config, 'launchImpulse').name('base launch: instant Δv up to');
 
     // Prediction (§4: preview hypothetical futures).
     const pr = gui.addFolder('Prediction');
@@ -67,6 +67,8 @@ export class Panel {
     live(dk, s.config, 'dockSpeed', 0, 40, 0.5).name('max arrival over gravity');
     live(dk, s.config, 'dockAccel', 1, 60, 0.5).name('brake accel (u/s²)');
     live(dk, s.config, 'landSpeed', 0, 10, 0.1).name('soft landing speed');
+    live(dk, s.config, 'baseDockSpeed', 0, 80, 1).name('base: max arrival over gravity');
+    live(dk, s.config, 'baseCatchAccel', 1, 100, 1).name('base: catcher pull (u/s²)');
     live(dk, s.tuning, 'captureZones').name('show capture ring');
 
     // Economy (§6 minimal rules).

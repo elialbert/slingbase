@@ -30,7 +30,7 @@ function plan(target: number) {
       w.schedule({ kind: 'target', ship: SHIP, step: w.step, target });
       w.schedule({ kind: 'burn', ship: SHIP, step: w.step, dx: dir * h.vx / l, dy: dir * h.vy / l, dv, accel: 10 });
       const r = fly(w, target, wait);
-      if (r && (!best || dv + r < best.dv + best.cost)) best = { wait, dir, dv, cost: r };
+      if (r !== null && (!best || dv + r < best.dv + best.cost)) best = { wait, dir, dv, cost: r };
     }
   }
   return best;

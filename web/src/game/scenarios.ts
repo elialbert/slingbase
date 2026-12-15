@@ -4,7 +4,7 @@
 
 import { defaultConfig, type Config } from '../sim/config';
 import { circular, elliptical, trueFromMean } from '../sim/kepler';
-import { AttachMode, makeMassive, makeRock, makeShip, World, type Body } from '../sim/world';
+import { AttachMode, Kind, makeMassive, makeRock, makeShip, World, type Body } from '../sim/world';
 import { newShipState, robotName, type GameState, type Puzzle, type Route, type Rules } from './rules';
 
 export type Role = 'star' | 'planet' | 'moon' | 'ship' | 'rock';
@@ -60,6 +60,11 @@ function prng(seed: number) {
   };
 }
 
+/** Every planet and moon starts with a base (catcher + mass driver); the star, barycentres and rocks don't. */
+function withBases(bodies: Body[]) {
+  for (const b of bodies) if (b.kind === Kind.Massive && !b.pinned && b.radius > 0) b.base = true;
+}
+
 function emptyGame(): GameState {
   return { stock: 0, delivered: 0, depots: [], deposits: [], ships: [], routes: [], nextRouteId: 1, nextShipId: 100, fuelBought: 0, goal: null, doneStep: -1, puzzle: null, visited: [], fuel0: 0, score: 0, notes: [] };
 }
@@ -105,6 +110,7 @@ export function phase1(cfg: Config = defaultConfig()): Built {
   ]);
   const game = emptyGame();
   game.ships.push(newShipState(10, 'Ship 1'), newShipState(11, 'Ship 2'));
+  withBases(bodies);
   return { world: new World(bodies, cfg), game, looks, extent: 375, startExtent: 375, focus: 1, hint: '', mode: 'sandbox' };
 }
 
@@ -280,6 +286,7 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
     }
   }
   void M;
+  withBases(bodies);
   return { world: new World(bodies, cfg), game, looks, extent: 1150, startExtent, focus, hint, mode };
 }
 
@@ -293,7 +300,7 @@ const DEMO_ROUTES: Route[] = [
 
 /** Daily-puzzle levels (vision §8): same system, one robot at Tide, a fixed tank, no depots. */
 export const PUZZLES: Record<string, Puzzle & { tank: number }> = {
-  'p-pell': { kind: 'reach', targets: [8], radius: 0, tank: 40, medals: [17, 21, 28], brief: 'Puzzle: dock at Pell, the far blush-pink planet, on as little Δv as you can.' },
+  'p-pell': { kind: 'reach', targets: [8], radius: 0, tank: 40, medals: [12, 15, 20], brief: 'Puzzle: dock at Pell, the far blush-pink planet, on as little Δv as you can.' },
   'p-escape': { kind: 'escape', targets: [], radius: 1500, tank: 30, medals: [9.5, 11, 14], brief: 'Puzzle: leave the system — get 1500 units from the star — on as little Δv as you can.' },
   'p-tour': { kind: 'reach', targets: [1000, 1002, 1004], radius: 0, tank: 60, medals: [32, 38, 46], brief: 'Puzzle: dock at all three L4 trojans (ahead of Atlas), in any order.' },
 };

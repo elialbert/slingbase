@@ -313,6 +313,8 @@ export class Game {
         if (!s || !b?.attach || b.attach.mode !== AttachMode.Dock) break;
         if (s.cargo < R.depotCost || this.isDepot(g, b.attach.host)) break;
         s.cargo -= R.depotCost;
+        // A depot comes with a base (catcher + mass driver) if the body has none.
+        if (!w.body(b.attach.host)?.base) out.push({ kind: 'base', body: b.attach.host, step: w.step, on: true });
         g.depots.push(b.attach.host);
         g.depots.sort((x, y) => x - y);
         g.notes.push({ step: w.step, text: `Depot set up`, kind: 'build' });

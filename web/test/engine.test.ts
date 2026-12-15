@@ -172,6 +172,42 @@ describe('engine', () => {
     expect(light.ev.some((e) => e.type === 'docked')).toBe(false);
   });
 
+  it("a base's catcher brakes for free and takes arrivals too fast for a bare rock", () => {
+    const run = (base: boolean) => {
+      const sun = makeMassive(1, 0, 0, 0, 0, 0, 1, true);
+      const w = new World([sun, makeShip(10, -40, 51, 12, 0, 0.2, 40), makeRock(20, 0, 50, 0, 0, 0.3)]);
+      w.schedule({ kind: 'target', ship: 10, step: 0, target: 20 });
+      if (base) w.schedule({ kind: 'base', body: 20, step: 0, on: true });
+      return { w, ev: w.advance(1200) };
+    };
+    // 12 u/s is over the bare limit (8) but under a base's (20).
+    const bare = run(false);
+    expect(bare.ev.some((e) => e.type === 'docked')).toBe(false);
+    const based = run(true);
+    const d = based.ev.find((e) => e.type === 'docked');
+    expect(d && d.type === 'docked' && d.cost).toBe(0);
+    expect(based.ev.some((e) => e.type === 'dockBraking' && e.caught)).toBe(true);
+    expect(based.w.body(10)!.fuel).toBe(40);
+    expect(based.w.body(10)!.attach?.host).toBe(20);
+  });
+
+  it('launches: instant from a base, at thrust from bare ground', () => {
+    const run = (base: boolean) => {
+      const sun = makeMassive(1, 0, 0, 0, 0, 0, 1, true);
+      const r = makeRock(20, 0, 50, 0, 0, 0.3);
+      r.base = base;
+      const s = makeShip(10, 1, 50, 0, 0, 0.2, 40);
+      s.attach = { host: 20, mode: AttachMode.Dock, step: 0, ox: 1, oy: 0 };
+      const w = new World([sun, r, s]);
+      w.schedule({ kind: 'burn', ship: 10, step: 0, dx: 1, dy: 0, dv: 5, accel: 10 });
+      w.advance(1);
+      return w.body(10)!.vx;
+    };
+    expect(run(true)).toBe(5);
+    // One step of 10 u/s² thrust.
+    expect(run(false)).toBeCloseTo(10 / 120, 12);
+  });
+
   it('a predicted docking is the docking that happens', () => {
     const sun = makeMassive(1, 0, 0, 0, 0, 0, 1, true);
     const w = new World([sun, makeShip(10, -10, 51, 2, 0, 0.2, 10), makeRock(20, 0, 50, 0.5, 0, 0.3)]);
@@ -187,6 +223,7 @@ describe('engine', () => {
     const sun = makeMassive(1, 0, 0, 0, 0, 100_000, 6, true);
     const p = circular(sun, 150, 0);
     const pl = makeMassive(2, p.x, p.y, p.vx, p.vy, 60, 1.1);
+    pl.base = true; // its mass driver: thrust alone (10 u/s²) can't climb out of 18 u/s² gravity here
     const s = makeShip(10, p.x + 1.8, p.y, p.vx, p.vy, 0.2, 40);
     s.attach = { host: 2, mode: AttachMode.Dock, step: 0, ox: 1.8, oy: 0 };
     const w = new World([sun, pl, s]);

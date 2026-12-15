@@ -487,7 +487,7 @@ export class Hud {
         <div class="line dim">You are the planning AI. Teach robot ships orbital routes; they repeat them for you.</div>
         <table>
           <tr><td>Drag from a robot</td><td>aim a burn (slingshot: pull back, like a catapult). The dotted line is the future. Release to commit; drag back onto the robot to cancel.</td></tr>
-          <tr><td>Tap a body</td><td>with a robot selected: target it. If its path crosses the dashed capture ring slowly enough, it brakes to a stop there and docks (the braking costs fuel). The target's gravity lets you come in faster at heavy planets.</td></tr>
+          <tr><td>Tap a body</td><td>with a robot selected: target it. If its path crosses the dashed capture ring slowly enough, it brakes to a stop there and docks. Every planet and moon has a base whose catcher brakes you for free and takes fast arrivals; at a bare rock you must come in slow and pay for the braking. A depot gives a rock a base.</td></tr>
           <tr><td>Double-tap</td><td>follow a body (reference frame). Double-tap space to return.</td></tr>
           <tr><td>Drag / wheel / pinch</td><td>pan and zoom</td></tr>
           <tr><td>Space · [ ] · R · Z</td><td>pause · slower/faster · hold to rewind · undo</td></tr>
