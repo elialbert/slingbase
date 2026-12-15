@@ -166,10 +166,9 @@ struct FiniteBurnTests {
         _ = PreviewCommitTests.play(time, steps: 120)
         time.togglePause()
         let (c, commits) = PreviewCommitTests.controller()
-        c.style = .direct
         #expect(c.thrust == Self.burn)                            // the app default
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(-40, 100))                                // Δv ≈ 7: ~0.9 s of thrust
+        c.move(to: Vec2(40, -100))                                // Δv ≈ 7: ~0.9 s of thrust
         c.frame(time.clock)
         let preview = try await PreviewCommitTests.waitForPreview(c, time)
         let n = Self.steps(preview.deltaV)
@@ -190,11 +189,10 @@ struct FiniteBurnTests {
         var t = PreviewCommitTests.play(time, steps: 60)
         time.togglePause()
         let (c, commits) = PreviewCommitTests.controller()
-        c.style = .direct
 
         // First release: a burn at the paused step.
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(120, 0))
+        c.move(to: Vec2(-120, 0))
         c.frame(time.clock)
         let first = try await PreviewCommitTests.waitForPreview(c, time)
         #expect(c.end(time: time) != nil)
@@ -203,7 +201,7 @@ struct FiniteBurnTests {
         // Second drag, still paused: the preview starts where the first burn
         // ends, is blocked, and releasing commits nothing.
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(0, 100))
+        c.move(to: Vec2(0, -100))
         c.frame(time.clock)
         let blocked = try await PreviewCommitTests.waitForPreview(c, time)
         #expect(blocked.applyStep == end)
@@ -219,7 +217,7 @@ struct FiniteBurnTests {
         time.togglePause()
         #expect(time.clock.world.activeBurn(for: Self.ship) != nil)
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(0, 100))
+        c.move(to: Vec2(0, -100))
         c.frame(time.clock)
         let waiting = try await PreviewCommitTests.waitForPreview(c, time)
         #expect(waiting.applyStep == end && c.isBlocked(waiting, time.clock))

@@ -200,9 +200,8 @@ struct FuelTests {
         time.togglePause()
 
         let c = Self.controller()
-        c.style = .direct
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(400, 0))                                     // the full 24 asked for
+        c.move(to: Vec2(-400, 0))                                     // the full 24 asked for
         #expect(abs(c.requestedDeltaV.length - ThrustMapping.maxDeltaV) < 1e-9)
         let clamped = c.deltaV(for: time.clock)
         #expect(abs(clamped.length - left) < 1e-9)
@@ -237,13 +236,12 @@ struct FuelTests {
         _ = PreviewCommitTests.play(time, steps: 20)
         time.togglePause()
         let c = Self.controller()
-        c.style = .direct
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))
-        c.move(to: Vec2(70, 40))
+        c.move(to: Vec2(-70, -40))
         c.frame(time.clock)
         let preview = try await PreviewCommitTests.waitForPreview(c, time)
         // The finger moves on after the frame drew that preview; a release still commits it.
-        c.move(to: Vec2(150, 90))
+        c.move(to: Vec2(-150, -90))
         #expect(c.requestedDeltaV.length > preview.deltaV.length + 1)
         let readout = try #require(c.fuelReadout(for: time.clock))
         #expect(abs(readout.spend - preview.deltaV.length) < 1e-9)
@@ -271,9 +269,8 @@ struct FuelTests {
         #expect(time.clock.timeline.fuelReadout(for: Self.ship).isEmpty)
 
         let c = Self.controller()
-        c.style = .direct
         #expect(c.begin(shipID: Self.ship, in: time.clock.world))   // the drag starts, to show the empty gauge
-        c.move(to: Vec2(120, 30))
+        c.move(to: Vec2(-120, -30))
         #expect(c.requestedDeltaV != .zero)
         #expect(c.deltaV(for: time.clock) == .zero)
         #expect(c.request(for: time.clock)?.candidate.deltaV == .zero)
@@ -319,9 +316,8 @@ struct FuelTests {
         scene.update(10)
         try scene.time.commit(shipID: Self.ship, deltaV: Vec2(Self.budget, 0), thrust: Self.burn)
         scene.select(Self.ship)
-        scene.impulse.style = .direct
         #expect(scene.impulse.begin(shipID: Self.ship, in: scene.time.clock.world))
-        scene.impulse.move(to: Vec2(100, 0))
+        scene.impulse.move(to: Vec2(-100, 0))
         scene.update(10.01)
         #expect(scene.fuelGaugeTextForTesting == "no Δv")
         #expect(scene.fuelSpeech == "No delta v left, this ship can't burn")
@@ -336,9 +332,8 @@ struct FuelTests {
         scene.update(t)
         scene.time.togglePause()   // the preview stays valid while the finger moves
         scene.select(Self.ship)
-        scene.impulse.style = .direct
         #expect(scene.impulse.begin(shipID: Self.ship, in: scene.time.clock.world))
-        scene.impulse.move(to: Vec2(70, 40))
+        scene.impulse.move(to: Vec2(-70, -40))
         var checked = 0
         let deadline = ContinuousClock.now + .seconds(30)
         while checked < 3, ContinuousClock.now < deadline {
@@ -347,7 +342,7 @@ struct FuelTests {
             if let drawn = scene.impulse.drawn {
                 // The finger moves on every frame (once a preview exists): the
                 // gauge must follow the latched preview, not the finger.
-                scene.impulse.move(to: Vec2(70 + Double(checked + 1) * 20, 40))
+                scene.impulse.move(to: Vec2(-70 - Double(checked + 1) * 20, -40))
                 let expected = String(format: "Δv %.1f of %.1f", drawn.deltaV.length, Self.budget)
                 #expect(scene.fuelGaugeTextForTesting == expected)
                 checked += 1

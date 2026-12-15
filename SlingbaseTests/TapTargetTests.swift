@@ -36,11 +36,4 @@ struct TapTargetTests {
         let r = Array(timeFrames().values)
         for i in r.indices { for j in r.indices where j > i { #expect(!r[i].intersects(r[j])) } }
     }
-
-    @Test func thrustToggleIsAtLeast44() {
-        let model = TimeControlsModel(clock: SimClock(timeline: Timeline(initial: DemoSystem.makeWorld())))
-        let f = measure(ThrustStyleToggle(impulse: ImpulseController(defaults: nil), time: model))
-        let r = f["thrust"]
-        #expect(r != nil && r!.width >= 44 && r!.height >= 44)
-    }
 }

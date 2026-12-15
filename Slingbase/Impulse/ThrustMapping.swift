@@ -1,24 +1,8 @@
 import Foundation
 import SlingCore
 
-/// How a drag on the selected ship becomes a thrust (vision §4, ticket 0004).
-/// Both variants are kept behind a toggle so the owner can compare them.
-enum ThrustStyle: String, CaseIterable, Sendable {
-    /// Drag in the direction you want to thrust.
-    case direct
-    /// Pull back like a slingshot: the thrust points away from the finger.
-    case slingshot
-
-    /// The variant the app starts with until the owner flips it. Slingshot:
-    /// the predicted path then grows away from the finger instead of under it.
-    static let defaultStyle = ThrustStyle.slingshot
-
-    var toggled: ThrustStyle { self == .direct ? .slingshot : .direct }
-
-    var label: String { self == .direct ? "Direct" : "Slingshot" }
-}
-
-/// Drag length → Δv. Every tuning constant for the curve lives here.
+/// Drag length → Δv, slingshot style: pull back from the ship and it thrusts
+/// the opposite way (vision §4, tickets 0004, 0016). Every tuning constant for the curve lives here.
 ///
 /// Drags are measured in screen points, so the same finger movement gives the
 /// same Δv at every zoom. The curve:
@@ -44,13 +28,14 @@ enum ThrustMapping {
 
     /// Δv for a drag of `drag` screen points (scene coordinates, y up).
     /// Screen and world axes are parallel (the camera doesn't rotate), so
-    /// the direction carries over unchanged. Non-finite drags give zero.
-    static func deltaV(forDrag drag: Vec2, style: ThrustStyle) -> Vec2 {
+    /// the direction carries over, reversed (the thrust points away from the
+    /// finger). Non-finite drags give zero.
+    static func deltaV(forDrag drag: Vec2) -> Vec2 {
         let length = drag.length
         guard length.isFinite, length > deadZone else { return .zero }
         let magnitude = maxDeltaV * curve(length)
         let direction = drag * (1 / length)
-        return direction * (style == .direct ? magnitude : -magnitude)
+        return direction * -magnitude
     }
 
     /// 0…1: fraction of `maxDeltaV` for a drag `length` points long.
