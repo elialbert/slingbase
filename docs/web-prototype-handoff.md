@@ -114,8 +114,11 @@ with the drawn size.
   `|Δv| = 24 · u^1.6`, where `u = (len − 14)/200` is clamped to 0…1. Drag
   back onto the ship to cancel.
 - **Reference frames:** a frame is a body, and its origin moves with it (no
-  rotation). Everything, including trails and predictions, is drawn as
-  `p(s) − origin(s)` at the same step. Trails store every body's position per
+  rotation). Bodies, trails and predictions are drawn as
+  `p(s) − origin(s)` at the same step, with exceptions: a trail's or
+  prediction's own body (and any ship or pinned body that is part of the
+  frame) uses its *current* position in the origin, so a followed ship's
+  preview doesn't collapse to a point. Trails store every body's position per
   sample, so they can be re-expressed in any frame. A switch eases over 0.7 s.
   Panning keeps the frame (an owner-may-flip call).
 - **Time:** speeds ¼, ½, 1, 2, 4, 8, 16×. Hold-to-rewind runs at 4×. Undo
@@ -151,13 +154,13 @@ with the drawn size.
 
 | Ticket | What | Status |
 |---|---|---|
-| 0009 | System v2 (scales, eccentric planets, 3:2 pair, belt) | running |
+| 0009 | System v2 (scales, eccentric planets, 3:2 pair, belt) | ready (in `tasks/ready`; a worker is on it) |
 | 0010 | Future paths for any body; ship targets | ready, after 0009 |
 | 0011 | 44 pt tap targets on the time controls | ready |
 | 0012 | Pull-zone circles | ready, after 0009 |
-| 0013 | Finite burns with an acceleration cap | ready, after 0009 |
-| 0014 | Δv budget and fuel gauge | ready, after 0013 |
-| 0015 | Closest-approach readout | ready, after 0010 |
+| 0013 | Finite burns with an acceleration cap | proposed (no task file yet), after 0009 |
+| 0014 | Δv budget and fuel gauge | proposed (no task file yet), after 0013 |
+| 0015 | Closest-approach readout | proposed (no task file yet), after 0010 |
 
 The web prototype can run ahead of these. When it settles a question (a cap
 value, a gesture, a system layout), write the numbers down. iOS tickets that
