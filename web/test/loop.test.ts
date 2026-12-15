@@ -10,4 +10,28 @@ describe('logistics loop', () => {
     expect(out).toContain('Route learned');
     expect(out).toMatch(/note goal Goal reached/);
   }, 130_000);
+
+  // The case that used to miss: a route taught with three burns (launch, a
+  // second push 3 s later, a mid-course fix). The launch adjustment fits the
+  // whole route to each window's sky before leaving, and corrections wait
+  // until the taught burns are done, so every trip docks and no window is
+  // passed up. PLANS pins the teaching flights the search finds (saves ~100 s).
+  it('autopilot flies a three-burn route Tide→Dune trip after trip', () => {
+    const out = execFileSync('npx', ['tsx', 'scripts/loop.ts', '4'], {
+      encoding: 'utf8',
+      timeout: 120_000,
+      env: { ...process.env, SPLIT: '1', PLANS: '[{"wait":960,"dir":1,"dv":10,"cost":0},{"wait":2040,"dir":-1,"dv":5,"cost":0}]' },
+    });
+    expect(out).toContain('taught legs 3,1');
+    expect(out).toMatch(/note goal Goal reached/);
+    expect(out).not.toMatch(/missed the target|skipped a window/);
+    // 12 game minutes: 8 round trips (the old autopilot managed 7, paying ~1.3 Δv a trip in fixes).
+    const trips = Number(/trips (\d+)/.exec(out)?.[1]);
+    expect(trips).toBeGreaterThanOrEqual(8);
+    // The card's "launch window in ~…" countdown, read 5–60 s ahead: the
+    // alignment time is exact (planets run forward), but the robot launches
+    // where the nudge works best inside the ±25° scan, up to ~11 s either side.
+    const err = Number(/launch eta worst error ([\d.]+)/.exec(out)?.[1]);
+    expect(err).toBeLessThan(15);
+  }, 130_000);
 });

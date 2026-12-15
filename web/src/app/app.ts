@@ -11,6 +11,10 @@ import { Trails } from './trails';
 import { thrustCurve, type Settings } from './tuning';
 
 export const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64];
+/** Skip to launch: wall time spent stepping per frame, ms (keeps the page responsive). */
+const SKIP_FRAME_MS = 12;
+/** Skip to launch: give up after this many game seconds. */
+const SKIP_MAX = 1800;
 export const STEPS_PER_SEC = 120;
 
 export interface Aim {
@@ -56,6 +60,10 @@ export class App {
   acc = 0;
   alpha = 1;
   rewinding = false;
+  /** Skip to launch: fast-forward until this robot launches (-1 = off). */
+  skipShip = -1;
+  /** ...but no further than this step. */
+  skipUntil = 0;
   lastT = 0;
   realTime = 0;
   /** Positions before the latest step, by id (for interpolation). */
@@ -149,7 +157,10 @@ export class App {
     this.frameEvents = [];
     const T = this.t;
 
-    if (this.rewinding) {
+    if (this.rewinding) this.skipShip = -1;
+    if (this.skipShip >= 0) {
+      this.runSkip();
+    } else if (this.rewinding) {
       const back = Math.max(1, Math.round(T.rewindSpeed * STEPS_PER_SEC * realDt * Math.max(1, this.speed)));
       const target = Math.max(this.session.earliest, this.world.step - back);
       if (target < this.world.step) {
@@ -219,11 +230,44 @@ export class App {
     return [p[0] + (b.x - p[0]) * a, p[1] + (b.y - p[1]) * a];
   }
 
-  togglePause() { this.paused = !this.paused; }
-  faster() { this.speedIdx = Math.min(SPEEDS.length - 1, this.speedIdx + 1); }
-  slower() { this.speedIdx = Math.max(0, this.speedIdx - 1); }
+  togglePause() { this.skipShip = -1; this.paused = !this.paused; }
+  faster() { this.skipShip = -1; this.speedIdx = Math.min(SPEEDS.length - 1, this.speedIdx + 1); }
+  slower() { this.skipShip = -1; this.speedIdx = Math.max(0, this.speedIdx - 1); }
+
+  /** Start (or stop) fast-forwarding until robot `id` launches; at most SKIP_MAX game seconds. */
+  skipToLaunch(id: number) {
+    if (this.skipShip === id) { this.skipShip = -1; return; }
+    this.skipShip = id;
+    this.skipUntil = this.world.step + SKIP_MAX * STEPS_PER_SEC;
+    this.paused = false;
+  }
+
+  /** True once the skipping robot has launched, stopped waiting, or the cap is reached. */
+  private skipDone(): boolean {
+    const s = this.rules.ship(this.game, this.skipShip);
+    const b = this.world.body(this.skipShip);
+    return !s || !b || !b.attach || !s.auto || !!s.fly || this.world.step >= this.skipUntil;
+  }
+
+  /** One frame of skipping: as many steps as fit in SKIP_FRAME_MS of wall time. */
+  private runSkip() {
+    const t0 = performance.now();
+    let done = this.skipDone();
+    while (!done && performance.now() - t0 < SKIP_FRAME_MS) {
+      for (let k = 0; k < 16 && !done; k++) {
+        this.session.advance(1, this.frameEvents);
+        this.recordTrails();
+        done = this.skipDone();
+      }
+    }
+    this.prev.clear();
+    this.alpha = 1;
+    this.acc = 0;
+    if (done) this.skipShip = -1;
+  }
 
   undo() {
+    this.skipShip = -1;
     if (this.session.undo()) {
       this.trails.truncate(this.world.step);
       this.prev.clear();

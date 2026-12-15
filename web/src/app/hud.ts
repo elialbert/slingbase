@@ -18,6 +18,14 @@ export function fmtTime(sec: number): string {
   return `${m}:${String(s % 60).padStart(2, '0')}`;
 }
 
+/** A countdown: "12s", "1m 05s", "1h 02m". */
+export function fmtEta(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`;
+}
+
 export interface HudHooks {
   onScenario?: (key: string) => void;
   onRestart?: () => void;
@@ -183,7 +191,7 @@ export class Hud {
       if (s) {
         if (a.rules.isDepot(g, b.attach.host)) what = s.cargo > 0 ? ' · unloading' : b.fuel < a.settings.rules.tank - 0.01 && g.stock > 0 ? ' · refuelling' : '';
         else { const d = a.rules.deposit(g, b.attach.host); if (d && d.ore > 0 && s.cargo < a.settings.rules.cargoCap) what = ' · mining'; }
-        if (s.auto && !what) what = ' · waiting for window';
+        if (s.auto) what += this.launchStatus(s, what !== '');
       }
       return `Docked at ${host}${what}`;
     }
@@ -193,6 +201,23 @@ export class Hud {
       return r ? `Autopilot → ${a.look(r.to).name}` : 'Autopilot';
     }
     return 'Coasting';
+  }
+
+  /**
+   * Autopilot countdown for a docked robot: when it'll be ready, when its
+   * window comes round, or that it's in the window choosing its moment.
+   * `busy`: a mining/unloading/refuelling note is already shown.
+   */
+  private launchStatus(s: ShipState, busy: boolean): string {
+    const a = this.app;
+    const n = a.rules.nextLaunch(a.game, a.world, s);
+    if (!n) return busy ? '' : ' · waiting for window';
+    const skipped = s.lastSkip ? ` (skipped the last one: ${s.lastSkip})` : '';
+    if (!Number.isFinite(n.ready)) return ' · not enough fuel for this route';
+    if (n.open) return ' · in the launch window, picking its moment';
+    const ready = n.ready > 0 ? `, ready in ${fmtEta(n.ready)}` : '';
+    if (!Number.isFinite(n.window)) return `${ready} · waiting for window${skipped}`;
+    return `${ready} · launch window in ~${fmtEta(n.window)}${skipped}`;
   }
 
   private routeName(r: Route) {
@@ -225,7 +250,7 @@ export class Hud {
     const finiteFuel = Number.isFinite(b.fuel);
     const canDepot = logistics && docked && s!.cargo >= R.depotCost - 1e-9 && !a.rules.isDepot(g, host);
     const routes = g.routes;
-    const key = [b.id, docked, crashed, host, tgt, finiteFuel, logistics, s?.rec ? (s.rec.launch >= 0 ? 'f' : 'r') : '', s?.auto, s?.orders.join(','), s?.fly?.route ?? '', routes.map((r) => r.id).join(','), canDepot, a.frame === b.id].join('|');
+    const key = [b.id, docked, crashed, host, tgt, finiteFuel, logistics, s?.rec ? (s.rec.launch >= 0 ? 'f' : 'r') : '', s?.auto, s?.orders.join(','), s?.fly?.route ?? '', a.skipShip === b.id, routes.map((r) => r.id).join(','), canDepot, a.frame === b.id].join('|');
     if (key !== this.cardKey) {
       this.cardKey = key;
       const name = s?.name ?? a.look(b.id).name;
@@ -252,9 +277,10 @@ export class Hud {
         if (S.orders.length) {
           html += `<div class="orders">${S.orders.map((rid, i) => {
             const r = routes.find((x) => x.id === rid);
-            return r ? `<div class="order ${i === S.orderIdx % S.orders.length ? 'next' : ''}">${i + 1}. ${esc(this.routeName(r))} <span class="dim">Δv ${r.dv.toFixed(0)} · ${(r.flight / STEPS_PER_SEC).toFixed(0)}s</span></div>` : '';
+            return r ? `<div class="order ${i === S.orderIdx % S.orders.length ? 'next' : ''}">${i + 1}. ${esc(this.routeName(r))} <span class="dim">Δv ${r.dv.toFixed(0)} · ${(r.flight / STEPS_PER_SEC).toFixed(0)}s${r.skipped ? ` · flew ${r.flown} of ${r.flown + r.skipped} windows` : ''}</span></div>` : '';
           }).join('')}</div>
           <div class="btns"><button class="${S.auto ? 'on' : ''}" data-act="auto">${S.auto ? '◉ autopilot on' : '○ autopilot off'}</button><button class="small" data-act="clearOrders">clear orders</button></div>`;
+          if (S.auto && docked && !S.fly) html += `<button class="wide" data-act="skipLaunch" title="Fast-forward until this robot launches">${a.skipShip === b.id ? '■ stop skipping' : '⏩ Skip to launch'}</button>`;
         }
         const others = routes.filter((r) => !S.orders.includes(r.id) || true);
         if (others.length) {
@@ -529,6 +555,7 @@ export class Hud {
       case 'untarget': a.setTarget(sel, a.targetOf(sel)); break;
       case 'teach': a.action({ kind: 'teach', ship: sel }); this.hint('Teaching: drag from the robot to launch. Target the destination, fly there and dock.', 7); break;
       case 'cancelTeach': a.action({ kind: 'cancelTeach', ship: sel }); break;
+      case 'skipLaunch': a.skipToLaunch(sel); break;
       case 'auto': { const s = a.rules.ship(a.game, sel); if (s) a.action({ kind: 'auto', ship: sel, on: !s.auto }); break; }
       case 'clearOrders': a.action({ kind: 'clearOrders', ship: sel }); break;
       case 'addOrder': a.action({ kind: 'addOrder', ship: sel, route: id }); break;

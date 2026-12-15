@@ -246,7 +246,7 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
       hint = puzzle.brief;
     } else if (level === 'demo') {
       // A running company (vision §6 "aquarium"): routes taught by scripts/loop.ts, robots on autopilot.
-      game.routes = DEMO_ROUTES.map((r) => ({ ...r, legs: r.legs.map((l) => ({ ...l })) }));
+      game.routes = DEMO_ROUTES.map((r) => ({ ...r, legs: r.legs.map((l) => ({ ...l })), flown: 0, skipped: 0 }));
       game.nextRouteId = 1 + Math.max(...game.routes.map((r) => r.id));
       const crew: { from: number; orders: number[]; idx: number }[] = [
         { from: 3, orders: [1, 2], idx: 0 },
@@ -291,7 +291,7 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
 }
 
 /** Routes learned by scripts/loop.ts (DUMP=1 npx tsx scripts/loop.ts <trojan>). */
-const DEMO_ROUTES: Route[] = [
+const DEMO_ROUTES: Omit<Route, 'flown' | 'skipped'>[] = [
   { id: 1, from: 3, to: 1001, phase: 1.1273363773191967, legs: [{ at: 0, pro: 9.000000000000002, rad: 0 }, { at: 2311, pro: -0.5477539263051289, rad: -0.026593981955925924 }], flight: 6601, dv: 15.391955660411128, pad: { ang: -2.0674541202285472, r: 1.76 } },
   { id: 2, from: 1001, to: 3, phase: 2.668329504211083, legs: [{ at: 0, pro: -3.999999999999999, rad: 0 }], flight: 4768, dv: 11.439005911112943, pad: { ang: -0.4042948417423351, r: 0.6631197181585978 } },
   { id: 3, from: 3, to: 1003, phase: 1.6175928217885147, legs: [{ at: 0, pro: 8, rad: 0 }, { at: 1303, pro: 1.456907944336523, rad: -2.1658218615035914 }], flight: 3681, dv: 16.421869224729193, pad: { ang: -1.3715766282685058, r: 1.76 } },

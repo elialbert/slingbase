@@ -28,7 +28,9 @@ function plan(target: number) {
       // prograde of the host around the Sun (velocity direction)
       const l = Math.hypot(h.vx, h.vy);
       w.schedule({ kind: 'target', ship: SHIP, step: w.step, target });
-      w.schedule({ kind: 'burn', ship: SHIP, step: w.step, dx: dir * h.vx / l, dy: dir * h.vy / l, dv, accel: 10 });
+      const split = process.env.SPLIT && target !== HOME ? 0.6 : 1;
+      w.schedule({ kind: 'burn', ship: SHIP, step: w.step, dx: dir * h.vx / l, dy: dir * h.vy / l, dv: dv * split, accel: 10 });
+      if (split < 1) w.schedule({ kind: 'burn', ship: SHIP, step: w.step + 360, dx: dir * h.vx / l, dy: dir * h.vy / l, dv: dv * (1 - split), accel: 10 });
       const r = fly(w, target, wait);
       if (r !== null && (!best || dv + r < best.dv + best.cost)) best = { wait, dir, dv, cost: r };
     }
@@ -55,7 +57,9 @@ function fly(w: World, target: number, t0: number): number | null {
   return d && d.type === 'docked' ? spent + d.cost : null;
 }
 function execute(target: number) {
-  const p = plan(target);
+  // PLANS='[out, back]' (JSON plans as logged): skip the search (tests).
+  const given = process.env.PLANS ? JSON.parse(process.env.PLANS)[target === HOME ? 1 : 0] : null;
+  const p = given ?? plan(target);
   if (!p) { log('no plan to', target); process.exit(1); }
   log('plan', JSON.stringify(p));
   S.advance(p.wait);
@@ -64,8 +68,16 @@ function execute(target: number) {
   const h = S.world.body(S.world.body(SHIP)!.attach!.host)!;
   const l = Math.hypot(h.vx, h.vy);
   S.commitInput({ kind: 'target', ship: SHIP, step: S.step, target });
-  S.commitInput({ kind: 'burn', ship: SHIP, step: S.step, dx: p.dir * h.vx / l, dy: p.dir * h.vy / l, dv: p.dv, accel: 10 });
+  // SPLIT=1: teach the outbound launch as two burns (60% now, 40% 3 s later,
+  // same direction), like a player feeling their way out: a multi-burn route.
+  const split = process.env.SPLIT && target !== HOME ? 0.6 : 1;
+  S.commitInput({ kind: 'burn', ship: SHIP, step: S.step, dx: p.dir * h.vx / l, dy: p.dir * h.vy / l, dv: p.dv * split, accel: 10 });
   S.advance(1);
+  if (split < 1) {
+    S.advance(359);
+    S.commitInput({ kind: 'burn', ship: SHIP, step: S.step, dx: p.dir * h.vx / l, dy: p.dir * h.vy / l, dv: p.dv * (1 - split), accel: 10 });
+    S.advance(1);
+  }
   const pr = predict(S.world, [], 70 * 120, 20, [SHIP, target]);
   const a = pr.tracks.get(SHIP)!, t = pr.tracks.get(target)!;
   let near = Infinity, kn = 0;
@@ -101,14 +113,21 @@ for (const m of ['simulateRoute', 'correction'] as const) {
   const f = (game as any)[m].bind(game);
   (game as any)[m] = (...a: unknown[]) => { const t = performance.now(); const r = f(...a); const p = (prof[m] ??= [0, 0]); p[0]++; p[1] += performance.now() - t; return r; };
 }
+log('taught legs', S.game.routes.map((r) => r.legs.length).join(','));
 if (process.env.DUMP) { console.log('ROUTES', JSON.stringify(S.game.routes)); process.exit(0); }
 S.commitAction({ kind: 'auto', ship: SHIP, on: true });
 const t0 = Date.now();
 let lastNote = 0;
 let wasFly: unknown = null;
+// Countdown check: the card's launch ETA, taken 5–60 s before each launch, vs when it launched.
+let eta: number[] = [], etaErr = 0, flying = false;
 for (let k = 0; k < 120 * 60 * 12; k += 120) {
   S.advance(120);
   const sh = game.ship(S.game, SHIP)!;
+  const nl = game.nextLaunch(S.game, S.world, sh);
+  if (nl && !nl.open && nl.window >= 5 && nl.window <= 60) eta.push(S.step + nl.window * 120);
+  if (sh.fly && !flying) { for (const e of eta) etaErr = Math.max(etaErr, Math.abs(e - sh.fly.launch) / 120); eta = []; }
+  flying = !!sh.fly;
   if (sh.fly && process.env.V) {
     const r = S.game.routes.find((x) => x.id === sh.fly!.route)!;
     const pr = predict(S.world, [], 70 * 120, 20, [SHIP, r.to]);
@@ -146,4 +165,5 @@ for (let k = 0; k < 120 * 60 * 12; k += 120) {
   S.game.notes.length = 0;
 }
 const sh = game.ship(S.game, SHIP)!;
+log('launch eta worst error', etaErr.toFixed(1), 's');
 console.log(JSON.stringify(prof)); log('after 12 min autopilot: delivered', S.game.delivered.toFixed(1), 'stock', S.game.stock.toFixed(1), 'trips', sh.trips, 'fuel', S.world.body(SHIP)!.fuel.toFixed(1), 'wall', (Date.now() - t0) / 1000, 's');
