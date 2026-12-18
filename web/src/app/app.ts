@@ -1,5 +1,5 @@
 // The app: owns the session, the clock, camera/frames, selection, aiming and
-// predictions. Rendering (render.ts), gestures (input.ts), DOM (hud.ts) and
+// predictions. Rendering (render.ts), gestures (input.ts), the panel (panel.ts) and
 // sound (audio.ts) read from it; only the session mutates the simulation.
 
 import { Game, primaryOf, type GameAction, type Route } from '../game/rules';

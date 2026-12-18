@@ -25,6 +25,8 @@ export const ARCADE_APP: Readonly<ArcadeApp> = {
   zoomTimeMax: 2.5,
   /** Real seconds for the clock rate to settle (63%) on a new zoom's, so a pinch doesn't jerk it. */
   zoomTimeEase: 0.2,
+  /** The frame-time overlay (docs/performance-plan.md): sim, prediction and draw ms per frame. `?perf` turns it on too. */
+  perf: false,
 };
 
 export function arcadeSettings(): Settings {

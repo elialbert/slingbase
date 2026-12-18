@@ -105,7 +105,7 @@ export interface Settings {
   config: Config;
   rules: Rules;
   params: ScenarioParams;
-  /** Arcade page only (arcadetuning.ts): its app-side knobs. */
+  /** The page's app-side knobs (arcadetuning.ts). */
   arcade?: ArcadeApp;
 }
 
@@ -119,6 +119,8 @@ export interface ArcadeApp {
   zoomTimePow: number;
   zoomTimeMax: number;
   zoomTimeEase: number;
+  /** The frame-time overlay (perfhud.ts) in the corner. */
+  perf: boolean;
 }
 
 export function defaultSettings(): Settings {

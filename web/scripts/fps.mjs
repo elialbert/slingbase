@@ -6,7 +6,7 @@ import { chromium } from 'playwright-core';
 import fs from 'fs';
 import path from 'path';
 
-const url = process.argv[2] ?? 'http://localhost:5173/arcade.html?perf';
+const url = process.argv[2] ?? 'http://localhost:5173/?perf';
 const rate = Number(process.env.RATE ?? 4);
 const profDir = process.env.PROFILE;
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome', args: ['--use-gl=angle', '--enable-unsafe-swiftshader'] });

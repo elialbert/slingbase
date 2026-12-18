@@ -1,133 +1,159 @@
+// Arcade: the gravity toy with no controls and no words on screen.
+// One fixed speed; time stops while you pull back to aim; fuel is the disc
+// around the robot; you dock with whatever capture ring your path reaches.
+// Pan, pinch-zoom and double-tap-to-follow stay. A crashed or stranded robot
+// is replaced at the last base it docked at.
+
 import './style.css';
-import { App, STEPS_PER_SEC } from './app/app';
-import { Renderer, shipColor } from './app/render';
+import { App } from './app/app';
+import { Renderer } from './app/render';
 import { Gestures } from './app/input';
-import { Hud } from './app/hud';
-import { Panel } from './app/panel';
 import { Sound } from './app/audio';
 import { decodeSettings } from './app/tuning';
+import { arcadeSettings } from './app/arcadetuning';
+import { RobotWatch } from './app/arcadeplay';
+import { arcadeLayout, Panel } from './app/panel';
 import { Kind } from './sim/world';
 import { installDebugLog } from './app/debuglog';
+import { installArcadeLog } from './app/arcadelog';
 import { PerfHud } from './app/perfhud';
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
-const query = new URLSearchParams(location.search);
-const settings = decodeSettings(query.get('p'));
-// ?s=<scenario key> — short links (e.g. ?s=p-escape for a puzzle).
-if (query.get('s')) settings.scenario = query.get('s')!;
+// Arcade's defaults, with any changes the URL carries (?p=, written by the panel).
+const settings = decodeSettings(new URLSearchParams(location.search).get('p'), arcadeSettings);
+settings.scenario = 'arcade';
+/** Arcade knobs (app side; defaults in app/arcadetuning.ts). The panel edits them in place. */
+const ARCADE_APP = settings.arcade!;
 const app = new App(settings);
-/** `?perf`: frame-time overlay (docs/performance-plan.md). */
-const perf = PerfHud.wanted() ? new PerfHud(app) : null;
+// `?perf` turns the frame-time overlay on (the panel's View › perf overlay is the same switch).
+if (PerfHud.wanted()) settings.arcade!.perf = true;
+/** The frame-time overlay (docs/performance-plan.md), while it is on. */
+let perf: PerfHud | null = null;
+app.grabAny = true;
+// Console telemetry: every engine event (slingDebug), and flight expectations vs outcomes (arcadeDebug).
+const dbg = installDebugLog(app);
+const alog = installArcadeLog(app);
 const renderer = new Renderer(canvas, app);
+renderer.arcade = true;
 const sound = new Sound();
-const rgb = (c: number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(',')})`;
-
-const restart = () => {
-  app.load();
-  hud.reset();
+/** Values the page copies out of settings: applied at start and on every panel change. */
+const applyLive = () => {
+  sound.setVolume(settings.tuning.sound, settings.tuning.volume);
+  app.aimCancelPx = ARCADE_APP.cancelPx;
+  if (ARCADE_APP.perf && !perf) perf = new PerfHud(app);
+  else if (!ARCADE_APP.perf && perf) { perf.remove(); perf = null; }
 };
+applyLive();
+/** Restart the whole arcade (the panel's ↺): a fresh system; listeners.onReset below starts a fresh robot watch. */
+const restart = () => app.load();
+// The tuning panel: hidden (nothing on screen) until `g`, or a three-finger tap on a touch screen.
+const panel = new Panel(app, restart, applyLive, { title: 'Arcade tuning', defaults: arcadeSettings, layout: arcadeLayout, hideWhenClosed: true });
+panel.gui.domElement.classList.add('arcade');
+canvas.addEventListener('touchstart', (e) => { if (e.touches.length === 3) panel.toggle(); }, { passive: true });
 
-const hud = new Hud(app, {
-  onScenario: (key) => { settings.scenario = key; panel.gui.controllersRecursive().forEach((c) => c.updateDisplay()); panel.saveUrl(); restart(); },
-  onRestart: restart,
-  onPanel: () => panel.toggle(),
-  onSound: () => { settings.tuning.sound = !settings.tuning.sound; sound.unlock(); applySound(); hud.toast(settings.tuning.sound ? 'Sound on' : 'Sound off'); },
+const newWatch = () => new RobotWatch(app, ARCADE_APP, {
+  wroteOff: (b) => { renderer.addFx({ kind: 'crash', x: b.x, y: b.y, t0: app.realTime, color: [1, 0.6, 0.3] }); sound.fail(); },
+  respawned: (b) => renderer.addFx({ kind: 'launch', x: b.x, y: b.y, t0: app.realTime, color: [0.45, 1, 0.66] }),
 });
-const panel = new Panel(app, restart, () => applySound());
-const applySound = () => sound.setVolume(settings.tuning.sound, settings.tuning.volume);
+let robots = newWatch();
+/** The robot being aimed (app.aim is cleared by the time the release is reported). */
+let aimed = -1;
 
-new Gestures(canvas, app, {
-  onAimStart: () => { sound.unlock(); sound.aim(); },
-  onAimRelease: (ok) => { if (ok) sound.tick(); },
-  onTap: () => { sound.unlock(); hud.cardKey = ''; },
-  onKey: (k) => {
+const gestures = new Gestures(canvas, app, {
+  onAimStart: () => {
+    sound.unlock(); sound.aim();
+    if (!app.aim) return;
+    aimed = app.aim.ship;
+    robots.deselected = false;
+    robots.takeOver(aimed);
+  },
+  onAimRelease: (ok) => { if (ok) sound.tick(); alog.aimed(aimed, ok, app.aimReadouts); },
+  onTap: (hit) => {
     sound.unlock();
+    if (hit !== undefined) robots.tapped(hit);
+  },
+  onKey: (k) => {
     if (k === 'g' || k === 'G') { panel.toggle(); return true; }
-    if (k === 'm' || k === 'M') { settings.tuning.sound = !settings.tuning.sound; applySound(); return true; }
-    if (k === '?') { hud.showHelp(); return true; }
-    if (k === 't' || k === 'T') {
-      const s = app.rules.ship(app.game, app.selected);
-      if (s?.trip) app.action({ kind: 'saveTrip', ship: s.id });
-      return true;
-    }
-    if ((k === 'c' || k === 'C') && settings.tuning.assist) { hud.correct(); return true; }
-    if (k === 'a' || k === 'A') {
-      const s = app.rules.ship(app.game, app.selected);
-      if (s) app.action({ kind: 'auto', ship: s.id, on: !s.auto });
-      return true;
-    }
+    if (k === 'm' || k === 'M') { settings.tuning.sound = !settings.tuning.sound; applyLive(); panel.gui.controllersRecursive().forEach((c) => c.updateDisplay()); return true; }
+    // Escape with no aim puts the robot down, as a tap on empty space does (with an aim, it cancels the aim).
+    if (k === 'Escape' && !app.aim) { robots.tapped(-1); return true; }
     return false;
   },
 });
+gestures.arcade = true;
 
-app.listeners.onToast = (t, kind) => hud.toast(t, kind);
-const dbg = installDebugLog(app);
+// A restart (the panel's ↺) is a fresh game: a fresh watch over its robot, and no old effects.
+app.listeners.onReset = () => {
+  robots = newWatch();
+  aimed = -1;
+  renderer.fx.length = 0;
+};
+
 app.listeners.onEvents = (evs) => {
-  if (!app.rewinding) dbg.events(evs);
+  dbg.events(evs);
+  alog.events(evs);
+  robots.events(evs);
+  const pilot = app.game.pilot;
   for (const e of evs) {
     if (e.type === 'collision') {
       const b = app.world.body(e.body);
-      if (b?.kind === Kind.Ship) {
-        renderer.addFx({ kind: 'crash', x: b.x, y: b.y, t0: app.realTime, color: [1, 0.4, 0.3] });
-        sound.crash();
-        const s = app.rules.ship(app.game, b.id);
-        hud.toast(`${s?.name ?? 'Robot'} crashed on ${app.look(e.with).name}`, 'bad');
-      }
+      if (b?.kind !== Kind.Ship || app.hidden.has(e.body)) continue;
+      renderer.addFx({ kind: 'crash', x: b.x, y: b.y, t0: app.realTime, color: [1, 0.4, 0.3] });
+      if (e.body === pilot) sound.crash();
     } else if (e.type === 'docked') {
+      if (e.ship !== pilot) continue;
       const b = app.world.body(e.ship);
       if (b) renderer.addFx({ kind: 'dock', x: b.x, y: b.y, t0: app.realTime, color: [0.45, 1, 0.66] });
       sound.dock();
     } else if (e.type === 'launched') {
-      sound.launch();
+      if (e.ship === pilot) sound.launch();
     } else if (e.type === 'outOfFuel') {
-      const s = app.rules.ship(app.game, e.ship);
-      hud.toast(`${s?.name ?? 'Robot'} is out of fuel`, 'bad');
-      sound.fail();
-    } else if (e.type === 'dockFailed') {
-      hud.toast(e.reason === 'fast' ? `Too fast to dock at ${app.look(e.body).name} (${e.need.toFixed(1)} over gravity, limit ${app.world.body(e.body)?.base ? app.settings.config.baseDockSpeed : app.settings.config.dockSpeed})` : `Not enough fuel to brake at ${app.look(e.body).name}`, 'bad');
+      if (e.ship === pilot) sound.fail();
     }
   }
 };
 
-function drainNotes() {
-  const g = app.game;
-  if (!g.notes.length) return;
-  for (const n of g.notes) {
-    if (n.kind === 'build') { hud.toast(n.text, 'good'); sound.build(); }
-    else if (n.kind === 'route') { hud.toast('Route learned — the robot can now repeat it on autopilot', 'good'); sound.route(); }
-    else if (n.kind === 'deliver') { if (n.text) hud.toast(n.text, 'good'); sound.deliver(); }
-    else if (n.kind === 'goal') { sound.goal(); }
-    else if (n.kind === 'info' && n.text) hud.toast(n.text);
-  }
-  g.notes.length = 0;
+/** Eases app.timeScale toward the zoom's clock rate (ARCADE_APP.zoomTime*). */
+function zoomClock(dt: number) {
+  const K = ARCADE_APP;
+  const view = Math.min(app.W, app.H) * 0.5 / app.zoom;
+  const want = Math.min(K.zoomTimeMax, Math.max(1, (view / app.built.startExtent) ** K.zoomTimePow));
+  app.timeScale += (want - app.timeScale) * (1 - Math.exp(-dt / Math.max(1e-3, K.zoomTimeEase)));
 }
 
-let prevStep = 0;
+let lastReal = 0;
+
 function frame(now: number) {
-  const before = app.world.step;
   app.tick(now);
-  if (app.world.step < before || app.rewinding) app.game.notes.length = 0; // replayed, not new
-  drainNotes();
-  if (!app.rewinding) dbg.frame();
-  prevStep = app.world.step;
-  // Burn hiss follows the player's ships burning.
-  const burning = app.world.burns.length > 0 && !app.paused && !app.rewinding ? 1 : 0;
-  sound.burning(burning);
+  zoomClock(app.realTime - lastReal);
+  lastReal = app.realTime;
+  dbg.frame();
+  alog.frame();
+  // No words: notes become sounds only.
+  for (const n of app.game.notes) {
+    if (n.kind === 'deliver') sound.deliver();
+    else if (n.kind === 'build') { if (n.ship !== app.game.pilot) sound.build(); } // not for a respawn
+    else if (n.kind === 'route') sound.route();
+    else if (n.kind === 'graze' && n.ship === app.game.pilot) {
+      const b = app.world.body(n.ship);
+      const k = (n.value ?? 0) / settings.rules.grazeFuel;
+      if (b) renderer.addFx({ kind: 'burn', x: b.x, y: b.y, t0: app.realTime, color: [0.55, 0.92, 1] });
+      sound.graze(k);
+    }
+  }
+  app.game.notes.length = 0;
+  robots.update();
+  sound.burning(app.world.burns.some((u) => !u.free && u.ship === app.game.pilot) && !app.aim ? 1 : 0);
   perf?.drawStart();
   renderer.draw();
   perf?.drawEnd();
   perf?.frame(now);
-  hud.update();
   requestAnimationFrame(frame);
 }
 
-function resize() { renderer.resize(); }
-window.addEventListener('resize', resize);
-resize();
+window.addEventListener('resize', () => renderer.resize());
+renderer.resize();
 app.fitView(app.built.startExtent);
-hud.reset();
-applySound();
 requestAnimationFrame(frame);
 
-// Debug handle for scripts and the console.
-Object.assign(window, { app, renderer, hud, STEPS_PER_SEC, shipColor, rgb, prevStep });
+Object.assign(window, { app, renderer, gestures, panel });

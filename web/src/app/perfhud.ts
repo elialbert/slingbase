@@ -1,5 +1,5 @@
-// Debug perf overlay (docs/performance-plan.md, Phase 0), on with `?perf` in the
-// URL. A corner readout, not part of the game's screen: frame interval, the
+// Debug perf overlay (docs/performance-plan.md, Phase 0), on from the tuning
+// panel (View › perf overlay) or `?perf` in the URL. A corner readout, not part of the game's screen: frame interval, the
 // app's work (sim, previews, draw), preview steps, and the worst frame in the
 // last 5 s.
 
@@ -24,6 +24,9 @@ export class PerfHud {
   static wanted(): boolean {
     return new URLSearchParams(location.search).has('perf');
   }
+
+  /** Takes the readout off the page. */
+  remove() { this.el.remove(); }
 
   /** Call around the renderer's draw. */
   drawStart() { this.drawMs = performance.now(); }
