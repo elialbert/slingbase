@@ -1,0 +1,13 @@
+:root {
+  --bg: #04060c;
+  --text: #dfe7f5;
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Inter', sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; overscroll-behavior: none; }
+canvas#c { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; cursor: crosshair; }
+#gui { position: fixed !important; top: 12px; right: 12px; max-height: calc(100vh - 24px); overflow: auto; z-index: 5; --background-color: rgba(10,14,26,0.9); --widget-color: rgba(140,170,255,0.12); --hover-color: rgba(140,170,255,0.2); --focus-color: rgba(140,170,255,0.28); --number-color: #8cebff; --string-color: #ffc85a; --title-background-color: rgba(20,26,44,0.95); --font-family: ui-sans-serif, system-ui, sans-serif; border-radius: 10px; }
+
+@media (max-width: 700px) {
+  #gui { top: 8px; right: 8px; left: 8px; width: auto !important; max-height: 60vh; }
+}
