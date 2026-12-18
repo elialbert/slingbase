@@ -1,5 +1,5 @@
-// Plays the whole logistics loop headlessly: teach Tide→trojan, mine, teach
-// trojan→Tide (found by search + Newton corrections), autopilot, and reports
+// Plays the whole logistics loop headlessly: fly Tide→trojan and save it as a
+// route, mine, fly trojan→Tide and save it (found by search + Newton corrections), autopilot, and reports
 // what the robot achieves on its own. Usage: npx tsx scripts/loop.ts [trojanId]
 import { build, defaultParams } from '../src/game/scenarios';
 import { defaultConfig } from '../src/sim/config';
@@ -21,7 +21,7 @@ function plan(target: number) {
   let best: { wait: number; dir: number; dv: number; cost: number } | null = null;
   for (let wait = 0; wait <= 60 * 120; wait += 120) {
     for (const dir of [1, -1]) for (const dv of [3, 4, 5, 6, 7, 8, 9, 10]) {
-      const w = S.world.clone();
+      const w = S.world.reduced([SHIP, target]); // rocks are massless: the ship and target evolve as in the full world
       w.advance(wait);
       const s = w.body(SHIP)!;
       const h = w.body(s.attach!.host)!;
@@ -63,8 +63,6 @@ function execute(target: number) {
   if (!p) { log('no plan to', target); process.exit(1); }
   log('plan', JSON.stringify(p));
   S.advance(p.wait);
-  S.commitAction({ kind: 'teach', ship: SHIP });
-  S.advance(1);
   const h = S.world.body(S.world.body(SHIP)!.attach!.host)!;
   const l = Math.hypot(h.vx, h.vy);
   S.commitInput({ kind: 'target', ship: SHIP, step: S.step, target });
@@ -91,6 +89,9 @@ function execute(target: number) {
     if (fix) { spent += fix.dv; S.commitInput(fix); }
   }
   for (let i = 0; i < 120 * 60 && !S.world.body(SHIP)!.attach; i++) S.advance(1);
+  // Every hand-flown trip is recorded; save this one as a route.
+  S.commitAction({ kind: 'saveTrip', ship: SHIP });
+  S.advance(1);
   const s = S.world.body(SHIP)!;
   log('arrived', JSON.stringify(s.attach), 'fuel', s.fuel.toFixed(1), 'routes', S.game.routes.length, 'notes', S.game.notes.map((n) => n.text).join(' | '));
   S.game.notes.length = 0;
@@ -103,7 +104,7 @@ while (game.ship(S.game, SHIP)!.cargo < rules.cargoCap - 1e-6) S.advance(60);
 log('cargo full');
 execute(HOME);
 S.advance(120 * 4);
-log('stock', S.game.stock.toFixed(1), 'delivered', S.game.delivered.toFixed(1), 'orders', JSON.stringify(game.ship(S.game, SHIP)!.orders));
+log('cash', S.game.cash.toFixed(1), 'delivered', S.game.delivered.toFixed(1), 'orders', JSON.stringify(game.ship(S.game, SHIP)!.orders));
 if (process.env.V) for (const r of S.game.routes) log('route', JSON.stringify(r));
 const origPre = game.preStep.bind(game);
 game.preStep = (g, w) => { const o = origPre(g, w); for (const i of o) if (process.env.V && i.kind === 'burn') log('robot burn', JSON.stringify(i), 'shipv', w.body(SHIP)!.vx.toFixed(3), w.body(SHIP)!.vy.toFixed(3)); return o; };
@@ -170,10 +171,10 @@ for (let k = 0; k < 120 * 60 * 12; k += 120) {
       log('withLeg', withLeg, 'near', near.toFixed(2), 'at', ((pr.steps[kk] - sh.fly.launch) / 120).toFixed(1), 's after launch; docked', pr.events.some((e) => e.type === 'docked'), 'v', b2.vx.toFixed(2), b2.vy.toFixed(2));
     }
   }
-  for (const n of S.game.notes.slice(lastNote)) { const bb = S.world.body(SHIP)!; const sh2 = game.ship(S.game, SHIP)!; log('note', n.kind, n.text, 'at', bb.attach?.host, 'cargo', sh2.cargo.toFixed(1), 'fuel', bb.fuel.toFixed(1), 'stock', S.game.stock.toFixed(1)); }
+  for (const n of S.game.notes.slice(lastNote)) { const bb = S.world.body(SHIP)!; const sh2 = game.ship(S.game, SHIP)!; log('note', n.kind, n.text, 'at', bb.attach?.host, 'cargo', sh2.cargo.toFixed(1), 'fuel', bb.fuel.toFixed(1), 'cash', S.game.cash.toFixed(1)); }
   S.game.notes.length = 0;
 }
 const sh = game.ship(S.game, SHIP)!;
 log('launch eta worst error', etaErr.toFixed(1), 's');
 log('dial seen', dialSeen, 'wrong-way', dialWrong);
-console.log(JSON.stringify(prof)); log('after 12 min autopilot: delivered', S.game.delivered.toFixed(1), 'stock', S.game.stock.toFixed(1), 'trips', sh.trips, 'fuel', S.world.body(SHIP)!.fuel.toFixed(1), 'wall', (Date.now() - t0) / 1000, 's');
+console.log(JSON.stringify(prof)); log('after 12 min autopilot: delivered', S.game.delivered.toFixed(1), 'cash', S.game.cash.toFixed(1), 'trips', sh.trips, 'fuel', S.world.body(SHIP)!.fuel.toFixed(1), 'wall', (Date.now() - t0) / 1000, 's');

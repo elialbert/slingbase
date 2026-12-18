@@ -5,9 +5,9 @@ import { Game, defaultRules } from '../src/game/rules';
 import { Session } from '../src/game/session';
 import type { World } from '../src/sim/world';
 
-function fresh(key = 'haul', stock = 30) {
+function fresh(key = 'haul', cash = 300) {
   const rules = defaultRules();
-  const b = build(key, defaultConfig(), { ...defaultParams(), startStock: stock }, rules);
+  const b = build(key, defaultConfig(), { ...defaultParams(), startCash: cash }, rules);
   return new Session(b.world, b.game, new Game(rules), { interval: 60, maxSnapshots: 400 });
 }
 
@@ -20,7 +20,6 @@ const burn = (step: number, dv = 6) => ({ kind: 'burn' as const, ship: 100, step
 describe('session', () => {
   it('rewind then replay is bit-identical', () => {
     const a = fresh();
-    a.commitAction({ kind: 'teach', ship: 100 });
     a.advance(50);
     a.commitInput(burn(100));
     a.advance(550);
@@ -69,14 +68,14 @@ describe('session', () => {
     expect(sig(a.world)).toBe(sig(b.world));
   });
 
-  it('building a robot spawns it docked at the depot, deterministically', () => {
-    const a = fresh('haul', 100);
-    a.commitAction({ kind: 'build', depot: 3 });
+  it('buying a robot spawns it docked at the market, deterministically', () => {
+    const a = fresh('haul', 1000);
+    a.commitAction({ kind: 'build', market: 3 });
     a.advance(240);
     expect(a.world.ships.length).toBe(2);
     const s = a.world.body(101)!;
     expect(s.attach?.host).toBe(3);
-    expect(a.game.stock).toBeCloseTo(60, 6);
+    expect(a.game.cash).toBeCloseTo(600, 6);
     const ref = sig(a.world);
     a.rewindTo(0);
     expect(a.world.ships.length).toBe(1);

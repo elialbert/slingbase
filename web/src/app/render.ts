@@ -10,8 +10,53 @@ import { fmtEta } from './fmt';
 
 type RGB = [number, number, number];
 
-const css = (c: RGB, a = 1) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
+// Colour strings are made per draw call, thousands a frame: memoised, with alpha to 1/1000.
+const cssMemo = new Map<number, string>();
+const css = (c: RGB, a = 1): string => {
+  const r = Math.round(c[0] * 255), g = Math.round(c[1] * 255), b = Math.round(c[2] * 255), q = Math.round(Math.min(1, Math.max(0, a)) * 1000);
+  const key = ((r * 256 + g) * 256 + b) * 1001 + q;
+  let s = cssMemo.get(key);
+  if (s === undefined) {
+    if (cssMemo.size > 8192) cssMemo.clear();
+    s = `rgba(${r},${g},${b},${q / 1000})`;
+    cssMemo.set(key, s);
+  }
+  return s;
+};
+
+/** A soft round glow (radial fade from `c` at `a0` to clear), drawn once into a sprite and stamped with drawImage. */
+const glowMemo = new Map<string, HTMLCanvasElement>();
+function glowSprite(c: RGB, inner: number): HTMLCanvasElement {
+  const key = `${c.join()}:${inner}`;
+  let s = glowMemo.get(key);
+  if (!s) {
+    s = document.createElement('canvas');
+    s.width = s.height = 128;
+    const g = s.getContext('2d')!;
+    const gr = g.createRadialGradient(64, 64, 64 * inner, 64, 64, 64);
+    gr.addColorStop(0, css(c, 1));
+    gr.addColorStop(1, css(c, 0));
+    g.fillStyle = gr;
+    g.beginPath(); g.arc(64, 64, 64, 0, Math.PI * 2); g.fill();
+    glowMemo.set(key, s);
+  }
+  return s;
+}
 const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+/** Fade steps of a dotted path (one fill each). */
+const DOT_BANDS = 16;
+/** Starfield: tints, and brightness steps (one fill per tint and step). */
+const STAR_TINTS: RGB[] = [[1, 0.85, 0.7], [0.75, 0.85, 1], [1, 1, 1]];
+const STAR_BINS = 24;
+/** Ore steps for small rocks' colour (one fill each). */
+const ROCK_ORE_STEPS = 8;
+/** Most fade chunks in a trail, and screen px per chunk below that. */
+const TRAIL_CHUNKS = 24;
+const TRAIL_CHUNK_PX = 24;
+/** Adaptive resolution: frames slower than this (median) lower the pixel ratio by a step, down to the floor. */
+const SLOW_FRAME_MS = 22;
+const DPR_STEP = 0.25;
+const DPR_MIN = 1;
 const WHITE: RGB = [1, 1, 1];
 const BLACK: RGB = [0, 0, 0];
 const GOLD: RGB = [1, 0.78, 0.35];
@@ -28,7 +73,23 @@ export function shipColor(id: number): RGB {
   return SHIP_COLORS[(id * 7 + 3) % SHIP_COLORS.length];
 }
 
-interface Star { x: number; y: number; r: number; a: number; d: number; tw: number; c: RGB }
+/** Arcade fuel disc radius at a full tank, CSS px. */
+const ARCADE_FUEL_PX = 26;
+/** Arcade: delivery lights around a planet at most (one per cargo load); at this many the planet is lit. */
+const ARCADE_LIGHTS_MAX = 12;
+/** Arcade: the colour of a predicted path that only falls back to where it started. */
+const GREY_DUD: RGB = [0.6, 0.62, 0.68];
+/** Arcade lane alpha with no robot waiting on it, and while one flies it. */
+const LANE_ALPHA_MIN = 0.05;
+const LANE_ALPHA_MAX = 0.75;
+
+/** Fuel colour: green when full, yellow at half, red when nearly empty. */
+function fuelColor(f: number): RGB {
+  const Y: RGB = [1, 0.86, 0.3];
+  return f > 0.5 ? mix(Y, GREEN, (f - 0.5) * 2) : mix(RED, Y, Math.max(0, (f - 0.1) / 0.4));
+}
+
+interface Star { x: number; y: number; r: number; a: number; d: number; tw: number; tint: number }
 
 /** Preview tag for a docking: a base's free catch, or the ship's own brake and what it costs. */
 export function dockLabel(name: string, r: Readout, tsec: string): string {
@@ -43,8 +104,13 @@ export interface Fx { kind: 'dock' | 'crash' | 'launch' | 'deliver' | 'burn'; x:
 export class Renderer {
   ctx: CanvasRenderingContext2D;
   stars: Star[] = [];
+  private starBins: number[][] = Array.from({ length: STAR_TINTS.length * STAR_BINS }, () => []);
+  private bg: CanvasGradient | null = null;
+  private bgH = -1;
   nebula: HTMLCanvasElement | null = null;
   fx: Fx[] = [];
+  /** Arcade: no text anywhere; capture rings on every base; fuel shown as a ring around the robot. */
+  arcade = false;
 
   constructor(public canvas: HTMLCanvasElement, public app: App) {
     this.ctx = canvas.getContext('2d')!;
@@ -52,14 +118,49 @@ export class Renderer {
     for (let i = 0; i < 900; i++) {
       const d = rnd();
       const hue = rnd();
-      const c: RGB = hue < 0.15 ? [1, 0.85, 0.7] : hue < 0.3 ? [0.75, 0.85, 1] : [1, 1, 1];
-      this.stars.push({ x: rnd() * 4096, y: rnd() * 4096, r: 0.35 + d * d * 1.3, a: 0.15 + rnd() * 0.6 * (0.4 + d), d: 0.01 + d * 0.05, tw: rnd() * 6.28, c });
+      const tint = hue < 0.15 ? 0 : hue < 0.3 ? 1 : 2;
+      this.stars.push({ x: rnd() * 4096, y: rnd() * 4096, r: 0.35 + d * d * 1.3, a: 0.15 + rnd() * 0.6 * (0.4 + d), d: 0.01 + d * 0.05, tw: rnd() * 6.28, tint });
     }
   }
 
+  /**
+   * Pixel ratio cap. Starts at min(device, 2) (or `?dpr=`); lowered a step by `adapt` while frames are
+   * slow, since a phone's fill rate falls before its CPU does. Not raised again until a resize.
+   */
+  private dprCap = 0;
+  private slow: number[] = [];
+  private lastDraw = 0;
+  private adaptAt = 0;
+
   resize() {
+    const want = Number(new URLSearchParams(location.search).get('dpr'));
+    this.dprCap = want > 0 ? want : Math.min(window.devicePixelRatio || 1, 2);
+    this.slow = [];
+    this.applyDpr();
+  }
+
+  /** Call once a frame: drops the pixel ratio by DPR_STEP (to DPR_MIN) when the median of the last 90 frames is over SLOW_FRAME_MS. */
+  adapt(now: number) {
+    const iv = now - this.lastDraw;
+    this.lastDraw = now;
+    if (iv <= 0 || iv > 250) return; // a stall or a hidden tab: not frame rate
+    this.slow.push(iv);
+    if (this.slow.length < 90) return;
+    const s = this.slow.slice().sort((x, y) => x - y), med = s[45];
+    this.slow = [];
+    // Steady 30 fps is a capped frame rate (iOS Low Power Mode), not a slow one: leave it.
+    const capped = Math.abs(med - 1000 / 30) < 1.5 && s[81] - s[9] < 3;
+    if (!capped && med > SLOW_FRAME_MS && this.dprCap > DPR_MIN && now > this.adaptAt && !new URLSearchParams(location.search).has('dpr')) {
+      this.dprCap = Math.max(DPR_MIN, this.dprCap - DPR_STEP);
+      this.adaptAt = now + 3000;
+      this.applyDpr();
+      console.info(`[perf] frames slow (median ${med.toFixed(1)} ms): pixel ratio now ${this.dprCap}`);
+    }
+  }
+
+  private applyDpr() {
     const a = this.app;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = this.dprCap;
     a.dpr = dpr;
     a.W = this.canvas.clientWidth;
     a.H = this.canvas.clientHeight;
@@ -96,22 +197,38 @@ export class Renderer {
   draw() {
     const a = this.app;
     const g = this.ctx;
+    this.adapt(performance.now());
     a.updateCamera();
     g.setTransform(a.dpr, 0, 0, a.dpr, 0, 0);
     this.background();
     const T = a.t;
-    if (T.pullZones) this.pullZones();
+    const readouts = a.aim ? a.aimReadouts : a.coastReadouts;
+    if (T.pullZones && !this.arcade) this.pullZones();
     if (T.showFutures) this.futures();
     this.trails();
-    this.markers();
-    this.ghost();
+    if (this.arcade) {
+      this.lanes();
+      const dock = readouts.find((r) => r.kind === 'dock');
+      const ship = a.aim ? a.aim.ship : a.selected;
+      this.captureRings(dock && !this.fallsBack(ship, readouts) ? dock.body : -1);
+    }
+    else { this.markers(); this.ghost(); }
     this.bodies();
     const pred = a.aim ? a.aimPred : a.coastPred;
-    if (pred) this.prediction(pred, a.aim ? a.aim.ship : a.selected, a.aim ? a.aimReadouts : a.coastReadouts, !!a.aim);
-    this.selection();
+    if (pred) this.prediction(pred, a.aim ? a.aim.ship : a.selected, readouts, !!a.aim);
+    if (!this.arcade) this.selection();
     if (a.aim) this.aim();
     this.effects();
     if (T.labels) this.labels();
+  }
+
+  /** A radial fade of `c` from alpha `a` at `inner`·R to clear at R, as a cached sprite (inner in steps of 1/20). */
+  private glow(x: number, y: number, R: number, inner: number, c: RGB, a: number) {
+    if (!(R > 0) || a <= 0) return;
+    const g = this.ctx;
+    g.globalAlpha = Math.min(1, a);
+    g.drawImage(glowSprite(c, Math.round(Math.min(1, Math.max(0, inner)) * 20) / 20), x - R, y - R, 2 * R, 2 * R);
+    g.globalAlpha = 1;
   }
 
   private V(x: number, y: number, ox: number, oy: number): [number, number] {
@@ -121,10 +238,13 @@ export class Renderer {
   private background() {
     const a = this.app;
     const g = this.ctx;
-    const bg = g.createLinearGradient(0, 0, 0, a.H);
-    bg.addColorStop(0, '#04060c');
-    bg.addColorStop(1, '#070a14');
-    g.fillStyle = bg;
+    if (!this.bg || this.bgH !== a.H) {
+      this.bg = g.createLinearGradient(0, 0, 0, a.H);
+      this.bg.addColorStop(0, '#04060c');
+      this.bg.addColorStop(1, '#070a14');
+      this.bgH = a.H;
+    }
+    g.fillStyle = this.bg;
     g.fillRect(0, 0, a.W, a.H);
     if (!this.nebula) this.makeNebula();
     const s = a.t.starfield;
@@ -137,13 +257,24 @@ export class Renderer {
     g.globalAlpha = 1;
     const cxp = (a.cx + ox) * a.zoom, cyp = (a.cy + oy) * a.zoom;
     const tt = a.realTime;
+    // One fill per (tint, brightness step): stars binned to 1/STAR_BINS of brightness.
+    const bins = this.starBins;
+    for (const b of bins) b.length = 0;
     for (const st of this.stars) {
       let x = (st.x - cxp * st.d) % 4096; if (x < 0) x += 4096;
       let y = (st.y + cyp * st.d) % 4096; if (y < 0) y += 4096;
       if (x > a.W || y > a.H) continue;
       const tw = 0.75 + 0.25 * Math.sin(tt * 1.3 + st.tw);
-      g.fillStyle = css(st.c, st.a * tw * Math.min(1, s));
-      g.fillRect(x, y, st.r * 1.4, st.r * 1.4);
+      const q = Math.min(STAR_BINS - 1, Math.round(st.a * tw * STAR_BINS));
+      bins[st.tint * STAR_BINS + q].push(x, y, st.r * 1.4);
+    }
+    for (let i = 0; i < bins.length; i++) {
+      const b = bins[i];
+      if (!b.length) continue;
+      g.fillStyle = css(STAR_TINTS[(i / STAR_BINS) | 0], ((i % STAR_BINS) / STAR_BINS) * Math.min(1, s));
+      g.beginPath();
+      for (let k = 0; k < b.length; k += 3) g.rect(b[k], b[k + 1], b[k + 2], b[k + 2]);
+      g.fill();
     }
   }
 
@@ -207,7 +338,7 @@ export class Renderer {
       const b = a.world.body(id);
       if (!b || b.pinned) continue;
       const look = a.look(id);
-      if (look.role === 'moon' && a.zoom < 2) continue;
+      if ((look.role === 'moon' && a.zoom < 2) || look.role === 'rock') continue;
       const chunks = 8;
       const span = (n - k0) / chunks;
       for (let c = 0; c < chunks; c++) {
@@ -239,7 +370,7 @@ export class Renderer {
     const scale = a.t.trailScale;
     for (const [id, r] of rings) {
       const b = a.world.body(id);
-      if (!b || b.pinned || r.count < 2) continue;
+      if (!b || b.pinned || r.count < 2 || a.hidden.has(id)) continue;
       const look = a.look(id);
       let secs = look.trail * scale;
       if (b.kind === Kind.Ship) secs = Math.max(secs, 12 * scale);
@@ -260,7 +391,15 @@ export class Renderer {
       pts.push(lx, ly);
       const m = pts.length / 2;
       if (m < 2) continue;
-      const chunks = Math.min(24, m - 1);
+      // Off screen: nothing to draw. Short on screen: fewer fade chunks (strokes).
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, len = 0;
+      for (let i = 0; i < m; i++) {
+        const x = pts[2 * i], y = pts[2 * i + 1];
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (i) len += Math.abs(x - pts[2 * i - 2]) + Math.abs(y - pts[2 * i - 1]);
+      }
+      if (x1 < -4 || y1 < -4 || x0 > a.W + 4 || y0 > a.H + 4) continue;
+      const chunks = Math.max(1, Math.min(TRAIL_CHUNKS, m - 1, Math.ceil(len / TRAIL_CHUNK_PX)));
       const col = b.kind === Kind.Ship ? shipColor(id) : look.color;
       g.lineWidth = b.kind === Kind.Ship ? 1.4 : 1.6;
       g.lineCap = 'round';
@@ -276,15 +415,15 @@ export class Renderer {
     }
   }
 
-  /** Depots and deposits. */
+  /** Markets (inhabited planets) and deposits. */
   private markers() {
     const a = this.app;
     const g = this.ctx;
     const game = a.game;
     const [ox, oy] = a.originNow();
     const t = a.realTime;
-    for (const id of game.depots) {
-      const b = a.world.body(id);
+    for (const m of game.markets) {
+      const b = a.world.body(m.body);
       if (!b) continue;
       const [x, y] = this.V(...a.posOf(b), ox, oy);
       const r = a.drawRadius(b) + 7;
@@ -360,19 +499,38 @@ export class Renderer {
     const g = this.ctx;
     const dep = new Map<number, number>();
     for (const d of a.game.deposits) dep.set(d.body, d.ore / Math.max(1, d.initial));
+    // Batched: one path for the bare rocks, one per ore step (ROCK_ORE_STEPS), one for the glints.
+    const bare = new Path2D(), glints = new Path2D();
+    const ore = new Map<number, Path2D>();
+    let anyBare = false, anyGlint = false;
     for (const k of w.rocks) {
       const b = w.bodies[k];
       const [x, y] = this.V(...a.posOf(b), ox, oy);
       if (x < -10 || y < -10 || x > a.W + 10 || y > a.H + 10) continue;
       const f = dep.get(b.id) ?? 0;
       const r = Math.max(b.radius * a.zoom, 1.3 + f * 0.9);
-      g.fillStyle = f > 0 ? css(mix([0.55, 0.52, 0.5], GOLD, 0.35 + 0.65 * f), 0.95) : 'rgba(150,145,140,0.6)';
-      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
-      if (f > 0.5 && r < 4) {
-        g.fillStyle = css(GOLD, 0.15);
-        g.beginPath(); g.arc(x, y, r * 2.6, 0, Math.PI * 2); g.fill();
-      }
+      let p = bare;
+      if (f > 0) {
+        const q = Math.max(1, Math.round(f * ROCK_ORE_STEPS));
+        p = ore.get(q) ?? new Path2D();
+        ore.set(q, p);
+      } else anyBare = true;
+      p.moveTo(x + r, y); p.arc(x, y, r, 0, Math.PI * 2);
+      if (f > 0.5 && r < 4) { glints.moveTo(x + r * 2.6, y); glints.arc(x, y, r * 2.6, 0, Math.PI * 2); anyGlint = true; }
     }
+    if (anyBare) { g.fillStyle = 'rgba(150,145,140,0.6)'; g.fill(bare); }
+    for (const [q, p] of ore) { g.fillStyle = css(mix([0.55, 0.52, 0.5], GOLD, 0.35 + 0.65 * (q / ROCK_ORE_STEPS)), 0.95); g.fill(p); }
+    if (anyGlint) { g.fillStyle = css(GOLD, 0.15); g.fill(glints); }
+    // A ship diving through the body it launched from goes behind it: drawn before the bodies.
+    const behind = (sb: Body): boolean => {
+      if (sb.departing < 0) return false;
+      const hb = w.body(sb.departing);
+      if (!hb) return false;
+      const [hx, hy] = a.posOf(hb), [sx, sy] = a.posOf(sb);
+      const d = Math.hypot(sx - hx, sy - hy);
+      return (sb.diving || d < hb.radius) && d * a.zoom < a.drawRadius(hb);
+    };
+    for (const k of w.ships) if (behind(w.bodies[k])) this.ship(w.bodies[k], ox, oy);
     for (const k of w.massive) {
       const b = w.bodies[k];
       const look = a.look(b.id);
@@ -381,9 +539,123 @@ export class Renderer {
       const r = a.drawRadius(b);
       if (x < -r * 8 - 50 || y < -r * 8 - 50 || x > a.W + r * 8 + 50 || y > a.H + r * 8 + 50) continue;
       if (look.role === 'star') this.star(x, y, r, look.color);
+      else if (look.role === 'rock') this.rock(x, y, this.arcade ? Math.max(r, 3) : r, look.color, b.id, dep.get(b.id) ?? 0);
+      else if (this.arcade) { this.planet(x, y, r, look, Math.atan2(sty - py, stx - px), b); this.deliveries(x, y, r, b.id); }
       else this.planet(x, y, r, look, Math.atan2(sty - py, stx - px), b);
     }
-    for (const k of w.ships) this.ship(w.bodies[k], ox, oy);
+    for (const k of w.ships) if (!behind(w.bodies[k])) this.ship(w.bodies[k], ox, oy);
+  }
+
+  /** A massive rock (arcade asteroids): a lumpy, slowly turning grey stone, its shape fixed by its id. */
+  private rock(x: number, y: number, r: number, c: RGB, id: number, ore: number) {
+    const g = this.ctx;
+    const n = 7;
+    const spin = this.app.realTime * (0.15 + (id % 5) * 0.05) * (id % 2 ? 1 : -1);
+    g.beginPath();
+    for (let i = 0; i < n; i++) {
+      const th = spin + (i / n) * Math.PI * 2;
+      const k = 0.72 + 0.28 * Math.abs(Math.sin(id * 12.9898 + i * 78.233));
+      const px = x + Math.cos(th) * r * k, py = y + Math.sin(th) * r * k;
+      if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+    }
+    g.closePath();
+    // Ore shows as gold in the stone and a glint around it; a mined-out rock is dull.
+    g.fillStyle = css(ore > 0 ? mix(c, GOLD, 0.15 + 0.45 * ore) : mix(c, BLACK, 0.35), 0.95);
+    g.fill();
+    g.strokeStyle = css(mix(c, BLACK, 0.5), 0.8);
+    g.lineWidth = 1;
+    g.stroke();
+    if (ore > 0) {
+      const tw = 0.6 + 0.4 * Math.sin(this.app.realTime * 2.3 + id);
+      this.glow(x, y, r * (2 + 1.5 * ore), 0.5 / (2 + 1.5 * ore), GOLD, 0.3 * ore * tw);
+    }
+  }
+
+  /** Arcade: ore delivered to a planet shows as lights circling it, one per load. */
+  private deliveries(x: number, y: number, r: number, id: number) {
+    const a = this.app;
+    const mk = a.rules.market(a.game, id);
+    const n = Math.min(ARCADE_LIGHTS_MAX, Math.floor((mk?.delivered ?? 0) / a.settings.rules.cargoCap + 1e-6));
+    if (n <= 0) return;
+    const g = this.ctx;
+    const R = r + 5;
+    const spin = a.realTime * 0.4;
+    g.fillStyle = css(GOLD, 0.9);
+    for (let i = 0; i < n; i++) {
+      const th = spin + (i / n) * Math.PI * 2;
+      g.beginPath(); g.arc(x + Math.cos(th) * R, y + Math.sin(th) * R, 1.6, 0, Math.PI * 2); g.fill();
+    }
+    if (n >= ARCADE_LIGHTS_MAX) {
+      // Full: the planet is lit.
+      g.strokeStyle = css(GOLD, 0.35 + 0.15 * Math.sin(a.realTime * 2));
+      g.lineWidth = 2;
+      g.beginPath(); g.arc(x, y, R + 3, 0, Math.PI * 2); g.stroke();
+    }
+  }
+
+  /**
+   * Arcade lanes: a thread between the two ends of every learned lane, bowed
+   * to one side so a lane and its way back sit apart, with dashes running
+   * along it. Its strength is how likely a robot is to fly it soon
+   * (rules.laneOdds): barely there with no one waiting, firming up as a
+   * robot's window nears and its trial runs fit, solid while flown. Eased
+   * per frame so lanes fade rather than blink.
+   */
+  private lanes() {
+    const a = this.app;
+    const g = this.ctx;
+    const t = a.realTime;
+    const ease = 1 - Math.exp(-(t - this.lanePrevT) * 3);
+    this.lanePrevT = t;
+    g.save();
+    g.setLineDash([4, 6]);
+    g.lineDashOffset = -t * 14;
+    for (const rt of a.game.routes) {
+      if (!a.world.body(rt.from) || !a.world.body(rt.to)) continue;
+      const want = a.rules.laneOdds(a.game, a.world, rt);
+      const was = this.laneShown.get(rt.id) ?? want;
+      const o = was + (want - was) * Math.min(1, Math.max(0, ease));
+      this.laneShown.set(rt.id, o);
+      const [x0, y0] = a.bodyScreen(rt.from);
+      const [x1, y1] = a.bodyScreen(rt.to);
+      const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy);
+      if (L < 4) continue;
+      const bow = Math.min(40, L * 0.15);
+      const cx = (x0 + x1) / 2 - (dy / L) * bow, cy = (y0 + y1) / 2 + (dx / L) * bow;
+      g.strokeStyle = css(GOLD, LANE_ALPHA_MIN + (LANE_ALPHA_MAX - LANE_ALPHA_MIN) * o);
+      g.lineWidth = 1 + 1.5 * o;
+      g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo(cx, cy, x1, y1); g.stroke();
+    }
+    g.restore();
+  }
+  /** Eased lane strengths (route id → 0..1) and the time they were last eased. */
+  private laneShown = new Map<number, number>();
+  private lanePrevT = 0;
+
+  /**
+   * Arcade robot marks: the pilot's fuel disc; every robot's cargo as a gold
+   * arc; a robot that can't get on with its lane pulses red.
+   */
+  private arcadeRobot(b: Body, x: number, y: number) {
+    const a = this.app;
+    const g = this.ctx;
+    const pilot = b.id === a.game.pilot;
+    if (pilot) this.fuelRing(b, x, y);
+    const s = a.rules.ship(a.game, b.id);
+    if (!s) return;
+    // Not while you're aiming it (the take-over applies once time runs again).
+    if (a.aim?.ship !== b.id && a.rules.inTrouble(a.game, a.world, s)) {
+      const u = 0.5 + 0.5 * Math.sin(a.realTime * 5 + b.id);
+      this.glow(x, y, 18 + 4 * u, 2 / (18 + 4 * u), RED, 0.55 + 0.3 * u);
+    }
+    const cap = a.settings.rules.cargoCap;
+    const f = cap > 0 ? Math.min(1, s.cargo / cap) : 0;
+    if (f > 0.01) {
+      const R = pilot ? ARCADE_FUEL_PX + 5 : 10;
+      g.strokeStyle = css(GOLD, 0.9);
+      g.lineWidth = pilot ? 3 : 2;
+      g.beginPath(); g.arc(x, y, R, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2); g.stroke();
+    }
   }
 
   private star(x: number, y: number, r: number, c: RGB) {
@@ -411,11 +683,7 @@ export class Renderer {
     const c = look.color;
     // Halo.
     const hr = r * 2.4 + 4;
-    const halo = g.createRadialGradient(x, y, r * 0.8, x, y, hr);
-    halo.addColorStop(0, css(c, 0.22));
-    halo.addColorStop(1, css(c, 0));
-    g.fillStyle = halo;
-    g.beginPath(); g.arc(x, y, hr, 0, Math.PI * 2); g.fill();
+    this.glow(x, y, hr, (r * 0.8) / hr, c, 0.22);
     const lx = Math.cos(light), ly = -Math.sin(light);
     if (look.ring) {
       g.strokeStyle = css(mix(c, WHITE, 0.3), 0.35);
@@ -471,8 +739,10 @@ export class Renderer {
   private ship(b: Body, ox: number, oy: number) {
     const a = this.app;
     const g = this.ctx;
+    if (a.hidden.has(b.id)) return;
     const [x, y] = this.V(...a.posOf(b), ox, oy);
     if (x < -40 || y < -40 || x > a.W + 40 || y > a.H + 40) return;
+    if (this.arcade && b.attach?.mode !== AttachMode.Crash) this.arcadeRobot(b, x, y);
     const crashed = b.attach?.mode === AttachMode.Crash;
     const col = crashed ? [0.45, 0.45, 0.48] as RGB : shipColor(b.id);
     const h = this.heading(b);
@@ -496,11 +766,7 @@ export class Renderer {
     g.save();
     g.translate(x, y);
     // Glow.
-    const gl = g.createRadialGradient(0, 0, 0, 0, 0, s * 3.2);
-    gl.addColorStop(0, css(col, crashed ? 0.1 : 0.35));
-    gl.addColorStop(1, css(col, 0));
-    g.fillStyle = gl;
-    g.beginPath(); g.arc(0, 0, s * 3.2, 0, Math.PI * 2); g.fill();
+    this.glow(0, 0, s * 3.2, 0, col, crashed ? 0.1 : 0.35);
     g.rotate(-h);
     if (burning) {
       const fl = s * (1.6 + 0.5 * Math.sin(t * 40) + 0.3 * Math.sin(t * 23));
@@ -574,24 +840,56 @@ export class Renderer {
     let end = p.steps.length - 1;
     for (const r of readouts) if (r.kind === 'collision' || r.kind === 'dock') end = Math.min(end, Math.round((r.step - p.steps[0]) / every));
     const b = a.world.body(ship);
-    const col = b && b.kind === Kind.Ship ? shipColor(ship) : a.look(ship).color;
+    // Arcade: a shot that only falls back home is drawn faint and grey, so it doesn't read as a catch.
+    const dud = this.arcade && this.fallsBack(ship, readouts);
+    const col = dud ? GREY_DUD : b && b.kind === Kind.Ship ? shipColor(ship) : a.look(ship).color;
+    const dim = dud ? 0.45 : 1;
     const pts: number[] = [];
+    // A path aimed into the home body goes behind it: from where it enters the body's disc until it
+    // leaves it again, its dots are hidden.
+    const home = a.homeOf(ship);
+    const hb = home >= 0 ? a.world.body(home) : undefined;
+    const ht = hb ? p.tracks.get(home) : undefined;
+    const hid = new Uint8Array(end + 1);
+    if (hb && ht && end >= 1) {
+      const dist = (k: number) => Math.hypot(tr[2 * k] - ht[2 * k], tr[2 * k + 1] - ht[2 * k + 1]);
+      if (dist(1) < dist(0)) {
+        const R = a.drawRadius(hb) / a.zoom;
+        let entered = false;
+        for (let k = 0; k <= end; k++) {
+          const inside = dist(k) < R;
+          if (inside) { entered = true; hid[k] = 1; } else if (entered) break;
+        }
+      }
+    }
     for (let k = 0; k <= end; k++) {
       const [ox, oy] = a.originAt(p.steps[k], lookup);
       const [x, y] = this.V(tr[2 * k], tr[2 * k + 1], ox, oy);
       pts.push(x, y);
     }
-    // Dotted: one dot every ~7 px of screen distance.
+    // Dotted: one dot every ~7 px of screen distance, fading along the path; one fill per fade step.
     let acc = 0;
     const n = pts.length / 2;
+    const dr = aiming ? 1.6 : 1.3;
+    const bands: (Path2D | null)[] = new Array(DOT_BANDS).fill(null);
     for (let i = 1; i < n; i++) {
       const dx = pts[2 * i] - pts[2 * i - 2], dy = pts[2 * i + 1] - pts[2 * i - 1];
       acc += Math.hypot(dx, dy);
       if (acc < 7) continue;
       acc = 0;
-      const f = 1 - i / n;
-      g.fillStyle = css(col, (aiming ? 0.95 : 0.7) * (0.25 + 0.75 * f));
-      g.beginPath(); g.arc(pts[2 * i], pts[2 * i + 1], aiming ? 1.6 : 1.3, 0, Math.PI * 2); g.fill();
+      if (hid[i]) continue;
+      const x = pts[2 * i], y = pts[2 * i + 1];
+      if (x < -dr || y < -dr || x > a.W + dr || y > a.H + dr) continue;
+      const q = Math.min(DOT_BANDS - 1, Math.floor((i / n) * DOT_BANDS));
+      const p = bands[q] ?? (bands[q] = new Path2D());
+      p.moveTo(x + dr, y); p.arc(x, y, dr, 0, Math.PI * 2);
+    }
+    for (let q = 0; q < DOT_BANDS; q++) {
+      const p = bands[q];
+      if (!p) continue;
+      const f = 1 - (q + 0.5) / DOT_BANDS;
+      g.fillStyle = css(col, dim * (aiming ? 0.95 : 0.7) * (0.25 + 0.75 * f));
+      g.fill(p);
     }
     // Target's predicted path, dashed.
     const tgt = a.targetOf(ship);
@@ -609,6 +907,7 @@ export class Renderer {
       g.stroke();
       g.setLineDash([]);
     }
+    if (this.arcade) { this.arcadeMarkers(p, ship, tr, readouts, lookup, every, col, dud); return; }
     // Markers.
     g.font = '11px ui-sans-serif, system-ui';
     for (const r of readouts) {
@@ -770,14 +1069,171 @@ export class Renderer {
       g.lineTo(hx - ux * 9 - uy * 5, hy - uy * 9 + ux * 5);
       g.lineTo(hx - ux * 9 + uy * 5, hy - uy * 9 - ux * 5);
       g.closePath(); g.fill();
+      if (this.arcade) return;
       const b = a.world.body(am.ship);
       const fuel = b ? b.fuel : 0;
       const dur = T.burnMode === 'finite' ? ` · ${(dv / T.accel).toFixed(2)} s burn` : '';
       const fuelTxt = Number.isFinite(fuel) ? ` · fuel ${fuel.toFixed(0)}→${Math.max(0, fuel - dv).toFixed(0)}` : '';
       this.tag(x + dx, y + dy + 30, `Δv ${dv.toFixed(1)}${dur}${fuelTxt}`, dv > fuel ? RED : WHITE);
-    } else if (len < T.deadZone) {
+    } else if (len < T.deadZone && !this.arcade) {
       this.tag(x, y + 30, 'drag to aim · release on ship to cancel', WHITE);
     }
+  }
+
+  // -------------------------------------------------------------- arcade
+
+  /**
+   * Fuel as a disc around the robot: its area is the fuel left (radius ∝ √fuel),
+   * green when full, yellow at half, red when low. While aiming, the disc shows
+   * what the burn would leave, with the present tank as a faint outline.
+   */
+  private fuelRing(b: Body, x: number, y: number) {
+    const a = this.app;
+    const g = this.ctx;
+    const tank = a.settings.rules.tank;
+    if (!Number.isFinite(b.fuel) || !(tank > 0)) return;
+    const R0 = ARCADE_FUEL_PX;
+    const now = Math.max(0, Math.min(1, b.fuel / tank));
+    const aiming = a.aim && a.aim.ship === b.id;
+    const dv = aiming ? Math.hypot(a.aim!.dvx, a.aim!.dvy) : 0;
+    const over = dv > b.fuel + 1e-9;
+    const after = aiming ? Math.max(0, (b.fuel - dv) / tank) : now;
+    const col = fuelColor(after);
+    if (aiming && dv > 0) {
+      g.strokeStyle = css(fuelColor(now), 0.3);
+      g.lineWidth = 1;
+      g.setLineDash([2, 3]);
+      g.beginPath(); g.arc(x, y, R0 * Math.sqrt(now), 0, Math.PI * 2); g.stroke();
+      g.setLineDash([]);
+    }
+    const r = R0 * Math.sqrt(after);
+    if (r > 0.5) {
+      g.fillStyle = css(col, 0.13);
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = css(col, 0.75);
+      g.lineWidth = 1.5;
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
+    }
+    if (over) {
+      // Asking for more than the tank holds: the empty tank throbs red.
+      const u = 0.5 + 0.5 * Math.sin(a.realTime * 12);
+      g.strokeStyle = css(RED, 0.4 + 0.5 * u);
+      g.lineWidth = 2;
+      g.beginPath(); g.arc(x, y, 7 + 3 * u, 0, Math.PI * 2); g.stroke();
+    }
+  }
+
+  /** Every base's capture ring, faint; the one the path docks in lights up. */
+  private captureRings(dockAt: number) {
+    const a = this.app;
+    const g = this.ctx;
+    const w = a.world;
+    const t = a.realTime;
+    for (const k of w.massive) {
+      const b = w.bodies[k];
+      const rock = a.look(b.id).role === 'rock';
+      if (!b.base && !rock) continue;
+      const [x, y] = a.bodyScreen(b.id);
+      const R = w.captureRadius(b) * a.zoom;
+      if (R < a.drawRadius(b) + 3) continue;
+      const hot = b.id === dockAt;
+      g.save();
+      g.setLineDash(hot ? [] : [2, 5]);
+      g.lineDashOffset = -t * 6;
+      g.strokeStyle = hot ? css(GREEN, 0.55 + 0.25 * Math.sin(t * 6)) : css(a.look(b.id).color, rock ? 0.12 : 0.22);
+      g.lineWidth = hot ? 2 : 1;
+      g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2); g.stroke();
+      if (hot) {
+        g.fillStyle = css(GREEN, 0.05);
+        g.fill();
+      }
+      g.restore();
+    }
+  }
+
+  /**
+   * Arcade path ends, without words: where it docks (a green ring and the
+   * planet's ghost where it will be then: the snap), where it crashes (red X),
+   * where it comes in too fast to be caught (an amber ring).
+   */
+  /**
+   * The body a ship's current trip started from: its host while docked, else
+   * where the flight in progress launched.
+   */
+  private homeOf(ship: number): number {
+    const a = this.app;
+    const b = a.world.body(ship);
+    if (!b) return -1;
+    if (b.attach && b.attach.mode !== AttachMode.Crash) return b.attach.host;
+    return a.rules.ship(a.game, ship)?.rec?.from ?? -1;
+  }
+
+  /** True when the predicted path ends caught by the body it left: a shot that goes nowhere. */
+  private fallsBack(ship: number, readouts: Readout[]): boolean {
+    const home = this.homeOf(ship);
+    return home >= 0 && readouts.some((r) => r.kind === 'dock' && r.body === home);
+  }
+
+  private arcadeMarkers(p: Prediction, ship: number, tr: Float64Array, readouts: Readout[], lookup: (id: number, step: number) => [number, number] | null, every: number, col: RGB, dud: boolean) {
+    const a = this.app;
+    const g = this.ctx;
+    const t = a.realTime;
+    // Slingshots ahead (Rules.grazeFuel): a cyan spark where a pass will pay fuel back, bigger for more.
+    if (!dud) {
+      let end = Infinity;
+      for (const r of readouts) if (r.kind === 'dock' || r.kind === 'collision') end = Math.min(end, r.step);
+      const sb = a.world.body(ship), st = a.rules.ship(a.game, ship);
+      const seen = sb?.attach ? [sb.attach.host] : (st?.grazed ?? []).slice();
+      for (const e of p.events) {
+        if (e.type !== 'closestApproach' || e.ship !== ship || e.step >= end || seen.includes(e.body)) continue;
+        const gain = a.rules.grazeGain(p.final, e.body, e.distance);
+        if (gain <= 0) continue;
+        seen.push(e.body);
+        const k = Math.max(0, Math.min(p.steps.length - 1, Math.round((e.step - p.steps[0]) / every)));
+        const [ox, oy] = a.originAt(p.steps[k], lookup);
+        const [x, y] = this.V(tr[2 * k], tr[2 * k + 1], ox, oy);
+        const s = 4 + 4 * (gain / a.settings.rules.grazeFuel);
+        const tw = 0.7 + 0.3 * Math.sin(t * 6 + e.step);
+        g.fillStyle = css(CYAN, 0.9 * tw);
+        g.beginPath(); g.moveTo(x, y - s); g.lineTo(x + s * 0.45, y); g.lineTo(x, y + s); g.lineTo(x - s * 0.45, y); g.closePath(); g.fill();
+        g.beginPath(); g.moveTo(x - s, y); g.lineTo(x, y - s * 0.45); g.lineTo(x + s, y); g.lineTo(x, y + s * 0.45); g.closePath(); g.fill();
+      }
+    }
+    for (const r of readouts) {
+      const k = Math.max(0, Math.min(p.steps.length - 1, Math.round((r.step - p.steps[0]) / every)));
+      const [ox, oy] = a.originAt(p.steps[k], lookup);
+      const [x, y] = this.V(tr[2 * k], tr[2 * k + 1], ox, oy);
+      if (r.kind === 'collision') {
+        g.strokeStyle = css(RED, 0.95); g.lineWidth = 2.5;
+        const e = 6;
+        g.beginPath(); g.moveTo(x - e, y - e); g.lineTo(x + e, y + e); g.moveTo(x + e, y - e); g.lineTo(x - e, y + e); g.stroke();
+      } else if (r.kind === 'dock' && dud) {
+        // Falls back home: a small grey ring, no ghost, no pulse.
+        g.strokeStyle = css(GREY_DUD, 0.6); g.lineWidth = 1.5;
+        g.beginPath(); g.arc(x, y, 5, 0, Math.PI * 2); g.stroke();
+      } else if (r.kind === 'dock') {
+        const hb = a.world.body(r.body);
+        const ht = p.tracks.get(r.body);
+        if (hb && ht) {
+          const [hx, hy] = this.V(ht[2 * k], ht[2 * k + 1], ox, oy);
+          const hr = a.drawRadius(hb);
+          g.strokeStyle = css(a.look(hb.id).color, 0.6);
+          g.lineWidth = 1.5;
+          g.setLineDash([3, 3]);
+          g.beginPath(); g.arc(hx, hy, hr, 0, Math.PI * 2); g.stroke();
+          g.setLineDash([]);
+        }
+        const u = (t * 1.5) % 1;
+        g.strokeStyle = css(GREEN, 0.95); g.lineWidth = 2;
+        g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.stroke();
+        g.strokeStyle = css(GREEN, 0.6 * (1 - u));
+        g.beginPath(); g.arc(x, y, 6 + u * 14, 0, Math.PI * 2); g.stroke();
+      } else if (r.kind === 'dockFail' && r.extra) {
+        g.strokeStyle = css(AMBER, 0.85); g.lineWidth = 1.5;
+        g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.stroke();
+      }
+    }
+    void col;
   }
 
   // ------------------------------------------------------------- effects
@@ -833,7 +1289,8 @@ export class Renderer {
       if (x < 0 || y < 0 || x > a.W || y > a.H) continue;
       const r = a.drawRadius(b);
       g.fillStyle = css(mix(look.color, WHITE, 0.5), 0.75);
-      g.fillText(look.name.toUpperCase(), x, y + r + 14);
+      const mk = a.rules.market(a.game, b.id);
+      g.fillText(mk ? `${look.name.toUpperCase()} · $${mk.price}` : look.name.toUpperCase(), x, y + r + 14);
     }
     for (const k of w.ships) {
       const b = w.bodies[k];

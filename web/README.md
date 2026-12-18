@@ -19,8 +19,8 @@ The scenario menu is at the top left.
 
 | Scenario | What it is |
 |---|---|
-| **Logistics · First haul** | One robot docked at the Tide depot. Fly to the Moon or a gold trojan rock, mine, and bring the ore home. Then teach that trip as a route and switch on autopilot. Goal: 60 ore delivered. |
-| **Logistics · Company (1 h)** | Deliver 1000 ore within an hour of game time. Build more robots (40 ore each), set up depots (20 ore of cargo), and teach more routes. |
+| **Logistics · First haul** | One robot docked at Tide, with $300. Fly to the Moon or a gold trojan rock, mine, and sell the ore at an inhabited planet. Then save that trip as a route and switch on autopilot. Goal: $600 earned. |
+| **Logistics · Company (1 h)** | Earn $10,000 within an hour of game time. Buy more robots ($400 each) and teach more routes. |
 | **Logistics · Free play** | No goal. |
 | **Logistics · Running company (demo)** | Four robots already running two taught lanes on autopilot: the "aquarium" from vision §6. Speed time up and watch. |
 | **Puzzle · Reach Pell / Escape the star / Trojan tour** | Daily-puzzle prototypes (vision §8). One robot with a fixed tank, scored by Δv spent, with 🥇🥈🥉 medals. |
@@ -37,7 +37,7 @@ The scenario menu is at the top left.
 | Space · `[` `]` · hold R / ⟲ · Z / ↶ | Pause · slower / faster (up to 64×) · rewind · undo the last burn or action |
 | Tab · F · H · G | Next robot · follow · home view · tuning panel |
 | C / ⌖ | Correct course: a small Newton burn that puts the closest approach onto the target |
-| T · A · M | Teach a route · autopilot · sound |
+| T · A · M | Save the last trip as a route · autopilot · sound |
 | ? | Help |
 
 A coach line at the bottom always names the next useful step. Turn it off under View → coach hints.
@@ -46,18 +46,57 @@ A coach line at the bottom always names the next useful step. Turn it off under 
 
 1. Select the robot. Tap the Moon or a trojan to target it.
 2. Drag until the preview reads **✓ docks**, then release. Mid-flight, ⌖ trims the approach.
-3. Mining is automatic while docked. Target Tide and fly home; unloading is automatic too.
-4. **● Teach a route**, then fly the trip again. The burns are recorded relative to the ship's own
-   orbit (prograde / radial), along with the planets' alignment at launch.
-5. Teach the way back too. Both routes become the robot's orders. Turn on **autopilot**.
-6. Spend the ore on more robots and depots. Robots refuel at depots by paying ore for Δv.
+3. Mining is automatic while docked at an uninhabited body with ore (the Moon, Dune, Pell, rocks).
+   Target an inhabited planet and fly there; the whole cargo sells the moment you dock. Ore pays
+   Vesper $16, Ember $14, Tide $10, Atlas $6 (its Moon supplies it, so it pays least).
+4. Every trip you fly by hand is recorded. After docking, **＋ Save last trip as a route**. The burns
+   are stored relative to the ship's own orbit (prograde / radial), along with the planets' alignment
+   at launch.
+5. Save the way back too. Both routes become the robot's orders. Turn on **autopilot**.
+6. Spend the money on more robots, bought at any inhabited planet. Robots refuel there too, paying
+   `fuelPrice` dollars per Δv.
+
+## Arcade (`/arcade.html`)
+
+An experiment toward a phone game with no controls and no words on screen. It uses its own
+system on fixed circular **rails** (an engine `Rail`, a deliberate break from Newtonian planets).
+The inner system has Ember, Tide, Dune, a belt, and Atlas with its moon and trojans. The outer
+system has the giant Rime, the Drift (a far belt of big rocks whose ore counts double,
+`Deposit.grade`) and lonely Pell at the edge. The planets are heavy enough that a near miss bends
+into a slingshot: each one's pull reaches about its catch ring, Atlas's twice that and Rime's
+2.5×. Leaving a base still costs only the Δv you aim, because its mass driver pays the climb out
+(`Config.launchEscape`). Swing past a planet or moon without docking and you get up to 10 fuel
+back (`Rules.grazeFuel`), more the closer you pass, once per body per flight. A cyan spark on the
+predicted path marks where that will happen. There are no speed controls. The clock runs at 1×
+zoomed in and up to 2.5× zoomed out to the whole system (`ARCADE_APP.zoomTimeMax`). The predicted
+path looks further ahead on long orbits, up to 100 s (`horizonMaxSec`), and stops at the catch.
+Time stops while you pull back to aim. The disc around the robot is your fuel: its area shrinks
+as you burn, and it goes green → yellow → red. Every planet is a free-refuel base; fly into any
+capture ring and you're caught (`Config.autoDock`). The path's end shows what happens: a green
+ring and the planet's ghost for a catch, a red X for a crash. A crashed or stranded robot is
+replaced at the last base it docked at. Pan, pinch, and double-tap-to-follow still work. The
+knobs are in `arcadeConfig` / `arcadeRules` (scenarios.ts) and `ARCADE_APP` (src/arcade.ts).
+
+Rocks (an asteroid belt plus clusters at Atlas's L4/L5 points) hold ore, which shows as a gold
+glint that dulls as the rock is mined. Your hold is the gold arc around the robot. Selling at a
+planet puts lights around it, one per load (`Rules.buildEvery`). Each load also builds a new
+robot, up to `Rules.maxShips`. Every trip you fly becomes a **lane** (`Rules.lanes`), drawn as a
+gold thread whose brightness is how likely it is to be flown soon (`Game.laneOdds`): faint with
+no robot waiting, brighter as a waiting robot's window nears and its trial runs get close, solid
+while flown. An idle robot at a planet takes the least-used loop out and back, and flies it with
+the autopilot; on the way it is caught only by its own target (a locked target, so a crowded
+belt doesn't snag it). A robot that can't fly its lane glows red: it missed its window (including one
+where no trial run got near), it's stranded on a rock, it's at a planet with no loop to take,
+or it's drifting. The console logs each flight's expected and actual outcome
+(`window.arcadeDebug`). Touch any robot,
+even one in flight, to take it over; the one you let go of joins the lanes.
 
 ## Tuning panel (G)
 
 Every constant from the handoff and the vision is live in the panel:
 
 - **Thrust:** gesture style, finite or impulse burns, acceleration, the Δv curve.
-- **Prediction:** horizon, sampling, planet "futures".
+- **Prediction:** horizon, sampling, planet "futures", "budget ms/frame" (`predictBudgetMs`: how long previews may extend each frame), "robot plans ms/frame" (`planBudgetMs`).
 - **Docking:** capture ring size.
 - **Economy:** tank, cargo, mining, unloading, refuelling, costs.
 - **Autopilot:** launch window, simulate before launch, correction budget.
@@ -66,20 +105,37 @@ Every constant from the handoff and the vision is live in the panel:
 
 **Presets → copy link** puts the whole tuning into the URL (`?t=…`), so a variant can be shared.
 
+## Performance
+
+See `../docs/performance-plan.md` for what was done and the numbers.
+
+- **`?perf`** shows a corner overlay with ms per frame for sim, previews, robot plans and drawing, plus the worst frame in the last 5 s.
+- **`?noworker`** forecasts on the main thread instead of the worker. **`?dpr=1.5`** pins the pixel ratio; otherwise it drops in 0.25 steps while frames are slow.
+- **`npx tsx scripts/bench.ts [minutes]`** gives engine step, prediction and robot planning costs, plus worst steps and frames. Headless.
+- **`node scripts/fps.mjs [url]`** gives frame rate in headless Chrome with the CPU throttled (`RATE=4`; `PROFILE=dir` writes CPU profiles). It needs the dev server.
+- **Robot plans are asked for ahead.** `Rules.planLatency` is the number of steps ahead a robot's window scans and course fixes are requested. They are worked on between frames (`Game.work`), and a plan not done by its step is finished there. It is 120 in the arcade and 0 (on the spot) in the main game. Results are the same either way.
+- **`Config.minPullMass`:** bodies lighter than this don't pull. It is off (0) by default, because ships would stop feeling rocks.
+
 ## Code map
 
 ```
 src/sim/       engine port of SlingCore: deterministic leapfrog, finite burns, docking, prediction
   world.ts       World.step, swept collisions, capture-zone docking, reduced() worlds for prediction
   predict.ts     same step function on a reduced world → tracks and events for previews
+  forecast.ts    a prediction that grows and drops its past (followed previews; sent to the worker as data)
+  rails.ts       futures of rail bodies from the formula, no simulation
+  ephemeris.ts   shared cos/sin table of every rail's angle by step
   kepler.ts      circular and elliptical orbit setup
 src/game/
-  rules.ts       logistics rules (Game.preStep/postStep): mining, depots, routes, autopilot, puzzles
+  rules.ts       logistics rules (Game.preStep/postStep): mining, markets and cash, routes, autopilot, puzzles
   session.ts     timeline: input log + snapshots → rewind, undo, replay (bit-identical)
   scenarios.ts   Phase 1 system, System v2, logistics levels, puzzles
 src/app/       browser shell: canvas renderer, gestures, HUD, coach, panel, WebAudio
+  follow.ts      keeps a preview following the world; runner.ts + forecastworker.ts fill new ones in a worker
+  perfhud.ts     the ?perf overlay
 scripts/       headless tools: shot.mjs/drive.mjs (headless Chrome screenshots and UI scripts),
-               loop.ts (plays the whole logistics loop), solve*.ts / puzzle.ts (transfer and medal search)
+               loop.ts (plays the whole logistics loop), solve*.ts / puzzle.ts (transfer and medal search),
+               bench.ts (engine and planner costs), fps.mjs (throttled-Chrome frame rate)
 test/          vitest: engine contract, System v2, session determinism, full loop
 ```
 
@@ -99,13 +155,18 @@ test/          vitest: engine contract, System v2, session determinism, full loo
   2. Within ±`scanDeg` of the taught phase, the robot **simulates** the taught burns on a reduced
      world. It launches once the predicted score stops improving and the previous score was under
      `launchMiss`. Score = miss distance + 4 × relative speed above the taught docking cost.
+     Before launching it nudges the first burn (at most `launchAdjust`) until a simulation docks,
+     or it skips the window and scans again after 10 s (`SKIP_COOLDOWN`). Usually the nudge zeroes
+     the closest approach. Between two rocks it aims at the target's position at the taught
+     arrival time instead: with no gravity at either end, the closest approach jumps between passes
+     as the burn changes, and the nudge could not settle on it.
   3. In flight, every 3 s, the robot runs a **closed-loop Newton correction** on the miss vector at
      closest approach. The budget is `correctionBudget`.
 
   Headless, `scripts/loop.ts` teaches Tide⇄trojan and then lets autopilot finish the "First haul"
   goal. That takes about 2.3 s of wall time.
 - **Fuel is a Δv budget** (`tank` 60). Tide → trojan costs about 15–17 one way, and about 9 of that
-  is the prograde burn to climb out of Tide's well. Refuelling at a depot costs `orePerDv` ore per Δv.
+  is the prograde burn to climb out of Tide's well. Refuelling at an inhabited planet costs `fuelPrice` ($1.50) per Δv.
 - **Docking** happens at the closest approach inside max(radius × 4, 3) and costs the relative speed.
   Docked ships ride their host. Trojans hold 60 ore.
 - **Coach line plus ⌖ assist.** One sentence of context-sensitive guidance does most of the

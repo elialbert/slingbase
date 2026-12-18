@@ -13,3 +13,8 @@ export function fmtEta(sec: number): string {
   if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
   return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`;
 }
+
+/** Dollars, whole: "$1,234". */
+export function fmtMoney(x: number): string {
+  return `$${Math.floor(x).toLocaleString('en-US')}`;
+}

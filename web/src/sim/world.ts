@@ -18,6 +18,7 @@
 // Nothing in here touches the DOM.
 
 import { Config, defaultConfig } from './config';
+import { ephemerisFor, EPH_BLOCK, type Ephemeris } from './ephemeris';
 
 export const enum Kind {
   Massive = 0,
@@ -39,6 +40,21 @@ export interface Attach {
   oy: number;
 }
 
+/**
+ * A circular track a massive body follows exactly instead of being integrated
+ * (arcade): position = host + r·(cos θ, sin θ), θ = phase + w·t, t = step·dt.
+ * The body still pulls on everything; nothing pulls on it. The host is pinned
+ * or on a rail itself, and has a lower id (it is placed first).
+ */
+export interface Rail {
+  host: number;
+  r: number;
+  /** Angular speed, rad per game second (negative = clockwise). */
+  w: number;
+  /** θ at step 0, rad. */
+  phase: number;
+}
+
 export interface Body {
   id: number;
   kind: Kind;
@@ -55,21 +71,30 @@ export interface Body {
   fuel: number;
   /** Ships: dock target id, or -1. */
   target: number;
+  /** Ships: `target` was set with `lock`, so autoDock leaves it alone (other zones don't catch the
+   *  ship) until it docks, crashes or gets a new target. */
+  targetLock: boolean;
   /** Ships: body just launched from; collisions/docking with it are ignored until clear. */
   departing: number;
+  /** Ships: launched toward `departing` and still heading in: the host stays see-through (it passes
+   *  through and out the far side) until the ship starts moving away from it. */
+  diving: boolean;
   /** Ships: docking with the target. 0 idle, 1 braking, 2 refused on this pass (until receding). */
   dockState: number;
   /** Ships: fuel spent braking on the current docking. */
   brakeSpent: number;
   /** Has a base: a catcher that brakes arriving ships for free and a mass driver that launches them. */
   base: boolean;
+  /** Massive bodies: a fixed circular track (arcade), or null to integrate as usual. */
+  rail: Rail | null;
 }
 
 export type Input =
   | { kind: 'impulse'; ship: number; step: number; dvx: number; dvy: number }
   /** Constant-acceleration burn of total |Δv| = dv along unit (dx, dy), fixed in space. */
   | { kind: 'burn'; ship: number; step: number; dx: number; dy: number; dv: number; accel: number }
-  | { kind: 'target'; ship: number; step: number; target: number }
+  /** lock: with autoDock on, keep this target instead of whichever zone the ship is in. */
+  | { kind: 'target'; ship: number; step: number; target: number; lock?: boolean }
   | { kind: 'spawn'; step: number; body: Body }
   /** Sets a ship's fuel (refuelling is a game rule; it goes through the engine so replay sees it). */
   | { kind: 'fuel'; ship: number; step: number; fuel: number }
@@ -105,21 +130,22 @@ export type SimEvent =
   | { step: number; type: 'inputDiscarded'; ship: number };
 
 export function makeMassive(id: number, x: number, y: number, vx: number, vy: number, mass: number, radius: number, pinned = false): Body {
-  return { id, kind: Kind.Massive, x, y, vx: pinned ? 0 : vx, vy: pinned ? 0 : vy, mass, radius, pinned, attach: null, fuel: 0, target: -1, departing: -1, dockState: 0, brakeSpent: 0, base: false };
+  return { id, kind: Kind.Massive, x, y, vx: pinned ? 0 : vx, vy: pinned ? 0 : vy, mass, radius, pinned, attach: null, fuel: 0, target: -1, targetLock: false, departing: -1, diving: false, dockState: 0, brakeSpent: 0, base: false, rail: null };
 }
 
 export function makeShip(id: number, x: number, y: number, vx: number, vy: number, radius: number, fuel = Infinity): Body {
-  return { id, kind: Kind.Ship, x, y, vx, vy, mass: 0, radius, pinned: false, attach: null, fuel, target: -1, departing: -1, dockState: 0, brakeSpent: 0, base: false };
+  return { id, kind: Kind.Ship, x, y, vx, vy, mass: 0, radius, pinned: false, attach: null, fuel, target: -1, targetLock: false, departing: -1, diving: false, dockState: 0, brakeSpent: 0, base: false, rail: null };
 }
 
 export function makeRock(id: number, x: number, y: number, vx: number, vy: number, radius: number): Body {
-  return { id, kind: Kind.Rock, x, y, vx, vy, mass: 0, radius, pinned: false, attach: null, fuel: 0, target: -1, departing: -1, dockState: 0, brakeSpent: 0, base: false };
+  return { id, kind: Kind.Rock, x, y, vx, vy, mass: 0, radius, pinned: false, attach: null, fuel: 0, target: -1, targetLock: false, departing: -1, diving: false, dockState: 0, brakeSpent: 0, base: false, rail: null };
 }
 
 function cloneBody(b: Body): Body {
   return {
     id: b.id, kind: b.kind, x: b.x, y: b.y, vx: b.vx, vy: b.vy, mass: b.mass, radius: b.radius, pinned: b.pinned,
-    attach: b.attach ? { ...b.attach } : null, fuel: b.fuel, target: b.target, departing: b.departing, dockState: b.dockState, brakeSpent: b.brakeSpent, base: b.base,
+    attach: b.attach ? { ...b.attach } : null, fuel: b.fuel, target: b.target, targetLock: b.targetLock, departing: b.departing, diving: b.diving, dockState: b.dockState, brakeSpent: b.brakeSpent, base: b.base,
+    rail: b.rail ? { ...b.rail } : null,
   };
 }
 
@@ -132,6 +158,14 @@ export class SimError extends Error {}
 interface EncounterState {
   distance: number;
   receding: boolean;
+}
+
+/** A World's state as plain data (see `World.snapshot`). */
+export interface WorldSnapshot {
+  config: Config; step: number; bodies: Body[]; pending: Input[]; burns: ActiveBurn[];
+  acc: Float64Array; startX: Float64Array; startY: Float64Array;
+  massive: number[]; ships: number[]; rocks: number[];
+  encounters: EncounterState[]; contacts: boolean[];
 }
 
 export class World {
@@ -168,6 +202,7 @@ export class World {
     this.startY = new Float64Array(0);
     if (!skipInit) {
       this.reindex();
+      this.placeRails(this.step);
       this.computeAccelerations();
       this.updateMassiveContacts([]);
     }
@@ -212,6 +247,31 @@ export class World {
     w.rocks = this.rocks.slice();
     w.encounters = this.encounters.map((e) => ({ ...e }));
     w.contacts = this.contacts.slice();
+    this.shareTables(w, true);
+    return w;
+  }
+
+  /**
+   * The world's state as plain data, for postMessage (structured clone). The
+   * shortcut tables are left out: `fromSnapshot` rebuilds them, and they only
+   * speed steps up, never change them (test/shortcuts.test.ts), so the copy
+   * steps bit for bit like this world.
+   */
+  snapshot(): WorldSnapshot {
+    return {
+      config: this.config, step: this.step, bodies: this.bodies, pending: this.pending, burns: this.burns,
+      acc: this.acc, startX: this.startX, startY: this.startY, massive: this.massive, ships: this.ships,
+      rocks: this.rocks, encounters: this.encounters, contacts: this.contacts,
+    };
+  }
+
+  /** A world from `snapshot()` data (after a structured clone; the data is taken over, not copied). */
+  static fromSnapshot(s: WorldSnapshot): World {
+    const w = new World([], s.config, s.step, true);
+    w.bodies = s.bodies; w.pending = s.pending; w.burns = s.burns;
+    w.acc = s.acc; w.startX = s.startX; w.startY = s.startY;
+    w.massive = s.massive; w.ships = s.ships; w.rocks = s.rocks;
+    w.encounters = s.encounters; w.contacts = s.contacts;
     return w;
   }
 
@@ -255,6 +315,8 @@ export class World {
       for (let c = 0; c < m; c++) w.encounters.push({ ...this.encounters[row * m + c] });
     }
     w.contacts = this.contacts.slice();
+    // Every massive body is kept, in order: the same columns (but not the same body indices).
+    this.shareTables(w, false);
     return w;
   }
 
@@ -327,22 +389,24 @@ export class World {
     const acc = this.acc;
     for (let i = 0; i < n; i++) {
       const b = bs[i];
-      if (b.pinned || b.attach) continue;
+      if (b.pinned || b.attach || b.rail) continue;
       b.vx = b.vx + acc[2 * i] * h;
       b.vy = b.vy + acc[2 * i + 1] * h;
       b.x = b.x + b.vx * dt;
       b.y = b.y + b.vy * dt;
     }
+    this.placeRails(this.step + 1);
     this.computeAccelerations();
     for (let i = 0; i < n; i++) {
       const b = bs[i];
-      if (b.pinned || b.attach) continue;
+      if (b.pinned || b.attach || b.rail) continue;
       b.vx = b.vx + acc[2 * i] * h;
       b.vy = b.vy + acc[2 * i + 1] * h;
     }
     this.step += 1;
     this.followHosts();
     this.detectShipEvents(events);
+    this.detectRockImpacts(events);
     this.updateMassiveContacts(events);
   }
 
@@ -365,6 +429,7 @@ export class World {
       if (inp.kind === 'target') {
         this.cancelBrake(s);
         s.target = inp.target;
+        s.targetLock = !!inp.lock && inp.target >= 0;
         s.dockState = 0;
         continue;
       }
@@ -383,7 +448,7 @@ export class World {
         if (want === 0) continue;
         const k = this.spend(s, want, events) / want;
         if (k === 0) continue;
-        this.launchIfDocked(s, events);
+        this.launchIfDocked(s, events, inp.dvx, inp.dvy);
         s.vx = s.vx + inp.dvx * k;
         s.vy = s.vy + inp.dvy * k;
       } else {
@@ -396,9 +461,16 @@ export class World {
           const first = Math.min(rem, this.config.launchImpulse);
           const got = this.spend(s, first, events);
           if (got > 0) {
-            this.launchIfDocked(s, events);
-            s.vx = s.vx + inp.dx * got;
-            s.vy = s.vy + inp.dy * got;
+            // launchEscape: the driver also pays the climb out of the host's well, so `got` is
+            // what the ship keeps once clear of it (√(got² + v_esc²) at the pad, v_esc from here).
+            let push = got;
+            if (this.config.launchEscape) {
+              const d = Math.hypot(s.x - host.x, s.y - host.y);
+              if (d > 0) push = Math.sqrt(got * got + (2 * this.config.G * host.mass) / d);
+            }
+            this.launchIfDocked(s, events, inp.dx, inp.dy);
+            s.vx = s.vx + inp.dx * push;
+            s.vy = s.vy + inp.dy * push;
           }
           rem -= got;
           if (got < first) rem = 0;
@@ -421,13 +493,15 @@ export class World {
     return got;
   }
 
-  private launchIfDocked(s: Body, events: SimEvent[]) {
+  /** (dx, dy): the launch direction, any length; pointing into the host makes the ship dive through it. */
+  private launchIfDocked(s: Body, events: SimEvent[], dx: number, dy: number) {
     if (!s.attach) return;
     const host = s.attach.host;
     s.departing = host;
+    s.diving = s.attach.ox * dx + s.attach.oy * dy < 0;
     s.attach = null;
     s.dockState = 0;
-    if (s.target === host) s.target = -1;
+    if (s.target === host) { s.target = -1; s.targetLock = false; }
     events.push({ step: this.step, type: 'launched', ship: s.id, body: host });
   }
 
@@ -474,7 +548,7 @@ export class World {
       const slice = Math.min(b.accel * dt, b.remaining);
       const got = this.spend(s, slice, events);
       if (got > 0) {
-        this.launchIfDocked(s, events);
+        this.launchIfDocked(s, events, b.dx, b.dy);
         s.vx = s.vx + b.dx * got;
         s.vy = s.vy + b.dy * got;
       }
@@ -520,7 +594,8 @@ export class World {
 
   private accelerationOf(i: number) {
     const b = this.bodies[i];
-    if (b.pinned || b.attach) {
+    if (b.pinned || b.attach || b.rail) {
+      // Rails set position and velocity directly; no force is needed.
       this.acc[2 * i] = 0;
       this.acc[2 * i + 1] = 0;
       return;
@@ -528,7 +603,7 @@ export class World {
     const cfg = this.config;
     const eps2 = cfg.softening * cfg.softening;
     const minD2 = cfg.minForceDistance * cfg.minForceDistance;
-    const G = cfg.G;
+    const G = cfg.G, minPull = cfg.minPullMass;
     const px = b.x, py = b.y;
     let ax = 0, ay = 0;
     const ms = this.massive;
@@ -536,11 +611,20 @@ export class World {
       const j = ms[k];
       if (j === i) continue;
       const q = this.bodies[j];
+      if (q.mass < minPull) continue;
       const dx = q.x - px, dy = q.y - py;
       const raw2 = dx * dx + dy * dy;
       if (!(raw2 > 0)) continue;
-      const d2 = Math.max(raw2 + eps2, minD2);
-      const s = (G * q.mass) / (d2 * Math.sqrt(d2));
+      let s: number;
+      if (q.id === b.departing && raw2 < q.radius * q.radius) {
+        // A ship launched into its host passes through it: inside, a uniform body pulls in
+        // proportion to r (G·m·r/R³), so it comes out the far side as fast as it went in
+        // instead of being flung by the point mass.
+        s = (G * q.mass) / (q.radius * q.radius * q.radius);
+      } else {
+        const d2 = Math.max(raw2 + eps2, minD2);
+        s = (G * q.mass) / (d2 * Math.sqrt(d2));
+      }
       ax += s * dx;
       ay += s * dy;
     }
@@ -550,6 +634,120 @@ export class World {
 
   computeAccelerations() {
     for (let i = 0; i < this.bodies.length; i++) this.accelerationOf(i);
+  }
+
+  // ---- rail table: built from `massive` (rebuilt whenever that list is replaced) ----
+
+  /** Turns off every shortcut below (rail table, distance culls, sleeping pairs): for tests that check
+   *  they change nothing. */
+  static noShortcuts = false;
+
+  private railFor: number[] | null = null;
+  /** Body index of each rail body, in `massive` order (hosts come first). */
+  private railIdx = new Int32Array(0);
+  /** Body index of each rail's host, or -1 (no host: around the origin). */
+  private railHost = new Int32Array(0);
+  /** Per massive column: slot in `hostIdx` of its rail's host, or -1. */
+  private colHost = new Int32Array(0);
+  /** Distinct rail hosts (body indices). */
+  private hostIdx = new Int32Array(0);
+  /** Per massive column: most it can move in one step (rails: arc length, plus its host's), with margin. */
+  private colStepMax = new Float64Array(0);
+  private eph: Ephemeris | null = null;
+  /** Scratch: a ship's distance to each rail host. */
+  private hostD = new Float64Array(0);
+
+  private buildRails() {
+    const ms = this.massive, bs = this.bodies, m = ms.length;
+    const idx: number[] = [], host: number[] = [], phase: number[] = [], w: number[] = [];
+    const colHost = new Int32Array(m).fill(-1);
+    const colStep = new Float64Array(m).fill(Infinity);
+    const hosts: number[] = [];
+    const dt = this.config.dt;
+    for (let c = 0; c < m; c++) {
+      const b = bs[ms[c]];
+      if (b.pinned) { colStep[c] = 0; continue; }
+      const r = b.rail;
+      if (!r) continue;
+      const h = this.index(r.host);
+      idx.push(ms[c]);
+      host.push(h);
+      phase.push(r.phase);
+      w.push(r.w);
+      if (h >= 0) {
+        let k = hosts.indexOf(h);
+        if (k < 0) { k = hosts.length; hosts.push(h); }
+        colHost[c] = k;
+      }
+      const hc = h >= 0 ? ms.indexOf(h) : -1;
+      const hostStep = h < 0 ? 0 : hc >= 0 ? colStep[hc] : Infinity;
+      colStep[c] = (Math.abs(r.w) * r.r * dt + hostStep) * (1 + 1e-9) + 1e-9;
+    }
+    this.railIdx = Int32Array.from(idx);
+    this.railHost = Int32Array.from(host);
+    this.colHost = colHost;
+    this.hostIdx = Int32Array.from(hosts);
+    this.hostD = new Float64Array(hosts.length);
+    this.colStepMax = colStep;
+    this.eph = idx.length ? ephemerisFor(Float64Array.from(phase), Float64Array.from(w), dt) : null;
+    this.railFor = ms;
+  }
+
+  /** Puts bodies on rails where their tracks say they are at `step` (hosts first: they have lower ids). */
+  private placeRails(step: number) {
+    if (this.railFor !== this.massive) this.buildRails();
+    const n = this.railIdx.length;
+    if (n === 0) return;
+    const bs = this.bodies, idx = this.railIdx, host = this.railHost;
+    if (World.noShortcuts) {
+      const t = step * this.config.dt;
+      for (let j = 0; j < n; j++) {
+        const b = bs[idx[j]], r = b.rail!, hi = host[j];
+        let hx = 0, hy = 0, hvx = 0, hvy = 0;
+        if (hi >= 0) { const h = bs[hi]; hx = h.x; hy = h.y; hvx = h.vx; hvy = h.vy; }
+        const th = r.phase + r.w * t;
+        b.x = hx + r.r * Math.cos(th);
+        b.y = hy + r.r * Math.sin(th);
+        b.vx = hvx - r.r * r.w * Math.sin(th);
+        b.vy = hvy + r.r * r.w * Math.cos(th);
+      }
+      return;
+    }
+    const tab = this.eph!.block(step), o = 2 * n * (step - Math.floor(step / EPH_BLOCK) * EPH_BLOCK);
+    for (let j = 0; j < n; j++) {
+      const b = bs[idx[j]];
+      const r = b.rail!;
+      const hi = host[j];
+      let hx = 0, hy = 0, hvx = 0, hvy = 0;
+      if (hi >= 0) { const h = bs[hi]; hx = h.x; hy = h.y; hvx = h.vx; hvy = h.vy; }
+      const c = tab[o + 2 * j], sn = tab[o + 2 * j + 1];
+      b.x = hx + r.r * c;
+      b.y = hy + r.r * sn;
+      b.vx = hvx - r.r * r.w * sn;
+      b.vy = hvy + r.r * r.w * c;
+    }
+  }
+
+  /**
+   * A lower bound on the distance from (x, y) to each massive body, for skipping
+   * bodies that are surely far: a rail body is at distance r from its host, so
+   * it is at least |d(point, host) − r| away (less a rounding margin). Fills
+   * `hostD`; read with `farBound`.
+   */
+  private hostDistances(x: number, y: number) {
+    const bs = this.bodies, hs = this.hostIdx, hd = this.hostD;
+    for (let k = 0; k < hs.length; k++) {
+      const h = bs[hs[k]];
+      hd[k] = Math.hypot(x - h.x, y - h.y);
+    }
+  }
+
+  /** Lower bound on the distance to massive column `c` (after `hostDistances`), or 0 if none is known. */
+  private farBound(c: number): number {
+    const k = this.colHost[c];
+    if (k < 0 || World.noShortcuts) return 0;
+    const r = this.bodies[this.massive[c]].rail!.r, d = this.hostD[k];
+    return Math.abs(d - r) - 1e-9 * (d + r + 1);
   }
 
   private followHosts() {
@@ -567,11 +765,15 @@ export class World {
   }
 
   private resolveOverlaps(events: SimEvent[]) {
+    if (this.railFor !== this.massive) this.buildRails();
     for (const s of this.ships) {
       const sb = this.bodies[s];
       if (sb.attach) continue;
-      for (const b of this.massive) {
+      this.hostDistances(sb.x, sb.y);
+      for (let c = 0; c < this.massive.length; c++) {
+        const b = this.massive[c];
         const bb = this.bodies[b];
+        if (this.farBound(c) > sb.radius + bb.radius) continue;
         if (bb.id === sb.departing) continue;
         const rx = sb.x - bb.x, ry = sb.y - bb.y;
         const contact = sb.radius + bb.radius;
@@ -623,17 +825,34 @@ export class World {
           const hb = bs[h];
           const d = Math.hypot(sb.x - hb.x, sb.y - hb.y);
           if (d > (hb.radius + sb.radius) * 1.5 && d > this.captureRadius(hb) * 1.05) sb.departing = -1;
-          // A launch too weak to climb out falls back: once coasting inward, the host is solid again
-          // (otherwise the ship would tunnel through the point mass and get flung out for free).
-          else if ((sb.x - hb.x) * (sb.vx - hb.vx) + (sb.y - hb.y) * (sb.vy - hb.vy) < 0 && !this.burns.some((q) => q.ship === sb.id)) sb.departing = -1;
+          // A launch too weak to climb out falls back: once coasting inward, the host is solid again.
+          // A launch aimed into the host (diving) isn't blocked: it passes through, and the host turns
+          // solid only after the ship has started moving away from it.
+          else {
+            const out = (sb.x - hb.x) * (sb.vx - hb.vx) + (sb.y - hb.y) * (sb.vy - hb.vy);
+            if (out > 0) sb.diving = false;
+            else if (out < 0 && !sb.diving && !this.burns.some((q) => q.ship === sb.id)) sb.departing = -1;
+          }
         }
       }
 
+      // Distances to the rail hosts, for skipping bodies that are surely far (exact: see farBound).
+      this.hostDistances(sb.x, sb.y);
+
+      if (cfg.autoDock && cfg.docking && sb.dockState !== 1 && !sb.targetLock) {
+        const t = this.zoneAround(sb);
+        if (t !== sb.target) { sb.target = t; sb.dockState = 0; }
+      }
+
       let hitT = Infinity, hitB = -1, hx = 0, hy = 0;
-      for (const b of this.massive) {
+      // The step's closest approach is at least the end distance less how far both moved.
+      const moved = Math.hypot(sb.x - this.startX[s], sb.y - this.startY[s]) * (1 + 1e-9);
+      for (let c = 0; c < m; c++) {
+        const b = this.massive[c];
         const bb = bs[b];
         if (bb.id === sb.departing) continue;
         const contact = sb.radius + bb.radius;
+        if (this.farBound(c) - moved - this.colStepMax[c] > contact) continue;
         if (World.swept(this.startX[s] - this.startX[b], this.startY[s] - this.startY[b], sb.x - bb.x, sb.y - bb.y, contact, this.sweepOut) && this.sweepOut.t < hitT) {
           hitT = this.sweepOut.t; hitB = b; hx = this.sweepOut.x; hy = this.sweepOut.y;
         }
@@ -660,8 +879,10 @@ export class World {
       if (!(factor > 0)) continue;
       for (let col = 0; col < m; col++) {
         const bb = bs[this.massive[col]];
-        const d = Math.hypot(sb.x - bb.x, sb.y - bb.y);
         const st = this.encounters[row * m + col];
+        // Not in an encounter and surely outside the zone: nothing to do.
+        if (st.distance === Infinity && this.farBound(col) >= bb.radius * factor) continue;
+        const d = Math.hypot(sb.x - bb.x, sb.y - bb.y);
         if (d < bb.radius * factor) {
           if (st.distance === Infinity) events.push({ step: this.step, type: 'encounterBegan', ship: sb.id, body: bb.id, distance: d });
           else if (d > st.distance && !st.receding) {
@@ -677,6 +898,54 @@ export class World {
         }
       }
     }
+  }
+
+  /**
+   * Rocks hit massive bodies too, and stick where they touch (like a ship's
+   * crash). Without this a rock's path can run through a planet's point mass,
+   * where a fixed step can't follow the pull: the integrator hands it a huge
+   * spurious kick and the rock leaves the system in a straight line.
+   */
+  private detectRockImpacts(events: SimEvent[]) {
+    const bs = this.bodies, rocks = this.rocks, ms = this.massive, sx = this.startX, sy = this.startY;
+    for (let i = 0; i < rocks.length; i++) {
+      const r = rocks[i];
+      const rb = bs[r];
+      if (rb.attach) continue;
+      const px = rb.x, py = rb.y, qx = sx[r], qy = sy[r], rr = rb.radius;
+      let hitT = Infinity, hitB = -1, hx = 0, hy = 0;
+      for (let k = 0; k < ms.length; k++) {
+        const b = ms[k];
+        const bb = bs[b];
+        // Quick reject (almost every pair): the step's closest approach is at
+        // least |r1| − |r1−r0|, so no contact if |r1|² > 2(c² + |r1−r0|²).
+        const r1x = px - bb.x, r1y = py - bb.y;
+        const r0x = qx - sx[b], r0y = qy - sy[b];
+        const c = rr + bb.radius;
+        const mx = r1x - r0x, my = r1y - r0y;
+        if (r1x * r1x + r1y * r1y > 2 * (c * c + mx * mx + my * my)) continue;
+        if (World.swept(r0x, r0y, r1x, r1y, c, this.sweepOut) && this.sweepOut.t < hitT) {
+          hitT = this.sweepOut.t; hitB = b; hx = this.sweepOut.x; hy = this.sweepOut.y;
+        }
+      }
+      if (hitB < 0) continue;
+      const bb = bs[hitB];
+      this.attachShip(r, hitB, hx, hy, rb.radius + bb.radius, AttachMode.Crash);
+      events.push({ step: this.step, type: 'collision', body: rb.id, with: bb.id });
+    }
+  }
+
+  /** Arcade auto-docking: the id of the smallest capture zone the ship is inside (not its departing host, not a pinned body), or -1. */
+  private zoneAround(sb: Body): number {
+    let best = -1, bestCap = Infinity;
+    for (let c = 0; c < this.massive.length; c++) {
+      const bb = this.bodies[this.massive[c]];
+      if (bb.pinned || !(bb.radius > 0) || bb.id === sb.departing) continue;
+      const cap = this.captureRadius(bb);
+      if (this.farBound(c) >= cap) continue; // (needs hostDistances for this ship: detectShipEvents)
+      if (cap < bestCap && Math.hypot(sb.x - bb.x, sb.y - bb.y) < cap) { best = bb.id; bestCap = cap; }
+    }
+    return best;
   }
 
   captureRadius(b: Body): number {
@@ -763,26 +1032,141 @@ export class World {
     const ux = len > 0 ? dx / len : 1, uy = len > 0 ? dy / len : 0;
     const ox = ux * dist, oy = uy * dist;
     sb.attach = { host: bb.id, mode, step: this.step, ox, oy };
+    sb.targetLock = false;
     sb.x = bb.x + ox;
     sb.y = bb.y + oy;
     sb.vx = bb.vx;
     sb.vy = bb.vy;
     sb.dockState = 0;
     sb.departing = -1;
+    sb.diving = false;
     this.acc[2 * s] = 0;
     this.acc[2 * s + 1] = 0;
     if (mode === AttachMode.Crash) this.burns = this.burns.filter((x) => x.ship !== sb.id);
   }
 
+  /** Massive pairs (a·m + c, a < c) that can ever touch, for the `massive` list they were built from. */
+  private pairs: Int32Array = new Int32Array(0);
+  private pairsFor: number[] | null = null;
+  /** Per pair: the next step it needs checking. Two rails round the same host can only touch when their
+   *  angles line up; until then the pair sleeps. Only an optimisation: the result is the same without it. */
+  private pairWake = new Float64Array(0);
+  /** Per pair, for rails round the same host at different speeds: angle at t = 0 between them, its rate
+   *  (rad/s), and the widest angle (with margin) at which they can touch; rate 0 = check every step. */
+  private pairAng = new Float64Array(0);
+  /** The earliest wake of any pair. */
+  private pairNext = 0;
+
+  private buildPairs() {
+    const m = this.massive.length, bs = this.bodies, ms = this.massive;
+    // Each body's distance range from its root (the pinned body its rails lead to): a body can only
+    // touch another with the same root if their ranges come within their radii.
+    const root = new Int32Array(m).fill(-1), lo = new Float64Array(m), hi = new Float64Array(m);
+    for (let c = 0; c < m; c++) {
+      const b = bs[ms[c]];
+      if (b.pinned) { root[c] = c; continue; }
+      const r = b.rail;
+      if (!r) continue;
+      const hc = ms.indexOf(this.index(r.host));
+      if (hc < 0 || root[hc] < 0) continue;
+      root[c] = root[hc];
+      lo[c] = Math.max(0, lo[hc] - r.r, r.r - hi[hc]);
+      hi[c] = hi[hc] + r.r;
+    }
+    const out: number[] = [], ang: number[] = [];
+    for (let a = 0; a < m - 1; a++) {
+      const A = bs[ms[a]], ar = A.rail;
+      for (let c = a + 1; c < m; c++) {
+        const C = bs[ms[c]], cr = C.rail;
+        const rs = A.radius + C.radius, eps = 1e-9 * (hi[a] + hi[c] + rs + 1);
+        if (root[a] >= 0 && root[a] === root[c] && (lo[c] - hi[a] > rs + eps || lo[a] - hi[c] > rs + eps)) continue;
+        // A body on a rail round the other: always exactly r apart.
+        if (cr && cr.host === A.id && cr.r > rs + eps) continue;
+        if (ar && ar.host === C.id && ar.r > rs + eps) continue;
+        let dph = 0, dw = 0, th = 0;
+        if (ar && cr && ar.host === cr.host) {
+          if (Math.abs(ar.r - cr.r) > rs + eps) continue;
+          const cosMax = (ar.r * ar.r + cr.r * cr.r - rs * rs) / (2 * ar.r * cr.r);
+          if (ar.w === cr.w) {
+            // Turning together: their distance never changes.
+            const d = Math.sqrt(Math.max(0, ar.r * ar.r + cr.r * cr.r - 2 * ar.r * cr.r * Math.cos(ar.phase - cr.phase)));
+            if (d > rs + eps + 1e-6 * (ar.r + cr.r)) continue;
+          } else if (cosMax > -1 && ar.r > 0 && cr.r > 0) {
+            dph = ar.phase - cr.phase;
+            dw = ar.w - cr.w;
+            th = Math.acos(Math.min(1, cosMax)) + 1e-6;
+          }
+        }
+        out.push(a * m + c);
+        ang.push(dph, dw, th);
+      }
+    }
+    this.pairs = Int32Array.from(out);
+    this.pairAng = Float64Array.from(ang);
+    this.pairWake = new Float64Array(out.length);
+    this.pairNext = 0;
+    this.pairsFor = this.massive;
+  }
+
+  /** The next step pair i (columns a, c; `gap` apart less their radii) can touch at, from `step`. */
+  private nextWake(i: number, step: number, a: number, c: number, gap: number): number {
+    // However they move, they close by at most both their step bounds each step.
+    if (this.railFor !== this.massive) this.buildRails();
+    const v = this.colStepMax[a] + this.colStepMax[c];
+    const near = v < Infinity ? step + Math.max(1, Math.floor(gap / v) - 1) : step + 1;
+    const g = this.pairAng, dw = g[3 * i + 1];
+    if (dw === 0) return near;
+    const th = g[3 * i + 2], TAU = 2 * Math.PI;
+    const phi = g[3 * i] + dw * (step * this.config.dt);
+    let psi = phi - TAU * Math.floor(phi / TAU); // [0, 2π)
+    if (psi > Math.PI) psi -= TAU; // (−π, π]
+    if (Math.abs(psi) <= th) return near;
+    // Angle still to turn before it is back within th of 0, at |dw| rad/s.
+    let turn = dw > 0 ? -th - psi : psi - th;
+    turn -= TAU * Math.floor(turn / TAU);
+    const steps = Math.floor(turn / (Math.abs(dw) * this.config.dt)) - 2;
+    return Math.max(near, step + Math.max(1, steps));
+  }
+
   private updateMassiveContacts(events: SimEvent[]) {
     const m = this.massive.length;
-    for (let a = 0; a < m - 1; a++) {
-      for (let c = a + 1; c < m; c++) {
-        const A = this.bodies[this.massive[a]], C = this.bodies[this.massive[c]];
-        const touching = Math.hypot(A.x - C.x, A.y - C.y) <= A.radius + C.radius;
-        if (touching && !this.contacts[a * m + c]) events.push({ step: this.step, type: 'collision', body: A.id, with: C.id });
-        this.contacts[a * m + c] = touching;
-      }
+    if (this.pairsFor !== this.massive) this.buildPairs();
+    const ps = this.pairs, wake = this.pairWake, step = this.step;
+    if (step < this.pairNext && !World.noShortcuts) return;
+    let next = Infinity;
+    for (let i = 0; i < ps.length; i++) {
+      if (step < wake[i] && !World.noShortcuts) { if (wake[i] < next) next = wake[i]; continue; }
+      const p = ps[i], a = (p / m) | 0, c = p - a * m;
+      const A = this.bodies[this.massive[a]], C = this.bodies[this.massive[c]];
+      const dx = A.x - C.x, dy = A.y - C.y, rr = A.radius + C.radius;
+      const touching = dx * dx + dy * dy <= rr * rr;
+      if (touching && !this.contacts[p]) events.push({ step: this.step, type: 'collision', body: A.id, with: C.id });
+      this.contacts[p] = touching;
+      if (!touching) wake[i] = this.nextWake(i, step, a, c, (Math.sqrt(dx * dx + dy * dy) - rr) * (1 - 1e-9) - 1e-9);
+      else wake[i] = step + 1;
+      if (wake[i] < next) next = wake[i];
+    }
+    this.pairNext = next;
+  }
+
+  /** Copies the rail table and contact pairs into a world with the same `massive` columns. */
+  private shareTables(w: World, sameIndices: boolean) {
+    if (this.pairsFor === this.massive) {
+      w.pairs = this.pairs;
+      w.pairAng = this.pairAng;
+      w.pairWake = this.pairWake.slice();
+      w.pairNext = this.pairNext;
+      w.pairsFor = w.massive;
+    }
+    if (sameIndices && this.railFor === this.massive) {
+      w.railIdx = this.railIdx;
+      w.railHost = this.railHost;
+      w.colHost = this.colHost;
+      w.hostIdx = this.hostIdx;
+      w.colStepMax = this.colStepMax;
+      w.eph = this.eph;
+      w.hostD = new Float64Array(this.hostD.length);
+      w.railFor = w.massive;
     }
   }
 

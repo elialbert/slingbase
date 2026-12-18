@@ -7,6 +7,8 @@ import { Panel } from './app/panel';
 import { Sound } from './app/audio';
 import { decodeSettings } from './app/tuning';
 import { Kind } from './sim/world';
+import { installDebugLog } from './app/debuglog';
+import { PerfHud } from './app/perfhud';
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const query = new URLSearchParams(location.search);
@@ -14,6 +16,8 @@ const settings = decodeSettings(query.get('p'));
 // ?s=<scenario key> — short links (e.g. ?s=p-escape for a puzzle).
 if (query.get('s')) settings.scenario = query.get('s')!;
 const app = new App(settings);
+/** `?perf`: frame-time overlay (docs/performance-plan.md). */
+const perf = PerfHud.wanted() ? new PerfHud(app) : null;
 const renderer = new Renderer(canvas, app);
 const sound = new Sound();
 const rgb = (c: number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(',')})`;
@@ -43,7 +47,7 @@ new Gestures(canvas, app, {
     if (k === '?') { hud.showHelp(); return true; }
     if (k === 't' || k === 'T') {
       const s = app.rules.ship(app.game, app.selected);
-      if (s) app.action(s.rec ? { kind: 'cancelTeach', ship: s.id } : { kind: 'teach', ship: s.id });
+      if (s?.trip) app.action({ kind: 'saveTrip', ship: s.id });
       return true;
     }
     if ((k === 'c' || k === 'C') && settings.tuning.assist) { hud.correct(); return true; }
@@ -57,7 +61,9 @@ new Gestures(canvas, app, {
 });
 
 app.listeners.onToast = (t, kind) => hud.toast(t, kind);
+const dbg = installDebugLog(app);
 app.listeners.onEvents = (evs) => {
+  if (!app.rewinding) dbg.events(evs);
   for (const e of evs) {
     if (e.type === 'collision') {
       const b = app.world.body(e.body);
@@ -89,7 +95,7 @@ function drainNotes() {
   for (const n of g.notes) {
     if (n.kind === 'build') { hud.toast(n.text, 'good'); sound.build(); }
     else if (n.kind === 'route') { hud.toast('Route learned — the robot can now repeat it on autopilot', 'good'); sound.route(); }
-    else if (n.kind === 'deliver') { sound.deliver(); }
+    else if (n.kind === 'deliver') { if (n.text) hud.toast(n.text, 'good'); sound.deliver(); }
     else if (n.kind === 'goal') { sound.goal(); }
     else if (n.kind === 'info' && n.text) hud.toast(n.text);
   }
@@ -102,11 +108,15 @@ function frame(now: number) {
   app.tick(now);
   if (app.world.step < before || app.rewinding) app.game.notes.length = 0; // replayed, not new
   drainNotes();
+  if (!app.rewinding) dbg.frame();
   prevStep = app.world.step;
   // Burn hiss follows the player's ships burning.
   const burning = app.world.burns.length > 0 && !app.paused && !app.rewinding ? 1 : 0;
   sound.burning(burning);
+  perf?.drawStart();
   renderer.draw();
+  perf?.drawEnd();
+  perf?.frame(now);
   hud.update();
   requestAnimationFrame(frame);
 }

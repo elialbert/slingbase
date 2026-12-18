@@ -8,7 +8,8 @@ import { Kind } from '../sim/world';
 interface Ptr { id: number; x: number; y: number; x0: number; y0: number; t0: number }
 
 export interface InputHooks {
-  onTap?: () => void;
+  /** A tap (arcade: with the body under it, -1 for empty space). */
+  onTap?: (hit?: number) => void;
   onAimStart?: () => void;
   onAimRelease?: (committed: boolean) => void;
   onKey?: (k: string, e: KeyboardEvent) => boolean;
@@ -20,6 +21,8 @@ export class Gestures {
   lastTap = { t: 0, x: 0, y: 0, id: -2 };
   pinch0 = { d: 0, mx: 0, my: 0 };
   rewindKey = false;
+  /** Arcade: no targeting or selecting by tap (double-tap still follows a body), no time keys, a bigger grab radius. */
+  arcade = false;
 
   constructor(public el: HTMLElement, public app: App, public hooks: InputHooks = {}) {
     el.addEventListener('pointerdown', (e) => this.down(e));
@@ -51,7 +54,7 @@ export class Gestures {
     }
     if (this.ptrs.size > 2) return;
     if (e.button === 2) return;
-    const hit = a.hit(x, y);
+    const hit = a.hit(x, y, this.arcade ? 44 : 22);
     if (hit >= 0 && a.canAim(hit) && (a.selected === hit || a.world.body(hit)?.kind === Kind.Ship)) {
       const [sx, sy] = a.bodyScreen(hit);
       this.mode = 'aim';
@@ -121,6 +124,11 @@ export class Gestures {
     const now = performance.now();
     const dbl = now - this.lastTap.t < 320 && Math.hypot(x - this.lastTap.x, y - this.lastTap.y) < 24;
     this.lastTap = { t: dbl ? 0 : now, x, y, id: hit };
+    if (this.arcade) {
+      if (dbl) a.setFrame(hit);
+      this.hooks.onTap?.(hit);
+      return;
+    }
     if (dbl) {
       a.setFrame(hit);
       if (hit >= 0 && a.world.body(hit)?.kind !== Kind.Ship && this.prevSelected >= 0 && a.world.body(this.prevSelected)?.kind === Kind.Ship) {
@@ -148,6 +156,7 @@ export class Gestures {
 
   private context(e: MouseEvent) {
     const a = this.app;
+    if (this.arcade) return;
     const [x, y] = this.local(e);
     const hit = a.hit(x, y);
     const sel = a.selected >= 0 ? a.world.body(a.selected) : undefined;
@@ -185,6 +194,10 @@ export class Gestures {
     if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
     const a = this.app;
     const k = e.key;
+    if (this.arcade && !['h', 'H', '0', 'f', 'F', 'Escape'].includes(k)) {
+      if (down) this.hooks.onKey?.(k, e);
+      return;
+    }
     if (k === 'r' || k === 'R' || k === 'Backspace') {
       if (down && !e.repeat) { a.rewinding = true; e.preventDefault(); }
       if (!down) a.rewinding = false;

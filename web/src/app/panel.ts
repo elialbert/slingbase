@@ -33,8 +33,8 @@ export class Panel {
     restartOn(sc, s.params, 'planetScale', 0.3, 4, 0.1).name('planet size ×');
     restartOn(sc, s.params, 'beltCount', 0, 600, 10).name('belt rocks');
     restartOn(sc, s.params, 'trojanCount', 0, 80, 2).name('trojan rocks');
-    restartOn(sc, s.params, 'startStock', 0, 500, 5).name('starting ore');
-    restartOn(sc, s.params, 'goalOre', 10, 2000, 10).name('goal ore (haul)');
+    restartOn(sc, s.params, 'startCash', 0, 5000, 50).name('starting cash $');
+    restartOn(sc, s.params, 'goalEarn', 100, 20000, 100).name('goal $ earned (haul)');
     restartOn(sc, s.params, 'goalTime', 0, 7200, 60).name('time limit s (haul)');
     sc.add({ restart }, 'restart').name('↺ restart scenario');
 
@@ -55,7 +55,8 @@ export class Panel {
     live(pr, s.tuning, 'horizonSec', 5, 240, 5).name('horizon s');
     live(pr, s.tuning, 'sampleEvery', 1, 16, 1).name('sample every n steps');
     live(pr, s.tuning, 'leadSec', 0, 0.5, 0.01).name('release lead s');
-    live(pr, s.tuning, 'coastRefresh', 0.05, 2, 0.05).name('refresh s');
+    live(pr, s.tuning, 'predictBudgetMs', 1, 50, 1).name('budget ms/frame');
+    live(pr, s.tuning, 'planBudgetMs', 0, 20, 0.5).name('robot plans ms/frame');
     live(pr, s.tuning, 'showFutures').name('planet futures');
     live(pr, s.tuning, 'futureSec', 5, 300, 5).name('planet future s');
 
@@ -76,11 +77,9 @@ export class Panel {
     live(ec, s.rules, 'tank', 5, 400, 5).name('fuel tank Δv');
     live(ec, s.rules, 'cargoCap', 1, 200, 1).name('cargo cap');
     live(ec, s.rules, 'mineRate', 0.5, 50, 0.5).name('mine rate /s');
-    live(ec, s.rules, 'unloadRate', 1, 100, 1).name('unload rate /s');
     live(ec, s.rules, 'refuelRate', 1, 100, 1).name('refuel Δv /s');
-    live(ec, s.rules, 'orePerDv', 0, 2, 0.01).name('ore per Δv');
-    live(ec, s.rules, 'shipCost', 0, 300, 5).name('robot cost');
-    live(ec, s.rules, 'depotCost', 0, 200, 5).name('depot cost');
+    live(ec, s.rules, 'fuelPrice', 0, 20, 0.1).name('fuel $ per Δv');
+    live(ec, s.rules, 'shipCost', 0, 3000, 50).name('robot cost $');
 
     // Autopilot (§6 automation).
     const au = gui.addFolder('Autopilot');

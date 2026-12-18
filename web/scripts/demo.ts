@@ -20,5 +20,5 @@ for (let i = 0; i < mins * 60; i++) {
   for (const n of S.game.notes) if (n.text) console.log(`[${(n.step / 120).toFixed(0)}s]`, n.text);
   S.game.notes.length = 0;
 }
-console.log('delivered', S.game.delivered.toFixed(0), 'stock', S.game.stock.toFixed(0), 'trips', S.game.ships.map((s) => s.trips).join(','),
+console.log('delivered', S.game.delivered.toFixed(0), 'cash', S.game.cash.toFixed(0), 'trips', S.game.ships.map((s) => s.trips).join(','),
   'fuel', S.game.ships.map((s) => S.world.body(s.id)!.fuel.toFixed(0)).join(','), 'wall', (Date.now() - t0) / 1000, 's; worst 1 game-second', worst.toFixed(0), 'ms');

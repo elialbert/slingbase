@@ -10,8 +10,15 @@ export interface Config {
   closeEncounterFactor: number;
   /** Guards the force law against division by zero; far below any radius. */
   minForceDistance: number;
+  /** Bodies lighter than this pull on nothing (0 = all pull). Skipping the belt's rocks makes each
+   *  ship step cheaper, but ships no longer feel them: a design choice, so it is off by default. */
+  minPullMass: number;
   /** Ships whose path crosses their target's capture zone brake against it (finite thrust, paid in fuel) and dock. */
   docking: boolean;
+  /** Arcade: a free ship targets whichever capture zone it is inside (the smallest, if nested; never a
+   *  pinned body), so docking needs no target. The engine owns `target` while this is on, except
+   *  for a target set with `lock` (the autopilot's), which stays until the ship docks. */
+  autoDock: boolean;
   /** Capture zone radius as a multiple of the target's radius. */
   captureFactor: number;
   /** Minimum capture zone radius, game units (asteroids are tiny). */
@@ -28,6 +35,10 @@ export interface Config {
   /** A burn from a ship docked at a base starts with up to this much Δv as an instant push (the base's
    *  mass driver). From anywhere else it burns at its thrust. 0 = off. */
   launchImpulse: number;
+  /** Arcade: a mass-driver launch also pays the climb out of the host's gravity for free, so the
+   *  launch's Δv (and its fuel) is the speed the ship keeps once clear of the host. Heavy planets
+   *  then cost no more to leave than light ones. */
+  launchEscape: boolean;
   /** At a base: fastest arrival (beyond the target's escape speed) its catcher can take, u/s. */
   baseDockSpeed: number;
   /** At a base: the catcher's pull, u/s². It brakes the ship for free (no fuel). */
@@ -41,7 +52,9 @@ export function defaultConfig(): Config {
     softening: 0,
     closeEncounterFactor: 4,
     minForceDistance: 1e-6,
+    minPullMass: 0,
     docking: true,
+    autoDock: false,
     captureFactor: 4,
     captureMin: 3,
     dockSpeed: 8,
@@ -49,6 +62,7 @@ export function defaultConfig(): Config {
     dockSettle: 0.3,
     landSpeed: 1.5,
     launchImpulse: 1e9,
+    launchEscape: false,
     baseDockSpeed: 20,
     baseCatchAccel: 20,
   };

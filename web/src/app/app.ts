@@ -2,10 +2,14 @@
 // predictions. Rendering (render.ts), gestures (input.ts), DOM (hud.ts) and
 // sound (audio.ts) read from it; only the session mutates the simulation.
 
-import { Game, type GameAction, type Route } from '../game/rules';
+import { Game, primaryOf, type GameAction, type Route } from '../game/rules';
 import { build, type Built, type Look } from '../game/scenarios';
 import { Session } from '../game/session';
-import { predict, type Prediction } from '../sim/predict';
+import { type Prediction } from '../sim/predict';
+import { Forecast } from '../sim/forecast';
+import { railFutures } from '../sim/rails';
+import { Follower } from './follow';
+import { ForecastRunner } from './runner';
 import { AttachMode, Kind, type Body, type Input, type SimEvent } from '../sim/world';
 import { Trails } from './trails';
 import { thrustCurve, type Settings } from './tuning';
@@ -77,13 +81,27 @@ export class App {
 
   selected = -1;
   hovered = -1;
+  /** Arcade: any robot can be grabbed, even one flying its lane. */
+  grabAny = false;
+  /** Bodies not drawn or hit-tested (arcade: wrecks and abandoned robots). */
+  hidden = new Set<number>();
   aim: Aim | null = null;
   aimPred: Prediction | null = null;
   aimReadouts: Readout[] = [];
   coastPred: Prediction | null = null;
   coastReadouts: Readout[] = [];
-  coastAt = -1e9;
-  coastKey = '';
+  /** Previews that follow the world forward instead of being recomputed (see follow.ts). */
+  /** Forecast worker (Phase 4): new previews fill there; null without workers or with `?noworker`. */
+  runner = ForecastRunner.make();
+  // The aim path stays on this thread: it is redrawn as the finger moves, a budgeted slice a frame (see updatePredictions).
+  aimFollow = new Follower();
+  coastFollow = new Follower(this.runner, 'coast');
+  private aimVersion = -1;
+  private coastVersion = -1;
+  private coastTgt = -1;
+  /** Engine steps the previews ran this frame, and their ms. */
+  predSteps = 0;
+  predFrameMs = 0;
   sysPred: Prediction | null = null;
   sysAt = -1e9;
   lastRevision = -1;
@@ -93,6 +111,12 @@ export class App {
   listeners: { onEvents?: (ev: SimEvent[]) => void; onReset?: () => void; onToast?: (t: string, kind?: string) => void } = {};
   predMs = 0;
   frameMs = 0;
+  /** Real steps (engine + rules) this frame, and their ms. */
+  simSteps = 0;
+  simMs = 0;
+  /** Robot plan work this frame (Game.work), ms, and plans still unfinished. */
+  planMs = 0;
+  plansLeft = 0;
 
   constructor(settings: Settings) {
     this.settings = settings;
@@ -103,6 +127,8 @@ export class App {
   get world() { return this.session.world; }
   get game() { return this.session.game; }
   get speed() { return SPEEDS[this.speedIdx]; }
+  /** Extra clock rate on top of speed (arcade: faster when zoomed out). */
+  timeScale = 1;
 
   load() {
     const s = this.settings;
@@ -113,9 +139,12 @@ export class App {
     this.trails.clear();
     this.prev.clear();
     this.selected = -1;
+    this.hidden.clear();
     this.aim = null;
     this.aimPred = null;
     this.coastPred = null;
+    this.aimFollow.clear();
+    this.coastFollow.clear();
     this.sysPred = null;
     this.frame = -1;
     this.ease = null;
@@ -127,7 +156,7 @@ export class App {
       const b = this.world.body(f);
       if (b) { this.frame = f; this.cx = 0; this.cy = 0; }
     }
-    if (this.built.mode === 'logistics') {
+    if (this.built.mode !== 'sandbox') {
       const first = this.game.ships[0];
       if (first) this.selected = first.id;
     }
@@ -155,6 +184,8 @@ export class App {
     this.lastT = now;
     this.realTime += realDt;
     this.frameEvents = [];
+    this.simSteps = 0;
+    this.simMs = 0;
     const T = this.t;
 
     if (this.rewinding) this.skipShip = -1;
@@ -171,27 +202,34 @@ export class App {
       this.alpha = 1;
       this.acc = 0;
     } else if (!this.paused) {
-      const rate = this.speed * (this.aim ? T.aimTimeScale : 1);
+      const rate = this.speed * this.timeScale * (this.aim ? T.aimTimeScale : 1);
       this.acc += realDt * STEPS_PER_SEC * rate;
       let n = Math.floor(this.acc);
       if (n > T.maxStepsPerFrame) { n = T.maxStepsPerFrame; this.acc = n + 0.999; }
       this.acc -= n;
+      const s0 = performance.now();
       for (let k = 0; k < n; k++) {
         if (k === n - 1) this.capturePrev();
         this.session.advance(1, this.frameEvents);
         this.recordTrails();
       }
+      this.simMs = performance.now() - s0;
+      this.simSteps = n;
       this.alpha = n > 0 || this.prev.size ? this.acc : 1;
     } else {
       this.alpha = 1;
     }
     if (this.session.revision !== this.lastRevision) {
       this.lastRevision = this.session.revision;
-      this.coastAt = -1e9;
       this.sysAt = -1e9;
     }
     if (this.selected >= 0 && !this.world.body(this.selected)) this.selected = -1;
     if (this.frame >= 0 && !this.world.body(this.frame)) { this.frame = -1; this.ease = null; }
+
+    // Robot plans asked for ahead (Rules.planLatency): a slice of work per frame, so no step has to.
+    const p0 = performance.now();
+    this.plansLeft = this.rules.work(this.game, T.planBudgetMs);
+    this.planMs = performance.now() - p0;
 
     this.updatePredictions();
     if (this.frameEvents.length) this.listeners.onEvents?.(this.frameEvents);
@@ -402,6 +440,13 @@ export class App {
     if (this.ease) { this.ease.toCx -= dx / this.zoom; this.ease.toCy += dy / this.zoom; this.ease.fromCx -= dx / this.zoom; this.ease.fromCy += dy / this.zoom; }
   }
 
+  /** A ship's home body: the one it's parked on, or the one it's still leaving; -1 if none. */
+  homeOf(ship: number): number {
+    const b = this.world.body(ship);
+    if (!b || b.kind !== Kind.Ship) return -1;
+    return b.attach ? b.attach.host : b.departing;
+  }
+
   drawRadius(b: Body): number {
     const role = this.look(b.id).role;
     const T = this.t;
@@ -413,6 +458,7 @@ export class App {
   hit(sx: number, sy: number, slop = 22): number {
     let best = -1, bestD = Infinity, bestShip = false;
     for (const b of this.world.bodies) {
+      if (this.hidden.has(b.id)) continue;
       const [x, y] = this.bodyScreen(b.id);
       const d = Math.hypot(x - sx, y - sy);
       const r = Math.max(this.drawRadius(b), b.kind === Kind.Rock ? 8 : slop);
@@ -448,7 +494,7 @@ export class App {
     if (!b || b.kind !== Kind.Ship) return false;
     if (b.attach && b.attach.mode === AttachMode.Crash) return false;
     const s = this.rules.ship(this.game, id);
-    if (s?.fly) return false; // a robot flying its route
+    if (s?.fly && !this.grabAny) return false; // a robot flying its route
     return true;
   }
 
@@ -460,15 +506,33 @@ export class App {
     return { kind: 'burn', ship, step, dx: dvx / dv, dy: dvy / dv, dv, accel: this.t.accel };
   }
 
+  /**
+   * Letting go within this many px of the ship's centre cancels the aim (0:
+   * off; then only the dead zone around the press point cancels). Arcade
+   * grabs a ship from well off-centre, so dragging back onto the ship must
+   * cancel too.
+   */
+  aimCancelPx = 0;
+
+  /** Δv for the aim as the finger is now: zero in the dead zone or over the ship. */
+  private aimDv(a: Aim): [number, number] {
+    if (this.aimCancelPx > 0) {
+      const [x, y] = this.bodyScreen(a.ship);
+      if (Math.hypot(a.x - x, a.y - y) < this.aimCancelPx) return [0, 0];
+    }
+    return this.dragToDv(a.x - a.sx, a.y - a.sy);
+  }
+
   releaseAim() {
     const a = this.aim;
     this.aim = null;
-    if (!a || !a.candidate) { this.aimPred = null; return false; }
-    let c = a.candidate;
-    if (c.step < this.world.step) c = this.makeCandidate(a.ship, a.dvx, a.dvy)!;
-    this.session.commitInput(c);
     this.aimPred = null;
-    this.coastAt = -1e9;
+    if (!a) return false;
+    // Judge the release where the finger actually lifted, not the last frame's preview.
+    const [dvx, dvy] = this.aimDv(a);
+    const c = this.makeCandidate(a.ship, dvx, dvy);
+    if (!c) return false;
+    this.session.commitInput(c);
     return true;
   }
 
@@ -478,7 +542,6 @@ export class App {
     const t = b.target === target ? -1 : target;
     this.session.commitInput({ kind: 'target', ship, step: this.world.step, target: t });
     // Apply at once when paused so the HUD/preview reflect it.
-    this.coastAt = -1e9;
     this.pendingTarget.set(ship, t);
   }
   /** Targets committed but not yet applied by the engine (they apply on the next step). */
@@ -508,7 +571,6 @@ export class App {
     const fix = this.rules.correction(this.world, ship, tgt, Math.round(this.t.horizonSec * STEPS_PER_SEC), budget);
     if (!fix) return 0;
     this.session.commitInput(fix);
-    this.coastAt = -1e9;
     return fix.dv;
   }
 
@@ -524,53 +586,105 @@ export class App {
 
   // ---------------------------------------------------------- predictions
 
+  /**
+   * Prediction length for a ship (with an extra Δv about to be added): horizonSec, or up to
+   * horizonMaxSec for a long orbit round the star (0.6 of its period; escaping: the max). In
+   * whole 5 s, so the coast preview's key doesn't change every frame.
+   */
+  private horizonFor(ship: number, dvx = 0, dvy = 0): number {
+    const T = this.t;
+    let sec = T.horizonSec;
+    const b = this.world.body(ship);
+    if (b && T.horizonMaxSec > T.horizonSec) {
+      const p = primaryOf(this.world);
+      const M = this.world.config.G * p.mass;
+      const r = Math.hypot(b.x - p.x, b.y - p.y);
+      const vx = b.vx + dvx - p.vx, vy = b.vy + dvy - p.vy;
+      const inv = 2 / r - (vx * vx + vy * vy) / M;
+      const want = inv > 0 ? 0.6 * 2 * Math.PI * Math.sqrt(1 / (inv * inv * inv * M)) : T.horizonMaxSec;
+      sec = Math.min(T.horizonMaxSec, Math.max(T.horizonSec, Math.ceil(want / 5) * 5));
+    }
+    return Math.round(sec * STEPS_PER_SEC);
+  }
+
   private updatePredictions() {
     const T = this.t;
-    const horizon = Math.round(T.horizonSec * STEPS_PER_SEC);
     const every = Math.max(1, Math.round(T.sampleEvery));
     const t0 = performance.now();
-    // Aim preview, every frame.
+    // Previews get a slice of each frame; a long one fills in over a few frames.
+    const until = t0 + T.predictBudgetMs;
+    const more = () => performance.now() < until;
+    let steps = 0;
+    // Aim preview: rebuilt only when the finger (or the world) moves; time usually stops while aiming.
     if (this.aim) {
       const a = this.aim;
-      const [dvx, dvy] = this.dragToDv(a.x - a.sx, a.y - a.sy);
+      const [dvx, dvy] = this.aimDv(a);
       a.dvx = dvx; a.dvy = dvy;
       a.candidate = this.makeCandidate(a.ship, dvx, dvy);
-      const extra = this.session.futureInputs().filter((i) => i.step >= this.world.step && i.kind !== 'spawn');
-      if (a.candidate) extra.push(a.candidate);
+      const horizon = this.horizonFor(a.ship, dvx, dvy);
+      const akey = `${a.ship}:${this.world.step}:${dvx}:${dvy}:${this.session.revision}:${this.session.log.length}`;
       const tgt = this.targetOf(a.ship);
-      const track = [a.ship];
-      if (tgt >= 0) track.push(tgt);
-      try {
-        this.aimPred = predict(this.world, extra, horizon, every, track, true);
-        this.aimReadouts = this.readouts(this.aimPred, a.ship, tgt);
-      } catch { this.aimPred = null; }
-    }
-    // Coast preview of the selection, refreshed periodically.
-    const sel = this.selected;
-    const key = `${sel}:${this.targetOf(sel)}:${this.session.log.length}:${horizon}:${every}`;
-    if (sel >= 0 && !this.aim && (this.realTime - this.coastAt > T.coastRefresh || key !== this.coastKey)) {
-      this.coastAt = this.realTime;
-      this.coastKey = key;
-      const b = this.world.body(sel);
-      if (b) {
+      // With the clock running the key changes every step: then finish each preview at once.
+      const moving = !this.paused && this.speed * T.aimTimeScale > 0;
+      this.aimPred = this.aimFollow.update(this.world, akey, horizon, () => {
         const extra = this.session.futureInputs().filter((i) => i.step >= this.world.step && i.kind !== 'spawn');
-        const tgt = this.targetOf(sel);
-        if (b.kind === Kind.Ship && tgt !== b.target && tgt >= -1) extra.push({ kind: 'target', ship: sel, step: this.world.step, target: tgt });
+        if (a.candidate) extra.push(a.candidate);
+        const track = [a.ship];
+        if (tgt >= 0) track.push(tgt);
+        // The home body too, so the renderer can tuck a launch aimed through it behind it.
+        const home = this.homeOf(a.ship);
+        if (home >= 0 && home !== tgt) track.push(home);
+        return new Forecast(this.world, extra, every, track, true, T.stopAtDock ? a.ship : -1);
+      }, moving ? () => true : more, true, true);
+      steps += this.aimFollow.lastSteps;
+      if (this.aimFollow.version !== this.aimVersion) {
+        this.aimVersion = this.aimFollow.version;
+        this.aimReadouts = this.aimPred ? this.readouts(this.aimPred, a.ship, tgt) : [];
+      }
+    } else {
+      this.aimFollow.clear();
+      this.aimPred = null;
+    }
+    // Coast preview of the selection: follows the world forward, a few steps a frame.
+    const sel = this.selected;
+    const b = sel >= 0 ? this.world.body(sel) : undefined;
+    if (b && !this.aim) {
+      const horizon = this.horizonFor(sel);
+      const tgt = this.targetOf(sel);
+      const ship = b.kind === Kind.Ship;
+      // The engine's own target changes (arcade autoDock) are foreseen by the forecast; only an
+      // override, or a target that isn't massive (so not tracked anyway), starts it over.
+      const tb = tgt >= 0 ? this.world.body(tgt) : undefined;
+      const tkey = tgt !== b.target || (tb && tb.kind !== Kind.Massive) ? tgt : 'e';
+      const key = `${sel}:${tkey}:${this.session.revision}:${this.session.log.length}:${every}:${T.stopAtDock}`;
+      this.coastPred = this.coastFollow.update(this.world, key, horizon, () => {
+        const extra = this.session.futureInputs().filter((i) => i.step >= this.world.step && i.kind !== 'spawn');
+        if (ship && tgt !== b.target && tgt >= -1) extra.push({ kind: 'target', ship: sel, step: this.world.step, target: tgt });
         const track = [sel];
         if (tgt >= 0) track.push(tgt);
-        try {
-          this.coastPred = predict(this.world, extra, horizon, every, track, true);
-          this.coastReadouts = b.kind === Kind.Ship ? this.readouts(this.coastPred, sel, tgt) : [];
-        } catch { this.coastPred = null; }
+        const home = ship ? this.homeOf(sel) : -1;
+        if (home >= 0 && home !== tgt) track.push(home);
+        return new Forecast(this.world, extra, every, track, true, T.stopAtDock && ship ? sel : -1);
+      }, more);
+      steps += this.coastFollow.lastSteps;
+      if (this.coastFollow.version !== this.coastVersion || tgt !== this.coastTgt) {
+        this.coastVersion = this.coastFollow.version;
+        this.coastTgt = tgt;
+        this.coastReadouts = ship && this.coastPred ? this.readouts(this.coastPred, sel, tgt) : [];
       }
+    } else if (!b) {
+      this.coastFollow.clear();
+      this.coastPred = null;
+      this.coastReadouts = [];
     }
-    if (sel < 0) this.coastPred = null;
-    // System futures (massive bodies), when nothing is selected.
-    if (T.showFutures && this.realTime - this.sysAt > 0.5) {
+    // System futures: rail bodies follow a formula, so their futures are computed, not simulated.
+    if (T.showFutures && (this.realTime - this.sysAt > 0.5 || !this.sysPred)) {
       this.sysAt = this.realTime;
-      this.sysPred = predict(this.world, [], Math.round(T.futureSec * STEPS_PER_SEC), 8, [], true);
+      this.sysPred = railFutures(this.world, Math.round(T.futureSec * STEPS_PER_SEC), 8);
     }
-    this.predMs = this.predMs * 0.9 + (performance.now() - t0) * 0.1;
+    this.predSteps = steps;
+    this.predFrameMs = performance.now() - t0;
+    this.predMs = this.predMs * 0.9 + this.predFrameMs * 0.1;
   }
 
   /** Closest approaches, collisions, docking and target miss distance from a prediction. */

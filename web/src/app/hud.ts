@@ -7,7 +7,7 @@ import { AttachMode, Kind, type Body } from '../sim/world';
 import { SCENARIOS } from '../game/scenarios';
 import { primaryOf, type Route, type ShipState } from '../game/rules';
 import { dialLabel, phaseDial } from './dial';
-import { fmtEta, fmtTime } from './fmt';
+import { fmtEta, fmtMoney, fmtTime } from './fmt';
 import { type App, SPEEDS, STEPS_PER_SEC } from './app';
 import { shipColor } from './render';
 
@@ -187,8 +187,8 @@ export class Hud {
         <div class="stats">
           ${g.puzzle ? `<div class="stat"><span class="k">Δv spent</span><span class="v gold" data-v="spent"></span></div>
           <div class="stat"><span class="k">medals</span><span class="v medals">🥇 ${g.puzzle.medals[0]} · 🥈 ${g.puzzle.medals[1]} · 🥉 ${g.puzzle.medals[2]}</span></div>
-          ${g.puzzle.targets.length > 1 ? `<div class="stat"><span class="k">reached</span><span class="v" data-v="visited"></span></div>` : ''}` : logistics ? `<div class="stat"><span class="k">ore</span><span class="v gold" data-v="stock"></span></div>
-          <div class="stat"><span class="k">delivered</span><span class="v" data-v="delivered"></span></div>
+          ${g.puzzle.targets.length > 1 ? `<div class="stat"><span class="k">reached</span><span class="v" data-v="visited"></span></div>` : ''}` : logistics ? `<div class="stat"><span class="k">cash</span><span class="v gold" data-v="cash"></span></div>
+          <div class="stat"><span class="k">earned</span><span class="v" data-v="earned"></span></div>
           <button class="stat fleetbtn ${this.fleetOpen ? 'open' : ''}" data-act="fleet" title="Show every robot: where it is and when it leaves" aria-expanded="${this.fleetOpen}"><span class="k">robots ${this.fleetOpen ? '▴' : '▾'}</span><span class="v" data-v="robots"></span></button>` : ''}
           <div class="stat"><span class="k">time</span><span class="v" data-v="time"></span></div>
         </div>
@@ -205,11 +205,11 @@ export class Hud {
       this.set('spent', (g.doneStep >= 0 ? g.score : a.rules.fuelSpent(g, a.world)).toFixed(1));
       this.set('visited', `${g.visited.length} / ${g.puzzle.targets.length}`);
     }
-    this.set('stock', g.stock.toFixed(0));
-    this.set('delivered', g.goal ? `${g.delivered.toFixed(0)} / ${g.goal.ore}` : g.delivered.toFixed(0));
+    this.set('cash', fmtMoney(g.cash));
+    this.set('earned', g.goal ? `${fmtMoney(g.earned)} / ${fmtMoney(g.goal.earn)}` : fmtMoney(g.earned));
     this.set('robots', String(a.world.ships.length));
     this.set('time', g.goal && g.goal.time ? `${fmtTime(t)} / ${fmtTime(g.goal.time)}` : fmtTime(t));
-    if (g.goal) this.set('goalw', `${Math.min(100, (g.delivered / g.goal.ore) * 100).toFixed(1)}%`);
+    if (g.goal) this.set('goalw', `${Math.min(100, (g.earned / g.goal.earn) * 100).toFixed(1)}%`);
   }
 
   private updateBar() {
@@ -239,7 +239,7 @@ export class Hud {
       const g = a.game;
       let what = '';
       if (s) {
-        if (a.rules.isDepot(g, b.attach.host)) what = s.cargo > 0 ? ' · unloading' : b.fuel < a.settings.rules.tank - 0.01 && g.stock > 0 ? ' · refuelling' : '';
+        if (a.rules.market(g, b.attach.host)) what = b.fuel < a.settings.rules.tank - 0.01 ? (g.cash > 0 ? ' · refuelling' : ' · no cash for fuel') : '';
         else { const d = a.rules.deposit(g, b.attach.host); if (d && d.ore > 0 && s.cargo < a.settings.rules.cargoCap) what = ' · mining'; }
         if (s.auto) what += this.launchStatus(s, what !== '');
       }
@@ -325,9 +325,8 @@ export class Hud {
     const host = docked ? b.attach!.host : -1;
     const tgt = a.targetOf(b.id);
     const finiteFuel = Number.isFinite(b.fuel);
-    const canDepot = logistics && docked && s!.cargo >= R.depotCost - 1e-9 && !a.rules.isDepot(g, host);
     const routes = g.routes;
-    const key = [b.id, docked, crashed, host, tgt, finiteFuel, logistics, s?.rec ? (s.rec.launch >= 0 ? 'f' : 'r') : '', s?.auto, s?.orders.join(','), s?.fly?.route ?? '', a.skipShip === b.id, routes.map((r) => r.id).join(','), canDepot, a.frame === b.id].join('|');
+    const key = [b.id, docked, crashed, host, tgt, finiteFuel, logistics, s?.rec ? 'f' : '', s?.trip ? `${s.trip.from}>${s.trip.to}@${s.trip.flight}` : '', s?.auto, s?.orders.join(','), s?.fly?.route ?? '', a.skipShip === b.id, routes.map((r) => r.id).join(','), a.frame === b.id].join('|');
     if (key !== this.cardKey) {
       this.cardKey = key;
       const name = s?.name ?? a.look(b.id).name;
@@ -346,10 +345,10 @@ export class Hud {
         const S = s!;
         html += `<div class="sect">Routes</div>`;
         if (S.rec) {
-          html += `<div class="rec"><span class="recdot"></span>${S.rec.launch < 0 ? `Teaching from <b>${esc(a.look(S.rec.from).name)}</b> — drag to launch, then fly and dock somewhere.` : `Recording… dock to finish the route.`}
-            <button class="small" data-act="cancelTeach">cancel</button></div>`;
-        } else if (docked) {
-          html += `<button class="wide" data-act="teach">● Teach a route from ${esc(a.look(host).name)}</button>`;
+          html += `<div class="rec"><span class="recdot"></span>Recording this trip from <b>${esc(a.look(S.rec.from).name)}</b>. Dock to finish it.</div>`;
+        } else if (S.trip) {
+          const T = S.trip;
+          html += `<button class="wide" data-act="saveTrip" title="Save the trip you just flew as a route this robot repeats (T)">＋ Save last trip as a route: ${esc(a.look(T.from).name)} → ${esc(a.look(T.to).name)} <span class="dim">Δv ${T.dv.toFixed(0)} · ${(T.flight / STEPS_PER_SEC).toFixed(0)}s</span></button>`;
         }
         if (S.orders.length) {
           html += `<div class="orders">${S.orders.map((rid, i) => {
@@ -363,9 +362,6 @@ export class Hud {
         if (others.length) {
           html += `<div class="sect">Known routes</div><div class="routes">${others.map((r) => `<div class="route"><span>${esc(this.routeName(r))}</span> <span class="dim">Δv ${r.dv.toFixed(0)} · ${(r.flight / STEPS_PER_SEC).toFixed(0)}s</span>
             <button class="small" data-act="addOrder" data-id="${r.id}" title="Add to this robot's orders">+ order</button><button class="small ghost" data-act="deleteRoute" data-id="${r.id}" title="Forget route">✕</button></div>`).join('')}</div>`;
-        }
-        if (docked && !a.rules.isDepot(g, host)) {
-          html += `<button class="wide ${canDepot ? '' : 'disabled'}" data-act="depot" ${canDepot ? '' : 'disabled'}>⬡ Set up a depot here (${R.depotCost} ore cargo)</button>`;
         }
       }
       this.card.innerHTML = html;
@@ -404,11 +400,11 @@ export class Hud {
     const a = this.app;
     const g = a.game;
     const look = a.look(b.id);
-    const isDepot = a.rules.isDepot(g, b.id);
+    const mk = a.rules.market(g, b.id);
     const dep = a.rules.deposit(g, b.id);
     const R = a.settings.rules;
-    const canBuild = isDepot && g.stock >= R.shipCost;
-    const key = [b.id, isDepot, !!dep, canBuild, a.frame === b.id].join('|');
+    const canBuild = !!mk && g.cash >= R.shipCost;
+    const key = [b.id, mk?.price, !!dep, canBuild, a.frame === b.id].join('|');
     if (key !== this.cardKey) {
       this.cardKey = key;
       let html = `<div class="ch"><span class="dot" style="background:${rgb(look.color)}"></span><span class="title">${esc(look.name)}</span><span class="tag">${look.role}</span>
@@ -416,9 +412,9 @@ export class Hud {
       if (b.kind === Kind.Massive) html += `<div class="row"><span class="k">mass</span><span class="v">${b.mass.toLocaleString()}</span><span class="k">radius</span><span class="v">${b.radius.toFixed(1)}</span></div>`;
       html += `<div class="row" data-v="orbit"></div>`;
       if (dep) html += `<div class="meter"><span class="k">ore</span><div class="track"><div class="fill cargo" data-w="orew"></div></div><span class="v" data-v="ore"></span></div>`;
-      if (isDepot) {
-        html += `<div class="sect">Depot</div><div class="hintline">Robots docked here unload cargo and refuel (${R.orePerDv} ore per Δv).</div>
-          <button class="wide ${canBuild ? '' : 'disabled'}" data-act="build" data-id="${b.id}" ${canBuild ? '' : 'disabled'}>⚙ Build a robot (${R.shipCost} ore)</button>`;
+      if (mk) {
+        html += `<div class="sect">Inhabited · buys ore at ${fmtMoney(mk.price)}</div><div class="hintline">A robot that docks here sells its whole cargo, then refuels at $${R.fuelPrice.toFixed(2)} per Δv.</div>
+          <button class="wide ${canBuild ? '' : 'disabled'}" data-act="build" data-id="${b.id}" ${canBuild ? '' : 'disabled'}>⚙ Buy a robot (${fmtMoney(R.shipCost)})</button>`;
       } else if (dep) {
         html += `<div class="hintline">Dock a robot here to mine.</div>`;
       }
@@ -457,7 +453,7 @@ export class Hud {
     const selB = a.selected >= 0 ? a.world.body(a.selected) : undefined;
     const s = selB ? a.rules.ship(g, selB.id) : undefined;
     if (!s || !selB) {
-      if (anyAuto && g.stock >= a.settings.rules.shipCost) return `You have ${g.stock.toFixed(0)} ore: select Tide and build another robot.`;
+      if (anyAuto && g.cash >= a.settings.rules.shipCost) return `You have ${fmtMoney(g.cash)}: select an inhabited planet and buy another robot.`;
       return `Tap ${ships[0].name}, your robot (Tab cycles robots).`;
     }
     if (a.aim) {
@@ -470,20 +466,19 @@ export class Hud {
     const tgt = a.targetOf(selB.id);
     const docked = !!selB.attach;
     const host = docked ? selB.attach!.host : -1;
-    if (s.rec && s.rec.launch < 0) return 'Teaching: target where to go, then drag to launch. Every burn is recorded.';
-    if (s.rec) return 'Recording. Dock at the destination to save the route.';
+    if (s.rec) return 'Recording this trip. Dock at the destination, then you can save it as a route.';
     if (s.fly) return `${s.name} is flying a learned route. Speed time up with + to watch.`;
     if (docked) {
       const dep = a.rules.deposit(g, host);
-      const isDepot = a.rules.isDepot(g, host);
-      if (!isDepot && dep && dep.ore > 0 && s.cargo < a.settings.rules.cargoCap - 0.01) return `Mining ${a.look(host).name}… (cargo fills on its own; + speeds time up)`;
-      if (isDepot && s.cargo > 0) return 'Unloading…';
+      const mk = a.rules.market(g, host);
+      if (!mk && dep && dep.ore > 0 && s.cargo < a.settings.rules.cargoCap - 0.01) return `Mining ${a.look(host).name}… (cargo fills on its own; + speeds time up)`;
       if (s.auto) return `${s.name} is on autopilot: it rides to its launch pad and waits for the planets to line up like when you taught the route.`;
-      if (!isDepot && s.cargo > 0 && tgt < 0) return 'Cargo loaded. Tap Tide (the depot) to target it, then drag to fly home.';
+      if (!mk && s.cargo > 0 && tgt < 0) return `Cargo loaded. Target an inhabited planet to sell it (${g.markets.map((m) => `${a.look(m.body).name} ${fmtMoney(m.price)}`).join(', ')} per ore), then drag to fly there.`;
       if (s.orders.length >= 2) return 'Turn on autopilot: the robot repeats its orders whenever the alignment comes back.';
       if (routes === 0 && g.delivered === 0 && tgt < 0) return 'Tap the Moon (beside Atlas) or a gold trojan rock to target it. Zoom out to find them.';
-      if (routes === 0 && g.delivered > 0 && tgt < 0) return `Now automate it: press “Teach a route” and fly the trip again.`;
-      if (s.orders.length === 1) return `Route saved. Teach the way back from here too, then turn on autopilot.`;
+      if (s.trip && s.trip.to === host) return `Save that trip as a route (＋ on ${s.name}'s card, or T) so ${s.name} can repeat it.`;
+      if (routes === 0 && g.delivered > 0 && tgt < 0) return `Now automate it: fly the trip again, then save it as a route when you dock.`;
+      if (s.orders.length === 1) return `Route saved. Fly the way back by hand and save it too, then turn on autopilot.`;
       if (tgt >= 0) return `Drag from ${s.name} to aim — pull back like a slingshot. Look for ✓ dock at ${a.look(tgt).name}.`;
       return `Tap a body to target it, then drag from ${s.name} to launch.`;
     }
@@ -552,13 +547,13 @@ export class Hud {
     this.overlay.innerHTML = state >= 0 ? `
       <div class="panel glass">
         <div class="big">Goal reached</div>
-        <div class="line">${g.goal.ore} ore delivered in <b>${fmtTime(state / STEPS_PER_SEC)}</b></div>
-        <div class="line dim">${robots} robot${robots === 1 ? '' : 's'} · ${g.routes.length} route${g.routes.length === 1 ? '' : 's'} · ${fuel.toFixed(0)} Δv bought</div>
+        <div class="line">${fmtMoney(g.goal.earn)} earned in <b>${fmtTime(state / STEPS_PER_SEC)}</b></div>
+        <div class="line dim">${robots} robot${robots === 1 ? '' : 's'} · ${g.routes.length} route${g.routes.length === 1 ? '' : 's'} · ${g.delivered.toFixed(0)} ore sold · ${fuel.toFixed(0)} Δv bought</div>
         <div class="btns"><button data-act="dismiss">keep playing</button><button data-act="restart">play again</button></div>
       </div>` : `
       <div class="panel glass">
         <div class="big">Out of time</div>
-        <div class="line">${g.delivered.toFixed(0)} / ${g.goal.ore} ore delivered</div>
+        <div class="line">${fmtMoney(g.earned)} / ${fmtMoney(g.goal.earn)} earned</div>
         <div class="line dim">Hold ⟲ to rewind and try a different plan.</div>
         <div class="btns"><button data-act="dismiss">keep playing</button><button data-act="restart">restart</button></div>
       </div>`;
@@ -596,14 +591,14 @@ export class Hud {
         <div class="line dim">You are the planning AI. Teach robot ships orbital routes; they repeat them for you.</div>
         <table>
           <tr><td>Drag from a robot</td><td>aim a burn (slingshot: pull back, like a catapult). The dotted line is the future. Release to commit; drag back onto the robot to cancel.</td></tr>
-          <tr><td>Tap a body</td><td>with a robot selected: target it. If its path crosses the dashed capture ring slowly enough, it brakes to a stop there and docks. Every planet and moon has a base whose catcher brakes you for free and takes fast arrivals; at a bare rock you must come in slow and pay for the braking. A depot gives a rock a base.</td></tr>
+          <tr><td>Tap a body</td><td>with a robot selected: target it. If its path crosses the dashed capture ring slowly enough, it brakes to a stop there and docks. Every planet and moon has a base whose catcher brakes you for free and takes fast arrivals; at a bare rock you must come in slow and pay for the braking.</td></tr>
           <tr><td>Double-tap</td><td>follow a body (reference frame). Double-tap space to return.</td></tr>
           <tr><td>Drag / wheel / pinch</td><td>pan and zoom</td></tr>
           <tr><td>Space · [ ] · R · Z</td><td>pause · slower/faster · hold to rewind · undo</td></tr>
           <tr><td>Tab · F · H · G</td><td>next robot · follow · home view · tuning panel</td></tr>
-          <tr><td>C · T · A · M</td><td>correct course (assist) · teach route · autopilot · sound</td></tr>
+          <tr><td>C · T · A · M</td><td>correct course (assist) · save last trip as a route · autopilot · sound</td></tr>
         </table>
-        <div class="line"><b>Logistics:</b> docked at a body with ore, robots mine. At a depot (amber ring) they unload and refuel, paid in ore. <b>Teach a route</b>: fly a robot by hand from one body to another — it remembers the burns and the planets' alignment, and on autopilot repeats the trip whenever the alignment comes round again.</div>
+        <div class="line"><b>Logistics:</b> docked at a body with ore, robots mine. Inhabited planets (amber ring, with their price) buy the ore: a robot sells its whole cargo when it docks there, and refuels for cash. Planets with a moon pay less. <b>Routes</b>: every trip you fly by hand is recorded. After docking, save it as a route — the robot remembers the burns and the planets' alignment, and on autopilot repeats the trip whenever the alignment comes round again.</div>
         <div class="btns"><button data-act="dismiss">got it</button></div>
       </div>`;
     this.overlay.classList.remove('hidden');
@@ -632,8 +627,7 @@ export class Hud {
       case 'follow': a.setFrame(a.frame === id ? -1 : id); break;
       case 'correct': this.correct(); break;
       case 'untarget': a.setTarget(sel, a.targetOf(sel)); break;
-      case 'teach': a.action({ kind: 'teach', ship: sel }); this.hint('Teaching: drag from the robot to launch. Target the destination, fly there and dock.', 7); break;
-      case 'cancelTeach': a.action({ kind: 'cancelTeach', ship: sel }); break;
+      case 'saveTrip': a.action({ kind: 'saveTrip', ship: sel }); break;
       case 'skipLaunch': a.skipToLaunch(sel); break;
       case 'fleet': this.fleetOpen = !this.fleetOpen; this.topKey = ''; break;
       case 'pick': a.selected = id; this.fleetKey = ''; break;
@@ -641,8 +635,7 @@ export class Hud {
       case 'clearOrders': a.action({ kind: 'clearOrders', ship: sel }); break;
       case 'addOrder': a.action({ kind: 'addOrder', ship: sel, route: id }); break;
       case 'deleteRoute': a.action({ kind: 'deleteRoute', route: id }); break;
-      case 'depot': a.action({ kind: 'depot', ship: sel }); break;
-      case 'build': a.action({ kind: 'build', depot: id }); break;
+      case 'build': a.action({ kind: 'build', market: id }); break;
       case 'restart': this.hooks.onRestart?.(); break;
       case 'panel': this.hooks.onPanel?.(); break;
       case 'sound': this.hooks.onSound?.(); break;

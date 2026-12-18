@@ -93,6 +93,8 @@ export class Sound {
     s.start(t, Math.random()); s.stop(t + dur + 0.05);
   }
 
+  /** Slingshot bonus: a whoosh and a rising pair, louder for a bigger refund (0..1). */
+  graze(k: number) { this.hiss(0.35, 600, 3000, 0.08 + 0.1 * k); [880, 1320].forEach((f, i) => this.tone(f * (1 + 0.25 * k), 0.18, 'sine', 0.06 + 0.06 * k, 0.05 + i * 0.07)); buzz(8); }
   dock() { this.tone(660, 0.25, 'sine', 0.18); this.tone(990, 0.4, 'sine', 0.15, 0.09); this.tone(1320, 0.5, 'triangle', 0.06, 0.18); buzz(18); }
   crash() { this.hiss(0.7, 1200, 80, 0.5); this.tone(70, 0.6, 'sine', 0.4, 0, 0.5); buzz([40, 30, 60]); }
   launch() { this.hiss(0.5, 300, 2000, 0.18); buzz(10); }

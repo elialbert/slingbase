@@ -5,7 +5,7 @@
 import { defaultConfig, type Config } from '../sim/config';
 import { circular, elliptical, trueFromMean } from '../sim/kepler';
 import { AttachMode, Kind, makeMassive, makeRock, makeShip, World, type Body } from '../sim/world';
-import { newShipState, robotName, type GameState, type Puzzle, type Route, type Rules } from './rules';
+import { newShipState, robotName, type GameState, type Market, type Puzzle, type Route, type Rules } from './rules';
 
 export type Role = 'star' | 'planet' | 'moon' | 'ship' | 'rock';
 
@@ -31,7 +31,7 @@ export interface Built {
   focus: number;
   /** Text shown once at the start (short, optional). */
   hint: string;
-  mode: 'sandbox' | 'logistics';
+  mode: 'sandbox' | 'logistics' | 'arcade';
 }
 
 export interface ScenarioParams {
@@ -39,13 +39,15 @@ export interface ScenarioParams {
   planetScale: number;
   beltCount: number;
   trojanCount: number;
-  startStock: number;
-  goalOre: number;
+  /** Dollars at the start (logistics). */
+  startCash: number;
+  /** Dollars of ore sales to win "First haul". */
+  goalEarn: number;
   goalTime: number;
 }
 
 export function defaultParams(): ScenarioParams {
-  return { planetScale: 1, beltCount: 180, trojanCount: 24, startStock: 30, goalOre: 60, goalTime: 0 };
+  return { planetScale: 1, beltCount: 180, trojanCount: 24, startCash: 300, goalEarn: 600, goalTime: 0 };
 }
 
 /** Mulberry32: a seeded PRNG for setup only. */
@@ -66,8 +68,21 @@ function withBases(bodies: Body[]) {
 }
 
 function emptyGame(): GameState {
-  return { stock: 0, delivered: 0, depots: [], deposits: [], ships: [], routes: [], nextRouteId: 1, nextShipId: 100, fuelBought: 0, goal: null, doneStep: -1, puzzle: null, visited: [], fuel0: 0, score: 0, notes: [] };
+  return { cash: 0, earned: 0, delivered: 0, markets: [], deposits: [], ships: [], routes: [], nextRouteId: 1, nextShipId: 100, fuelBought: 0, goal: null, doneStep: -1, puzzle: null, visited: [], fuel0: 0, score: 0, pilot: -1, notes: [] };
 }
+
+/**
+ * System v2's inhabited planets and what they pay per ore. Tide is home; Ember
+ * sits deep in the star's well and Vesper far out, so they pay more; Atlas has
+ * its Moon to supply it, so it pays least. Dune, Pell and the Moon are
+ * uninhabited mining worlds.
+ */
+export const MARKETS: Market[] = [
+  { body: 2, price: 14 }, // Ember
+  { body: 3, price: 10 }, // Tide
+  { body: 5, price: 6 }, // Atlas (has a moon)
+  { body: 7, price: 16 }, // Vesper
+];
 
 // ---------------------------------------------------------------- Phase 1
 
@@ -226,10 +241,10 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
     game.ships.push(newShipState(10, 'Ada'), newShipState(11, 'Bolt'));
     game.nextShipId = 100;
   } else {
-    // Logistics: one robot parked at the Tide depot.
+    // Logistics: one robot parked at Tide.
     const puzzle = PUZZLES[level];
-    if (!puzzle) game.depots.push(3);
-    game.stock = p.startStock;
+    if (!puzzle) game.markets = MARKETS.map((m) => ({ ...m }));
+    game.cash = p.startCash;
     const ang = 0.8, dist = 1.1 * k * 1.6;
     const ox = Math.cos(ang) * dist, oy = Math.sin(ang) * dist;
     const ship = makeShip(100, tide.x + ox, tide.y + oy, tide.vx, tide.vy, 0.2, rules.tank);
@@ -239,7 +254,7 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
     game.nextShipId = 101;
     startExtent = 230;
     if (puzzle) {
-      game.stock = 0;
+      game.cash = 0;
       game.puzzle = puzzle;
       ship.fuel = puzzle.tank;
       game.fuel0 = puzzle.tank;
@@ -272,15 +287,15 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
       });
       game.nextShipId = 100 + crew.length;
       for (const d of game.deposits) if (DEMO_ROUTES.some((r) => r.to === d.body)) { d.ore = d.initial = 400; }
-      game.stock = 20;
+      game.cash = 200;
       hint = 'A running company: robots fly taught routes on autopilot. Speed time up and watch — or build more.';
     } else if (level === 'haul') {
-      game.goal = { ore: p.goalOre, time: p.goalTime };
-      hint = 'Fly to the Moon or a trojan, mine, bring the ore home to Tide.';
+      game.goal = { earn: p.goalEarn, time: p.goalTime };
+      hint = 'Fly to the Moon or a trojan, mine, and sell the ore at an inhabited planet: Tide, Ember, Atlas or Vesper.';
     } else if (level === 'company') {
-      game.goal = { ore: 1000, time: 3600 };
-      game.stock = Math.max(p.startStock, 60);
-      hint = 'Deliver 1000 ore within an hour. Teach routes; build robots.';
+      game.goal = { earn: 10_000, time: 3600 };
+      game.cash = Math.max(p.startCash, 600);
+      hint = 'Earn $10,000 within an hour. Teach routes; buy robots.';
     } else {
       hint = '';
     }
@@ -288,6 +303,157 @@ export function system2(cfg: Config, p: ScenarioParams, rules: Rules, mode: 'san
   void M;
   withBases(bodies);
   return { world: new World(bodies, cfg), game, looks, extent: 1150, startExtent, focus, hint, mode };
+}
+
+// ---------------------------------------------------------------- Arcade
+
+/**
+ * Arcade: big, heavy bodies on rails (fixed circular tracks: heavy planets
+ * would fling each other out of the system within a minute), wide capture
+ * rings. An inner system (Ember, Tide, Dune, the belt, Atlas and its moon and
+ * trojans) and an outer one (the giant Rime, the Drift's big rich rocks, and
+ * lonely Pell at the edge). Every planet and moon is a base that catches and
+ * refuels for free; one robot starts docked at Tide. Pair with
+ * arcadeConfig/arcadeRules.
+ *
+ * Gravity is tuned to matter: each planet's pull dominates the star's out to
+ * its Hill radius r·(m/3M)^⅓, about its catch ring for the inner planets,
+ * 2× it for Atlas and 2.5× for Rime, so near misses bend into slingshots.
+ * A launch pays no extra for it (arcadeConfig.launchEscape).
+ */
+export const ARCADE = {
+  /**
+   * Star mass (GM) and radius. Sets the orbital periods: T = 2π√(r³/M). Orbital speed is 40 at
+   * Tide, 21 at Rime, 16 at Pell; a year is 27 s at Tide, 190 s at Rime and 380 s at Pell.
+   */
+  starMass: 270_000,
+  starRadius: 16,
+  /**
+   * Planets: orbit radius, mass (sets how hard they bend a pass: Hill radii 13, 31, 39, 86, 168, 120),
+   * radius (the catch ring is 3.5×), start angle.
+   */
+  planets: [
+    { id: 2, r: 99, m: 2000, rad: 6, ang: 0.6, name: 'Ember', color: [0.94, 0.5, 0.32] },
+    { id: 3, r: 171, m: 5000, rad: 9, ang: 3.6, name: 'Tide', color: [0.4, 0.74, 0.9] },
+    { id: 4, r: 252, m: 3000, rad: 8, ang: 1.3, name: 'Dune', color: [0.88, 0.74, 0.5] },
+    { id: 5, r: 351, m: 12000, rad: 11, ang: 5.2, name: 'Atlas', color: [0.58, 0.62, 1.0] },
+    { id: 7, r: 620, m: 16000, rad: 18, ang: 2.2, name: 'Rime', color: [0.55, 0.86, 0.84] },
+    { id: 8, r: 1000, m: 2000, rad: 7, ang: 4.4, name: 'Pell', color: [0.92, 0.6, 0.74] },
+  ],
+  /** Atlas's moon: distance from Atlas (its ring clear of Atlas's), mass, radius, start angle. An 18 s month. */
+  moon: { id: 6, host: 5, d: 46, m: 150, rad: 3.5, ang: 0.6 },
+  /**
+   * Asteroids: small, nearly weightless bodies on rails. They catch a robot like
+   * any body but aren't bases: landing and leaving cost the robot its own fuel,
+   * and there is no refuelling there. The belt lies between Dune and Atlas,
+   * at radii r0..r1, each rock on its own circular orbit (inner ones run ahead).
+   */
+  belt: { count: 16, r0: 274, r1: 302, rad0: 2, rad1: 3.2, mass: 0.05, ore: 100 },
+  /** Atlas's trojans: rock clusters 60° ahead of (L4) and behind (L5) Atlas, locked to its pace. */
+  trojans: { perSide: 4, spreadAng: 0.12, spreadR: 11, rad0: 2.2, rad1: 3, mass: 0.05, ore: 60 },
+  /**
+   * The Drift: a far belt between Rime and Pell of big rocks (catch rings 14–21) with rich ore:
+   * each unit delivered counts `grade` times toward new robots. Their small mass gives a slight tug.
+   */
+  drift: { count: 18, r0: 800, r1: 860, rad0: 4, rad1: 6, mass: 20, ore: 200, grade: 2 },
+  /** Radius of the whole system (zoom-out limit and lost-robot distance are based on it). */
+  extent: 1060,
+  /** Framed radius at the start: Ember and Tide; zoom out for the rest. */
+  startExtent: 230,
+} as const;
+
+export function arcade(cfg: Config, rules: Rules): Built {
+  const A = ARCADE;
+  const sun = makeMassive(1, 0, 0, 0, 0, A.starMass, A.starRadius, true);
+  const bodies: Body[] = [sun];
+  const looks = new Map<number, Look>([[1, { name: 'Star', role: 'star', color: [1.0, 0.84, 0.56], trail: 0 }]]);
+  const railed = (id: number, host: number, hostMass: number, r: number, m: number, rad: number, ang: number) => {
+    const b = makeMassive(id, 0, 0, 0, 0, m, rad);
+    b.rail = { host, r, w: Math.sqrt(hostMass / (r * r * r)), phase: ang };
+    return b;
+  };
+  for (const p of A.planets) {
+    bodies.push(railed(p.id, 1, A.starMass, p.r, p.m, p.rad, p.ang));
+    looks.set(p.id, { name: p.name, role: 'planet', color: [...p.color], trail: 3, bands: p.id === 5 || p.id === 7, ring: p.id === 7 });
+  }
+  const mo = A.moon;
+  const host = A.planets.find((p) => p.id === mo.host)!;
+  bodies.push(railed(mo.id, mo.host, host.m, mo.d, mo.m, mo.rad, mo.ang));
+  looks.set(mo.id, { name: 'Moon', role: 'moon', color: [0.8, 0.8, 0.82], trail: 2 });
+
+  const game = emptyGame();
+  // Every planet refuels (markets with no price; arcadeRules makes fuel free).
+  game.markets = [...A.planets.map((p) => p.id), mo.id].map((body) => ({ body, price: 0 }));
+  withBases(bodies);
+  // Asteroids (added after the bases: rocks have none). Placement is a fixed
+  // low-discrepancy sequence, so the belt is the same every game.
+  const rockLook = (n: number): Look => ({ name: `Rock ${n}`, role: 'rock', color: [0.66, 0.62, 0.58], trail: 0 });
+  const frac = (x: number) => x - Math.floor(x);
+  let rid = 1000; // ships use 100–999
+  const B = A.belt;
+  for (let k = 0; k < B.count; k++) {
+    const r = B.r0 + (B.r1 - B.r0) * frac(k * 0.618034 + 0.3);
+    const rad = B.rad0 + (B.rad1 - B.rad0) * frac(k * 0.7548777 + 0.1);
+    bodies.push(railed(rid, 1, A.starMass, r, B.mass, rad, k * 2.3999632 + 0.5));
+    game.deposits.push({ body: rid, ore: B.ore, initial: B.ore });
+    looks.set(rid, rockLook(rid - 999)); rid++;
+  }
+  const atlas = A.planets.find((p) => p.id === 5)!;
+  const wAtlas = Math.sqrt(A.starMass / atlas.r ** 3);
+  const T = A.trojans;
+  for (const side of [1, -1]) {
+    for (let k = 0; k < T.perSide; k++) {
+      const u = frac(k * 0.618034 + (side > 0 ? 0.2 : 0.7)) * 2 - 1, v = frac(k * 0.7548777 + 0.4) * 2 - 1;
+      const b = railed(rid, 1, A.starMass, atlas.r + v * T.spreadR, T.mass, T.rad0 + (T.rad1 - T.rad0) * frac(k * 0.569840 + 0.2), atlas.ang + side * Math.PI / 3 + u * T.spreadAng);
+      b.rail!.w = wAtlas; // locked to Atlas's pace, as trojans are
+      bodies.push(b);
+      game.deposits.push({ body: rid, ore: T.ore, initial: T.ore });
+      looks.set(rid, rockLook(rid - 999)); rid++;
+    }
+  }
+  const D = A.drift;
+  for (let k = 0; k < D.count; k++) {
+    const r = D.r0 + (D.r1 - D.r0) * frac(k * 0.618034 + 0.45);
+    const rad = D.rad0 + (D.rad1 - D.rad0) * frac(k * 0.7548777 + 0.3);
+    bodies.push(railed(rid, 1, A.starMass, r, D.mass, rad, k * 2.3999632 + 1.7));
+    game.deposits.push({ body: rid, ore: D.ore, initial: D.ore, grade: D.grade });
+    looks.set(rid, { ...rockLook(rid - 999), color: [0.62, 0.66, 0.74] }); rid++;
+  }
+  // The world places bodies on their rails; dock the robot at Tide where it stands.
+  const w = new World(bodies, cfg);
+  const tide = w.body(3)!;
+  const ang = 0.8, dist = tide.radius * 1.6;
+  const ox = Math.cos(ang) * dist, oy = Math.sin(ang) * dist;
+  const ship = makeShip(100, tide.x + ox, tide.y + oy, tide.vx, tide.vy, 0.2, rules.tank);
+  ship.attach = { host: 3, mode: AttachMode.Dock, step: 0, ox, oy };
+  game.ships.push(newShipState(100, robotName(0)));
+  game.nextShipId = 101;
+  game.pilot = 100;
+  return { world: new World([...w.bodies, ship], cfg), game, looks, extent: A.extent, startExtent: A.startExtent, focus: 1, hint: '', mode: 'arcade' };
+}
+
+/**
+ * Engine settings for arcade: no target needed, wide rings, gentle catches
+ * and landings. Rocks (not bases) take arrivals up to dockSpeed 30 and brake
+ * at 60, paid from the robot's own tank; the default 8 / 10 refused nearly
+ * every shot that reached a rock's ring.
+ */
+export function arcadeConfig(c: Config): Config {
+  // launchEscape: heavy planets cost nothing extra to leave. closeEncounterFactor 8: closest-approach
+  // events out to 8 radii, for the slingshot bonus (arcadeRules.grazeReach).
+  return { ...c, autoDock: true, captureFactor: 3.5, captureMin: 8, baseDockSpeed: 40, baseCatchAccel: 60, landSpeed: 6, dockSpeed: 30, dockAccel: 60, launchEscape: true, closeEncounterFactor: 8 };
+}
+
+/**
+ * Rules for arcade: fuel and robots are free; refuelling is quick. Trips
+ * become lanes, idle robots fly them, and every delivery builds a robot.
+ */
+export function arcadeRules(r: Rules): Rules {
+  // launchMiss 60: belt rocks don't repeat a sky exactly, so a return lane's best window can miss by
+  // 30-50; the launch nudge (launchAdjust) closes that, and a robot that can't make it still skips.
+  // grazeFuel 10: a pass at a planet's catch ring gives a sixth of a tank back (see Rules.grazeFuel).
+  // planLatency 120: robots plan a game second ahead, so the app can spread the work over frames.
+  return { ...r, launchMiss: 60, tank: 60, refuelRate: 20, fuelPrice: 0, shipCost: 0, mineRate: 5, cargoCap: 20, lanes: true, buildEvery: 20, maxShips: 10, grazeFuel: 10, grazeReach: 7, grazeMinMass: 100, planLatency: 120 };
 }
 
 /** Routes learned by scripts/loop.ts (DUMP=1 npx tsx scripts/loop.ts <trojan>). */
@@ -298,7 +464,7 @@ const DEMO_ROUTES: Omit<Route, 'flown' | 'skipped'>[] = [
   { id: 4, from: 1003, to: 3, phase: 2.8021754378068593, legs: [{ at: 0, pro: -4.000000000000002, rad: 0 }], flight: 4724, dv: 11.443441975517331, pad: { ang: 1.748114289831184, r: 0.06311300494217333 } },
 ];
 
-/** Daily-puzzle levels (vision §8): same system, one robot at Tide, a fixed tank, no depots. */
+/** Daily-puzzle levels (vision §8): same system, one robot at Tide, a fixed tank, no markets. */
 export const PUZZLES: Record<string, Puzzle & { tank: number }> = {
   'p-pell': { kind: 'reach', targets: [8], radius: 0, tank: 40, medals: [12, 15, 20], brief: 'Puzzle: dock at Pell, the far blush-pink planet, on as little Δv as you can.' },
   'p-escape': { kind: 'escape', targets: [], radius: 1500, tank: 30, medals: [9.5, 11, 14], brief: 'Puzzle: leave the system — get 1500 units from the star — on as little Δv as you can.' },
@@ -323,6 +489,8 @@ export function build(key: string, cfg: Config, p: ScenarioParams, rules: Rules)
       const b = phase1({ ...cfg, docking: cfg.docking });
       return b;
     }
+    case 'arcade':
+      return arcade(arcadeConfig(cfg), arcadeRules(rules));
     case 'v2':
       return system2(cfg, p, rules, 'sandbox', '');
     case 'company':

@@ -21,12 +21,19 @@ export interface Tuning {
   aimTimeScale: number;
 
   // Prediction.
+  /** Above horizonSec: look ahead up to this far (s) when the robot's orbit round the star is long
+   *  (0.6 of its period), so a shot to the outer system shows its catch. 0 = always horizonSec. */
+  horizonMaxSec: number;
+  /** Stop a robot's predicted path where it docks or crashes, so a long horizon costs nothing on short trips. */
+  stopAtDock: boolean;
   horizonSec: number;
   sampleEvery: number;
   /** Lead (real seconds) between release and the burn when running. */
   leadSec: number;
-  /** Recompute the coasting preview this often (real s). */
-  coastRefresh: number;
+  /** Real ms per frame the previews may spend extending (a new long one fills in over a few frames). */
+  predictBudgetMs: number;
+  /** Real ms per frame for robot plans (Rules.planLatency); one not done by its step is finished there, a hitch. */
+  planBudgetMs: number;
   showFutures: boolean;
   futureSec: number;
 
@@ -66,9 +73,12 @@ export function defaultTuning(): Tuning {
     accel: 10,
     aimTimeScale: 1,
     horizonSec: 60,
+    stopAtDock: false,
+    horizonMaxSec: 0,
     sampleEvery: 4,
     leadSec: 0.08,
-    coastRefresh: 0.2,
+    predictBudgetMs: 6,
+    planBudgetMs: 3,
     showFutures: true,
     futureSec: 30,
     minPlanetPx: 5,
