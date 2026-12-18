@@ -148,6 +148,7 @@ export function arcadeLayout({ gui, s, live, changed, restart }: PanelKit): GUI[
   live(pr, s.tuning, 'futureSec', 0, 120, 1).name('planet future s');
   live(pr, s.tuning, 'showFutures').name('planet futures');
   live(pr, s.tuning, 'predictBudgetMs', 1, 50, 1).name('budget ms/frame');
+  live(pr, s.tuning, 'aimBudgetMs', 1, 50, 1).name('aim budget ms/frame');
 
   // Docking: the capture rings and catches (engine config).
   const dk = gui.addFolder('Docking');

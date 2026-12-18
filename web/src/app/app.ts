@@ -644,8 +644,8 @@ export class App {
     const T = this.t;
     const every = Math.max(1, Math.round(T.sampleEvery));
     const t0 = performance.now();
-    // Previews get a slice of each frame; a long one fills in over a few frames.
-    const until = t0 + T.predictBudgetMs;
+    // Previews get a slice of each frame (a bigger one while aiming); a long one fills in over a few frames.
+    const until = t0 + (this.aim ? T.aimBudgetMs : T.predictBudgetMs);
     const more = () => performance.now() < until;
     let steps = 0;
     // Aim preview: rebuilt only when the finger (or the world) moves; time usually stops while aiming.

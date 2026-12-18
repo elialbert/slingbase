@@ -32,6 +32,8 @@ export interface Tuning {
   leadSec: number;
   /** Real ms per frame the previews may spend extending (a new long one fills in over a few frames). */
   predictBudgetMs: number;
+  /** The same while aiming: the clock usually stands still then, so the aim path can have most of the frame. */
+  aimBudgetMs: number;
   /** Real ms per frame for robot plans (Rules.planLatency); one not done by its step is finished there, a hitch. */
   planBudgetMs: number;
   showFutures: boolean;
@@ -78,6 +80,7 @@ export function defaultTuning(): Tuning {
     sampleEvery: 4,
     leadSec: 0.08,
     predictBudgetMs: 6,
+    aimBudgetMs: 12,
     planBudgetMs: 3,
     showFutures: true,
     futureSec: 30,

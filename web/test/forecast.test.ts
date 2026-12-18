@@ -122,6 +122,34 @@ describe('forecast', () => {
     expect(fol.shown).toBe(old);
   });
 
+  it('finish (the aim path): a new key waits for the path under way, so the path shown is always whole', () => {
+    const S = coasting();
+    const fol = new Follower();
+    const H = 120 * 30;
+    const makeFor = (dv: number) => () => new Forecast(S.world, [{ kind: 'burn', ship: PILOT, step: S.world.step, dx: 1, dy: 0, dv, accel: 40 }], 4, [PILOT], true, PILOT);
+    /** A small budget a frame: a few slices. */
+    const frame = (key: string, dv: number) => { let n = 3; return fol.update(S.world, key, H, makeFor(dv), () => --n > 0, true, true); };
+    // The first path shows while it fills (nothing else to show).
+    frame('a', 1);
+    expect(fol.restarts).toBe(1);
+    // The finger keeps moving: 'a' is finished first, never thrown away half done.
+    let shownA = null;
+    for (let k = 0; k < 200 && fol.restarts === 1; k++) { frame(`b${k}`, 1 + k * 0.01); shownA = fol.shown; }
+    expect(fol.restarts).toBe(2);
+    const ref = makeFor(1)();
+    ref.extend(S.world.step + H);
+    expect(shownA!.steps.length).toBe(ref.prediction().steps.length);
+    // The next one doesn't replace it until it too is whole.
+    const whole = fol.shown;
+    frame('c', 2);
+    expect(fol.shown).toBe(whole);
+    // Hold still: the latest key's path ends up shown, whole.
+    for (let k = 0; k < 400; k++) frame('c', 2);
+    const refC = makeFor(2)();
+    refC.extend(S.world.step + H);
+    expect(fol.shown!.steps.length).toBe(refC.prediction().steps.length);
+  });
+
   it('a forecast sent to a worker and back (structured clone, in halves) goes on bit for bit', () => {
     const S = coasting();
     const w = S.world, start = w.step, H = 120 * 30;

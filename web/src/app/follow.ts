@@ -24,6 +24,8 @@ const SLICE = 64;
 export class Follower {
   private f: Forecast | null = null;
   private key = '';
+  /** The step `f` runs to (its horizon when it was made). */
+  private fTarget = 0;
   /** Shown result; may belong to an older forecast while a new one fills. */
   shown: Prediction | null = null;
   /** Bumps when `shown` changes. */
@@ -58,13 +60,26 @@ export class Follower {
    * Returns the path to show.
    */
   /**
-   * `local`: fill on this thread even with a runner. `fresh`: show a new forecast at once, however
-   * short, instead of keeping the old path up until the new one is longer (the aim path: it should
-   * follow the finger, not lag behind it).
+   * `local`: fill on this thread even with a runner. `finish` (the aim path): a new key doesn't throw
+   * away the forecast under way; it runs to the end and shows, then the next starts from the latest
+   * key. The path shown is always whole, at most one behind the finger, instead of restarting on
+   * every move: on a slow phone a restarted path never got as far as a far target while the finger moved.
    */
-  update(world: World, key: string, horizon: number, make: () => Forecast, more: () => boolean = () => true, local = false, fresh = false): Prediction | null {
+  update(world: World, key: string, horizon: number, make: () => Forecast, more: () => boolean = () => true, local = false, finish = false): Prediction | null {
     this.lastSteps = 0;
     const r = !local && this.runner?.ok ? this.runner : null;
+    if (finish && !r && this.f && key !== this.key && this.f.matches(world)) {
+      // Finish the one under way first (if its key's path isn't shown yet).
+      const old = this.f;
+      old.dropBefore(world.step);
+      while (!old.stopped && old.head < this.fTarget) {
+        this.lastSteps += old.extend(this.fTarget, SLICE);
+        if (!more()) break;
+      }
+      if (!old.stopped && old.head < this.fTarget) return this.show(old, false);
+      this.show(old, true);
+      if (!more()) return this.shown;
+    }
     if (!this.f || key !== this.key || !this.f.matches(world)) {
       if (r) {
         // Off to the worker, unless the one out there is for this key already.
@@ -86,18 +101,23 @@ export class Follower {
       if (this.awaiting !== null) { this.runner?.cancel(this.channel); this.awaiting = null; this.seq++; }
       this.f = make();
       this.key = key;
+      this.fTarget = world.step + horizon;
       this.restarts++;
     }
     const f = this.f;
     f.dropBefore(world.step);
     const target = world.step + horizon;
+    this.fTarget = target;
     while (!f.stopped && f.head < target) {
       this.lastSteps += f.extend(target, SLICE);
       if (!more()) break;
     }
-    const complete = f.stopped || f.head >= target;
-    // The new forecast takes over once it is done or longer than the old path.
-    if (this.shownFrom !== f && (fresh || complete || !this.shown || f.length >= this.shown.steps.length)) this.shownFrom = f;
+    return this.show(f, f.stopped || f.head >= target);
+  }
+
+  /** Shows `f` once it is done or longer than the path shown (or nothing is). */
+  private show(f: Forecast, complete: boolean): Prediction | null {
+    if (this.shownFrom !== f && (complete || !this.shown || f.length >= this.shown.steps.length)) this.shownFrom = f;
     if (this.shownFrom === f && (this.shownVersion !== f.version || this.shown !== f.prediction())) {
       this.shown = f.prediction();
       this.shownVersion = f.version;
