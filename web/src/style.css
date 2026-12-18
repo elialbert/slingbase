@@ -55,6 +55,9 @@ button.stat.fleetbtn:hover .k, button.stat.fleetbtn.open .k { color: var(--cyan)
 #topright .icon { width: 34px; height: 34px; padding: 0; border-radius: 50%; background: var(--glass); backdrop-filter: blur(10px); }
 #gui { position: fixed !important; top: 56px; right: 12px; max-height: calc(100vh - 140px); overflow: auto; z-index: 5; --background-color: rgba(10,14,26,0.9); --widget-color: rgba(140,170,255,0.12); --hover-color: rgba(140,170,255,0.2); --focus-color: rgba(140,170,255,0.28); --number-color: #8cebff; --string-color: #ffc85a; --title-background-color: rgba(20,26,44,0.95); --font-family: ui-sans-serif, system-ui, sans-serif; border-radius: 10px; }
 
+/* Arcade: no HUD above it; hidden (not collapsed) when closed. */
+#gui.arcade { top: 12px; max-height: calc(100vh - 24px); }
+
 #card { position: absolute; left: 12px; top: 96px; width: 310px; padding: 12px 14px; max-height: calc(100vh - 190px); overflow: auto; }
 #card .ch { display: flex; align-items: center; gap: 8px; }
 #card .dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 10px currentColor; }
@@ -131,6 +134,7 @@ button.stat.fleetbtn:hover .k, button.stat.fleetbtn.open .k { color: var(--cyan)
   /* The tuning panel only shows when opened (⚙), as a sheet under the icons. */
   #gui.lil-closed { display: none; }
   #gui { top: 48px; right: 8px; left: 8px; width: auto !important; max-height: 60vh; }
+  #gui.arcade { top: 8px; }
   /* The scenario brief is repeated by the coach line; on phones show only the coach. */
   #hint { display: none; }
   #hud.fleet-open #coach { display: none; }

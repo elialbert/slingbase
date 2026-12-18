@@ -105,38 +105,61 @@ export interface Settings {
   config: Config;
   rules: Rules;
   params: ScenarioParams;
+  /** Arcade page only (arcadetuning.ts): its app-side knobs. */
+  arcade?: ArcadeApp;
+}
+
+/** Arcade's app-side knobs; the defaults are ARCADE_APP in arcadetuning.ts. */
+export interface ArcadeApp {
+  respawnDelay: number;
+  strandedDelay: number;
+  emptyFuel: number;
+  lostExtents: number;
+  cancelPx: number;
+  zoomTimePow: number;
+  zoomTimeMax: number;
+  zoomTimeEase: number;
 }
 
 export function defaultSettings(): Settings {
   return { scenario: 'haul', tuning: defaultTuning(), config: defaultConfig(), rules: defaultRules(), params: defaultParams() };
 }
 
-/** Only values that differ from the defaults go into the URL. */
-export function encodeSettings(s: Settings): string {
-  const d = defaultSettings();
-  const diff = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+/** The sections a Settings serialises, with their short URL keys. */
+const SECTIONS = [['tuning', 't'], ['config', 'c'], ['rules', 'r'], ['params', 'p'], ['arcade', 'a']] as const;
+
+/**
+ * Only values that differ from `base` go into the URL (`base` is the page's own defaults: main's
+ * or arcade's). The scenario is left out when it is the base's; nothing changed gives ''.
+ */
+export function encodeSettings(s: Settings, base: Settings = defaultSettings()): string {
+  const diff = (a: Record<string, unknown>, b: Record<string, unknown> | undefined) => {
     const o: Record<string, unknown> = {};
-    for (const k of Object.keys(a)) if (a[k] !== b[k] && !(typeof a[k] === 'number' && !Number.isFinite(a[k] as number))) o[k] = a[k];
+    for (const k of Object.keys(a)) if (a[k] !== b?.[k] && !(typeof a[k] === 'number' && !Number.isFinite(a[k] as number))) o[k] = a[k];
     return o;
   };
-  const out: Record<string, unknown> = { s: s.scenario };
-  const t = diff(s.tuning as never, d.tuning as never); if (Object.keys(t).length) out.t = t;
-  const c = diff(s.config as never, d.config as never); if (Object.keys(c).length) out.c = c;
-  const r = diff(s.rules as never, d.rules as never); if (Object.keys(r).length) out.r = r;
-  const p = diff(s.params as never, d.params as never); if (Object.keys(p).length) out.p = p;
-  return encodeURIComponent(JSON.stringify(out));
+  const out: Record<string, unknown> = {};
+  if (s.scenario !== base.scenario) out.s = s.scenario;
+  for (const [sec, key] of SECTIONS) {
+    const v = s[sec];
+    if (!v) continue;
+    const d = diff(v as never, base[sec] as never);
+    if (Object.keys(d).length) out[key] = d;
+  }
+  return Object.keys(out).length ? encodeURIComponent(JSON.stringify(out)) : '';
 }
 
-export function decodeSettings(q: string | null): Settings {
-  const s = defaultSettings();
+/** The inverse of encodeSettings: `base` (default: main's defaults) with the URL's changes on top. */
+export function decodeSettings(q: string | null, base: () => Settings = defaultSettings): Settings {
+  const s = base();
   if (!q) return s;
   try {
     const o = JSON.parse(decodeURIComponent(q));
     if (typeof o.s === 'string') s.scenario = o.s;
-    Object.assign(s.tuning, o.t ?? {});
-    Object.assign(s.config, o.c ?? {});
-    Object.assign(s.rules, o.r ?? {});
-    Object.assign(s.params, o.p ?? {});
+    for (const [sec, key] of SECTIONS) {
+      const v = s[sec];
+      if (v && o[key] && typeof o[key] === 'object') Object.assign(v, o[key]);
+    }
   } catch { /* ignore a bad preset */ }
   return s;
 }

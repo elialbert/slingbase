@@ -490,7 +490,10 @@ export function build(key: string, cfg: Config, p: ScenarioParams, rules: Rules)
       return b;
     }
     case 'arcade':
-      return arcade(arcadeConfig(cfg), arcadeRules(rules));
+      // The caller passes arcade settings (arcadeSettings in app/arcadetuning.ts, which applies
+      // arcadeConfig / arcadeRules): the world keeps this cfg, so the arcade panel's edits reach it
+      // live and survive a restart.
+      return arcade(cfg, rules);
     case 'v2':
       return system2(cfg, p, rules, 'sandbox', '');
     case 'company':

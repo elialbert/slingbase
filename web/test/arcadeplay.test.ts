@@ -39,7 +39,7 @@ describe('arcade robot watch', () => {
     b.attach = null; b.departing = -1;
     b.x = 30; b.y = 0; b.vx = -60; b.vy = 0;
     run(0.5);
-    expect(b.attach?.mode).toBe(AttachMode.Crash);
+    expect(app.world.body(PILOT)!.attach?.mode).toBe(AttachMode.Crash);
     expect(app.hidden.has(PILOT)).toBe(false);
     run(1);
     expect(app.hidden.has(PILOT)).toBe(true);

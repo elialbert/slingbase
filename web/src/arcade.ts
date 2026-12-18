@@ -9,53 +9,49 @@ import { App } from './app/app';
 import { Renderer } from './app/render';
 import { Gestures } from './app/input';
 import { Sound } from './app/audio';
-import { arcadeSettings, RobotWatch } from './app/arcadeplay';
+import { decodeSettings } from './app/tuning';
+import { arcadeSettings } from './app/arcadetuning';
+import { RobotWatch } from './app/arcadeplay';
+import { arcadeLayout, Panel } from './app/panel';
 import { Kind } from './sim/world';
 import { installDebugLog } from './app/debuglog';
 import { installArcadeLog } from './app/arcadelog';
 import { PerfHud } from './app/perfhud';
 
-/** Arcade knobs (app side). Engine and rules knobs are arcadeConfig / arcadeRules in scenarios.ts. */
-export const ARCADE_APP = {
-  /** Real seconds after a crash before the wreck fades and a new robot appears. */
-  respawnDelay: 1.2,
-  /** Real seconds (clock running) a robot may sit stuck, or drift empty with no catch ahead, before it is written off. */
-  strandedDelay: 3,
-  /** A tank holding less than this (Δv) counts as empty. */
-  emptyFuel: 0.25,
-  /** A free robot further than this many system extents from the star is lost. */
-  lostExtents: 3,
-  /** Let go within this many px of the robot (about its fuel disc) to cancel the aim. */
-  cancelPx: 28,
-  /**
-   * The clock runs faster zoomed out: rate = (view radius / start view radius)^zoomTimePow, from 1×
-   * up to zoomTimeMax. Outer trips take a minute or more of game time; seen whole, they pass in ~30 s.
-   */
-  zoomTimePow: 0.6,
-  zoomTimeMax: 2.5,
-  /** Real seconds for the clock rate to settle (63%) on a new zoom's, so a pinch doesn't jerk it. */
-  zoomTimeEase: 0.2,
-};
-
 const canvas = document.getElementById('c') as HTMLCanvasElement;
-const settings = arcadeSettings();
+// Arcade's defaults, with any changes the URL carries (?p=, written by the panel).
+const settings = decodeSettings(new URLSearchParams(location.search).get('p'), arcadeSettings);
+settings.scenario = 'arcade';
+/** Arcade knobs (app side; defaults in app/arcadetuning.ts). The panel edits them in place. */
+const ARCADE_APP = settings.arcade!;
 const app = new App(settings);
 /** `?perf`: frame-time overlay (docs/performance-plan.md). */
 const perf = PerfHud.wanted() ? new PerfHud(app) : null;
 app.grabAny = true;
-app.aimCancelPx = ARCADE_APP.cancelPx;
 // Console telemetry: every engine event (slingDebug), and flight expectations vs outcomes (arcadeDebug).
 const dbg = installDebugLog(app);
 const alog = installArcadeLog(app);
 const renderer = new Renderer(canvas, app);
 renderer.arcade = true;
 const sound = new Sound();
-sound.setVolume(settings.tuning.sound, settings.tuning.volume);
+/** Values the page copies out of settings: applied at start and on every panel change. */
+const applyLive = () => {
+  sound.setVolume(settings.tuning.sound, settings.tuning.volume);
+  app.aimCancelPx = ARCADE_APP.cancelPx;
+};
+applyLive();
+/** Restart the whole arcade (the panel's ↺): a fresh system; listeners.onReset below starts a fresh robot watch. */
+const restart = () => app.load();
+// The tuning panel: hidden (nothing on screen) until `g`, or a three-finger tap on a touch screen.
+const panel = new Panel(app, restart, applyLive, { title: 'Arcade tuning', defaults: arcadeSettings, layout: arcadeLayout, hideWhenClosed: true });
+panel.gui.domElement.classList.add('arcade');
+canvas.addEventListener('touchstart', (e) => { if (e.touches.length === 3) panel.toggle(); }, { passive: true });
 
-const robots = new RobotWatch(app, ARCADE_APP, {
+const newWatch = () => new RobotWatch(app, ARCADE_APP, {
   wroteOff: (b) => { renderer.addFx({ kind: 'crash', x: b.x, y: b.y, t0: app.realTime, color: [1, 0.6, 0.3] }); sound.fail(); },
   respawned: (b) => renderer.addFx({ kind: 'launch', x: b.x, y: b.y, t0: app.realTime, color: [0.45, 1, 0.66] }),
 });
+let robots = newWatch();
 /** The robot being aimed (app.aim is cleared by the time the release is reported). */
 let aimed = -1;
 
@@ -73,13 +69,21 @@ const gestures = new Gestures(canvas, app, {
     if (hit !== undefined) robots.tapped(hit);
   },
   onKey: (k) => {
-    if (k === 'm' || k === 'M') { settings.tuning.sound = !settings.tuning.sound; sound.setVolume(settings.tuning.sound, settings.tuning.volume); return true; }
+    if (k === 'g' || k === 'G') { panel.toggle(); return true; }
+    if (k === 'm' || k === 'M') { settings.tuning.sound = !settings.tuning.sound; applyLive(); panel.gui.controllersRecursive().forEach((c) => c.updateDisplay()); return true; }
     // Escape with no aim puts the robot down, as a tap on empty space does (with an aim, it cancels the aim).
     if (k === 'Escape' && !app.aim) { robots.tapped(-1); return true; }
     return false;
   },
 });
 gestures.arcade = true;
+
+// A restart (the panel's ↺) is a fresh game: a fresh watch over its robot, and no old effects.
+app.listeners.onReset = () => {
+  robots = newWatch();
+  aimed = -1;
+  renderer.fx.length = 0;
+};
 
 app.listeners.onEvents = (evs) => {
   dbg.events(evs);
@@ -148,4 +152,4 @@ renderer.resize();
 app.fitView(app.built.startExtent);
 requestAnimationFrame(frame);
 
-Object.assign(window, { app, renderer, gestures });
+Object.assign(window, { app, renderer, gestures, panel });

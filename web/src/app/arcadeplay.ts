@@ -1,36 +1,11 @@
-// Arcade play, without the page: its settings, and the watch over the
+// Arcade play, without the page: the watch over the
 // player's robot (take-overs, crashes, write-offs and respawns). arcade.ts
 // wires these to the canvas, sound and effects; tests drive them directly.
 
 import type { App } from './app';
-import { defaultSettings, type Settings } from './tuning';
-import { arcadeConfig, arcadeRules } from '../game/scenarios';
-import { AttachMode, Kind, type Body, type SimEvent } from '../sim/world';
 
-/** Settings for arcade: the arcade system, engine and rules, and the app tuned for one fixed speed and no words. */
-export function arcadeSettings(): Settings {
-  const s = defaultSettings();
-  s.scenario = 'arcade';
-  s.config = arcadeConfig(s.config);
-  s.rules = arcadeRules(s.rules);
-  Object.assign(s.tuning, {
-    aimTimeScale: 0, // time stops while aiming
-    maxDv: 30,
-    accel: 40,
-    horizonSec: 36, // inner trips take up to ~30 s...
-    horizonMaxSec: 100, // ...outer ones over a minute: look further ahead on long orbits
-    stopAtDock: true, // and stop at the catch, so a long look costs nothing on a short trip
-    futureSec: 20,
-    labels: false,
-    coach: false,
-    assist: false,
-    pullZones: false,
-    captureZones: true,
-    minPlanetPx: 6,
-    minMoonPx: 4,
-  });
-  return s;
-}
+export { arcadeSettings } from './arcadetuning';
+import { AttachMode, Kind, type Body, type SimEvent } from '../sim/world';
 
 /** The knobs RobotWatch reads (live, so a tuning panel can change them). */
 export interface RobotKnobs {
