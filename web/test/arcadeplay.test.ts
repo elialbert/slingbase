@@ -12,7 +12,7 @@ const PILOT = 100, TIDE = 3, ROCK = 1000;
 /** The arcade app and its robot watch, driven by a fake 60 fps frame clock. */
 function play() {
   const app = new App(arcadeSettings());
-  const knobs: RobotKnobs = { respawnDelay: 1.2, strandedDelay: 3, emptyFuel: 0.25, lostExtents: 3 };
+  const knobs: RobotKnobs = { respawnDelay: 1.2, buildDelay: 0, strandedDelay: 3, emptyFuel: 0.25, lostExtents: 3 };
   const wrote: number[] = [], respawned: number[] = [];
   const watch = new RobotWatch(app, knobs, { wroteOff: (b) => wrote.push(b.id), respawned: (b) => respawned.push(b.id) });
   app.listeners.onEvents = (evs) => watch.events(evs);
@@ -99,6 +99,45 @@ describe('arcade robot watch', () => {
     run(5);
     expect(app.hidden.has(PILOT)).toBe(false);
     expect(wrote).toEqual([]);
+    expect(respawned).toEqual([]);
+  });
+
+  it('a replacement builds for buildDelay at the base before it appears, and the build pauses while aiming', () => {
+    const { app, watch, run, knobs, strand, respawned } = play();
+    knobs.buildDelay = 3;
+    strand(PILOT);
+    run(3.5); // written off after strandedDelay
+    expect(app.hidden.has(PILOT)).toBe(true);
+    expect(watch.building?.base).toBe(TIDE);
+    run(1);
+    const u = watch.building!.u;
+    expect(u).toBeGreaterThan(0);
+    expect(u).toBeLessThan(1);
+    expect(respawned).toEqual([]);
+    // Aiming stops the clock, and the build with it.
+    app.aim = { ship: PILOT, sx: 0, sy: 0, x: 0, y: 0, dvx: 0, dvy: 0, candidate: null };
+    run(5);
+    expect(watch.building!.u).toBe(u);
+    app.aim = null;
+    run(3);
+    expect(watch.building).toBeNull();
+    expect(respawned).toEqual([app.game.pilot]);
+    expect(app.world.body(app.game.pilot)!.attach?.host).toBe(TIDE);
+  });
+
+  it('taking over another robot while a replacement builds cancels the build', () => {
+    const { app, watch, run, knobs, strand, respawned } = play();
+    knobs.buildDelay = 3;
+    app.action({ kind: 'build', market: TIDE });
+    run(0.2);
+    const other = app.game.ships.find((s) => s.id !== PILOT)!.id;
+    strand(PILOT);
+    run(3.5);
+    expect(watch.building).not.toBeNull();
+    watch.takeOver(other);
+    expect(watch.building).toBeNull();
+    run(5);
+    expect(app.game.pilot).toBe(other);
     expect(respawned).toEqual([]);
   });
 

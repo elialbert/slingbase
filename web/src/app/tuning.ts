@@ -112,6 +112,7 @@ export interface Settings {
 /** Arcade's app-side knobs; the defaults are ARCADE_APP in arcadetuning.ts. */
 export interface ArcadeApp {
   respawnDelay: number;
+  buildDelay: number;
   strandedDelay: number;
   emptyFuel: number;
   lostExtents: number;

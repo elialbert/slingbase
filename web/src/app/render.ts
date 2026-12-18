@@ -107,6 +107,8 @@ export class Renderer {
   fx: Fx[] = [];
   /** Arcade: no text anywhere; capture rings on every base; fuel shown as a ring around the robot. */
   arcade = false;
+  /** Arcade: the replacement robot being built (a ring filling around its base), or null. Set by the page. */
+  building: { base: number; u: number } | null = null;
 
   constructor(public canvas: HTMLCanvasElement, public app: App) {
     this.ctx = canvas.getContext('2d')!;
@@ -207,6 +209,7 @@ export class Renderer {
       const dock = readouts.find((r) => r.kind === 'dock');
       const ship = a.aim ? a.aim.ship : a.selected;
       this.captureRings(dock && !this.fallsBack(ship, readouts) ? dock.body : -1);
+      if (this.building) this.buildRing(this.building.base, this.building.u);
     }
     else { this.markers(); this.ghost(); }
     this.bodies();
@@ -1204,6 +1207,28 @@ export class Renderer {
       g.beginPath(); g.arc(x, y, 7 + 3 * u, 0, Math.PI * 2);
       this.stroke(L.color.danger, L.act, 0.5 + 0.5 * u);
     }
+  }
+
+  /**
+   * A new robot building at a base: a SELF ring (it's yours) filling clockwise
+   * from the top over a faint track, with a pulse in the lit head.
+   */
+  private buildRing(base: number, u: number) {
+    const a = this.app;
+    const g = this.ctx;
+    const b = a.world.body(base);
+    if (!b) return;
+    const [x, y] = a.bodyScreen(base);
+    const R = a.drawRadius(b) + L.build.gap;
+    const top = -Math.PI / 2;
+    g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2);
+    this.stroke(L.color.self, L.ambient, L.build.trackK);
+    if (u <= 0) return;
+    g.beginPath(); g.arc(x, y, R, top, top + u * Math.PI * 2);
+    this.stroke(L.color.self, L.status, 0.8 + 0.2 * pulse(a.realTime, L.pulseHz));
+    const hx = x + Math.cos(top + u * Math.PI * 2) * R, hy = y + Math.sin(top + u * Math.PI * 2) * R;
+    g.fillStyle = css(L.color.self, L.act.a);
+    g.beginPath(); g.arc(hx, hy, L.act.w, 0, Math.PI * 2); g.fill();
   }
 
   /** Every base's capture ring, faint (ambient); the one the path docks in lights up SAFE (status). */

@@ -122,6 +122,7 @@ export function arcadeLayout({ gui, s, live, changed, restart }: PanelKit): GUI[
   // Robots (arcade.ts): when one is written off, and the clock.
   const ro = gui.addFolder('Robots');
   live(ro, A, 'respawnDelay', 0, 5, 0.1).name('respawn after crash s');
+  live(ro, A, 'buildDelay', 0, 10, 0.1).name('new robot build s');
   live(ro, A, 'strandedDelay', 0, 15, 0.5).name('stranded write-off s');
   live(ro, A, 'emptyFuel', 0, 2, 0.05).name('empty tank below Δv');
   live(ro, A, 'lostExtents', 1, 6, 0.1).name('lost beyond × system');

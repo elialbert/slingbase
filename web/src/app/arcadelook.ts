@@ -121,6 +121,12 @@ export const ARCADE_LOOK = {
   },
   /** Arcade: delivery lights around a planet at most (one per cargo load); at this many the planet is lit. */
   lightsMax: 12,
+  build: {
+    /** The build ring's gap outside the base's drawn edge, px. */
+    gap: 7,
+    /** Alpha of the build ring's empty track (× AMBIENT). */
+    trackK: 2,
+  },
   /** Seconds an effect flash (crash, dock, launch, fuel spark) lasts. */
   fxSec: 1.2,
 };

@@ -9,6 +9,8 @@ import { defaultSettings, type ArcadeApp, type Settings } from './tuning';
 export const ARCADE_APP: Readonly<ArcadeApp> = {
   /** Real seconds after a crash before the wreck fades and a new robot appears. */
   respawnDelay: 1.2,
+  /** Real seconds a replacement robot takes to build at the base (a ring fills around it), then it appears. */
+  buildDelay: 3,
   /** Real seconds (clock running) a robot may sit stuck, or drift empty with no catch ahead, before it is written off. */
   strandedDelay: 3,
   /** A tank holding less than this (Δv) counts as empty. */
