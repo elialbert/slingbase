@@ -7,10 +7,8 @@ import { defaultSettings, type ArcadeApp, type Settings } from './tuning';
 
 /** Arcade knobs (app side). Engine and rules knobs are arcadeConfig / arcadeRules in scenarios.ts. */
 export const ARCADE_APP: Readonly<ArcadeApp> = {
-  /** Real seconds after a crash before the wreck fades and a new robot appears. */
+  /** Real seconds after a crash before the wreck fades. */
   respawnDelay: 1.2,
-  /** Real seconds a replacement robot takes to build at the base (a ring fills around it), then it appears. */
-  buildDelay: 3,
   /** Real seconds (clock running) a robot may sit stuck, or drift empty with no catch ahead, before it is written off. */
   strandedDelay: 3,
   /** A tank holding less than this (Δv) counts as empty. */
@@ -53,6 +51,7 @@ export function arcadeSettings(): Settings {
     minPlanetPx: 6,
     minMoonPx: 4,
   });
+  s.rules.buildTime = 3; // a new robot builds for 3 game seconds (a ring fills round the base), then appears
   s.rules.accel = s.tuning.accel; // App.load copies it too; set here so the defaults compare equal
   return s;
 }

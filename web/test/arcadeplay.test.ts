@@ -9,10 +9,12 @@ import { AttachMode } from '../src/sim/world';
 
 const PILOT = 100, TIDE = 3, ROCK = 1000;
 
-/** The arcade app and its robot watch, driven by a fake 60 fps frame clock. */
-function play() {
-  const app = new App(arcadeSettings());
-  const knobs: RobotKnobs = { respawnDelay: 1.2, buildDelay: 0, strandedDelay: 3, emptyFuel: 0.25, lostExtents: 3 };
+/** The arcade app and its robot watch, driven by a fake 60 fps frame clock. Builds take `buildTime` game seconds. */
+function play(buildTime = 0) {
+  const settings = arcadeSettings();
+  settings.rules.buildTime = buildTime;
+  const app = new App(settings);
+  const knobs: RobotKnobs = { respawnDelay: 1.2, strandedDelay: 3, emptyFuel: 0.25, lostExtents: 3 };
   const wrote: number[] = [], respawned: number[] = [];
   const watch = new RobotWatch(app, knobs, { wroteOff: (b) => wrote.push(b.id), respawned: (b) => respawned.push(b.id) });
   app.listeners.onEvents = (evs) => watch.events(evs);
@@ -32,12 +34,16 @@ function play() {
 }
 
 describe('arcade robot watch', () => {
-  it('a crashed robot is cleared and replaced at the last base after respawnDelay of real time', () => {
-    const { app, watch, run, respawned, wrote } = play();
-    const b = app.world.body(PILOT)!;
-    // Free, falling straight into the star (not a base, so nothing catches it).
+  /** Frees robot `id` and drops it straight into the star (not a base, so nothing catches it). */
+  const crash = (app: App, id: number) => {
+    const b = app.world.body(id)!;
     b.attach = null; b.departing = -1;
     b.x = 30; b.y = 0; b.vx = -60; b.vy = 0;
+  };
+
+  it('the last robot crashed is cleared after respawnDelay of real time, and the last base builds the next', () => {
+    const { app, watch, run, respawned, wrote } = play();
+    crash(app, PILOT);
     run(0.5);
     expect(app.world.body(PILOT)!.attach?.mode).toBe(AttachMode.Crash);
     expect(app.hidden.has(PILOT)).toBe(false);
@@ -52,6 +58,24 @@ describe('arcade robot watch', () => {
     expect(app.selected).toBe(id);
     expect(respawned).toEqual([id]);
     expect(wrote).toEqual([]);
+  });
+
+  it('a crashed robot is not replaced while the fleet has another: the player grabs that one', () => {
+    const { app, watch, run, respawned } = play();
+    app.action({ kind: 'build', market: TIDE });
+    run(0.2);
+    const other = app.game.ships.find((s) => s.id !== PILOT)!.id;
+    crash(app, PILOT);
+    run(2);
+    expect(app.hidden.has(PILOT)).toBe(true);
+    expect(app.game.ships.map((s) => s.id)).toEqual([other]);
+    expect(app.game.builds).toEqual([]);
+    expect(app.game.pilot).toBe(-1);
+    expect(respawned).toEqual([]);
+    watch.takeOver(other);
+    run(0.2);
+    expect(app.game.pilot).toBe(other);
+    expect(app.selected).toBe(other);
   });
 
   it('a robot stuck on a rock with an empty tank is written off after strandedDelay, not before', () => {
@@ -102,43 +126,27 @@ describe('arcade robot watch', () => {
     expect(respawned).toEqual([]);
   });
 
-  it('a replacement builds for buildDelay at the base before it appears, and the build pauses while aiming', () => {
-    const { app, watch, run, knobs, strand, respawned } = play();
-    knobs.buildDelay = 3;
+  it('a replacement builds for buildTime at the base before it appears, and the build pauses while aiming', () => {
+    const { app, watch, run, strand, respawned } = play(3);
     strand(PILOT);
     run(3.5); // written off after strandedDelay
     expect(app.hidden.has(PILOT)).toBe(true);
-    expect(watch.building?.base).toBe(TIDE);
+    expect(app.game.builds.map((b) => [b.market, b.pilot])).toEqual([[TIDE, true]]);
     run(1);
-    const u = watch.building!.u;
-    expect(u).toBeGreaterThan(0);
-    expect(u).toBeLessThan(1);
+    expect(app.game.builds.length).toBe(1);
     expect(respawned).toEqual([]);
     // Aiming stops the clock, and the build with it.
+    const step = app.world.step;
     app.aim = { ship: PILOT, sx: 0, sy: 0, x: 0, y: 0, dvx: 0, dvy: 0, candidate: null };
     run(5);
-    expect(watch.building!.u).toBe(u);
+    expect(app.world.step).toBe(step);
+    expect(app.game.builds.length).toBe(1);
     app.aim = null;
     run(3);
-    expect(watch.building).toBeNull();
+    expect(app.game.builds).toEqual([]);
     expect(respawned).toEqual([app.game.pilot]);
+    expect(watch.player).toBe(app.game.pilot);
     expect(app.world.body(app.game.pilot)!.attach?.host).toBe(TIDE);
-  });
-
-  it('taking over another robot while a replacement builds cancels the build', () => {
-    const { app, watch, run, knobs, strand, respawned } = play();
-    knobs.buildDelay = 3;
-    app.action({ kind: 'build', market: TIDE });
-    run(0.2);
-    const other = app.game.ships.find((s) => s.id !== PILOT)!.id;
-    strand(PILOT);
-    run(3.5);
-    expect(watch.building).not.toBeNull();
-    watch.takeOver(other);
-    expect(watch.building).toBeNull();
-    run(5);
-    expect(app.game.pilot).toBe(other);
-    expect(respawned).toEqual([]);
   });
 
   it('grabbing the pilot back before a take-over lands keeps the pilot', () => {
@@ -176,6 +184,27 @@ describe('arcade scrap', () => {
     expect(S.game.ships.length).toBe(rules.maxShips);
     const names = S.game.ships.map((s) => s.name);
     expect(new Set(names).size).toBe(names.length);
+  });
+
+  it('with buildTime, a delivery queues its robot, which appears on the market when the time is up', () => {
+    const rules = arcadeRules(defaultRules());
+    rules.buildTime = 3;
+    const b = arcade(arcadeConfig(defaultConfig()), rules);
+    const S = new Session(b.world, b.game, new Game(rules));
+    S.game.ships.find((s) => s.id === PILOT)!.cargo = rules.buildEvery;
+    S.advance(2);
+    expect(S.game.ships.length).toBe(1);
+    expect(S.game.builds.map((x) => x.market)).toEqual([TIDE]);
+    const due = S.game.builds[0].due;
+    expect(due - S.game.builds[0].start).toBe(Math.round(3 / S.world.config.dt));
+    S.advance(due - S.world.step - 1);
+    expect(S.game.builds.length).toBe(1);
+    S.advance(1);
+    expect(S.game.builds).toEqual([]);
+    expect(S.game.ships.length).toBe(2);
+    S.advance(1); // the body enters the world the step after
+    expect(S.world.body(S.game.ships[1].id)!.attach?.host).toBe(TIDE);
+    expect(S.game.pilot).toBe(PILOT);
   });
 
   it('scrapping the pilot leaves no pilot until a new one is built', () => {

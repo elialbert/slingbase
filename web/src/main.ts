@@ -143,7 +143,6 @@ function frame(now: number) {
   }
   app.game.notes.length = 0;
   robots.update();
-  renderer.building = robots.building;
   sound.burning(app.world.burns.some((u) => !u.free && u.ship === app.game.pilot) && !app.aim ? 1 : 0);
   perf?.drawStart();
   renderer.draw();

@@ -9,10 +9,8 @@ import { AttachMode, Kind, type Body, type SimEvent } from '../sim/world';
 
 /** The knobs RobotWatch reads (live, so a tuning panel can change them). */
 export interface RobotKnobs {
-  /** Real seconds after a crash before the wreck goes and (for the player's) a new robot starts building. */
+  /** Real seconds after a crash before the wreck goes (and, with no robot left, a new one starts building). */
   respawnDelay: number;
-  /** Real seconds (clock running) a new robot takes to build at the base before it appears. */
-  buildDelay: number;
   /** Real seconds (clock running) a robot may sit stuck, or drift empty with no catch ahead, before it is written off. */
   strandedDelay: number;
   /** A tank holding less than this (Δv) is empty. */
@@ -24,14 +22,16 @@ export interface RobotKnobs {
 export interface RobotHooks {
   /** A whole robot (not a wreck) is written off: stranded or lost. Called before it is hidden. */
   wroteOff?: (b: Body) => void;
-  /** The player's replacement robot has appeared. */
+  /** The player's replacement robot (built because none was left) has appeared. */
   respawned?: (b: Body) => void;
 }
 
 /**
  * The player's robot in arcade. Grabbing any robot makes it the pilot; a
- * crashed, stuck or lost one is written off (hidden and scrapped) and
- * replaced at the last base the player docked at. Game actions apply on the
+ * crashed, stuck or lost one is written off (hidden and scrapped). It isn't
+ * replaced: the player grabs another robot of the fleet. Only when none is
+ * left does the last base the player docked at build one (Rules.buildTime,
+ * the game's build queue), which becomes the pilot. Game actions apply on the
  * next step, and time stands still while aiming, so a take-over or a respawn
  * can be pending for a while: the watch holds off judging the robot until it
  * lands. Call `events` with each frame's engine events and `update` once a
@@ -46,10 +46,8 @@ export class RobotWatch {
   lastBase: number;
   /** A take-over committed at `step`, not yet applied. */
   private pending: { ship: number; step: number } | null = null;
-  /** A respawn (build) committed at `step`, not yet applied. */
+  /** A replacement build committed at `step`: waiting for the robot to appear. */
   private respawn: { step: number } | null = null;
-  /** A new robot building at `base`: `done` of `buildDelay` real seconds, counted while the clock runs. */
-  private build: { base: number; done: number } | null = null;
   /** app.realTime at which the crashed player's robot is replaced (-1: none due). */
   private respawnAt = -1;
   /** Real seconds the player's robot has been stranded, counted while the clock runs. */
@@ -64,12 +62,6 @@ export class RobotWatch {
     this.lastT = app.realTime;
   }
 
-  /** The replacement robot being built: at which base, and how far along (0..1). Null when none is. */
-  get building(): { base: number; u: number } | null {
-    const b = this.build;
-    return b ? { base: b.base, u: Math.min(1, b.done / Math.max(1e-6, this.knobs.buildDelay)) } : null;
-  }
-
   /** The robot that is, or is about to be, the pilot. */
   get pilot(): number { return this.pending?.ship ?? this.app.game.pilot; }
 
@@ -81,7 +73,6 @@ export class RobotWatch {
     this.stranded = 0;
     // A crashed robot let go of before its replacement came: no replacement (its wreck still clears).
     this.respawnAt = -1;
-    this.build = null;
   }
 
   /** A tap: on empty space (-1) puts the robot down (no disc, no path); on the robot picks it up again. */
@@ -112,13 +103,8 @@ export class RobotWatch {
     this.lastT = now;
     this.sync();
     for (const [id, at] of this.wrecks) if (now >= at) { this.wrecks.delete(id); this.retire(id); }
-    if (this.build) {
-      // Building the replacement: the clock stands still while aiming (at another robot), so does the build.
-      if (!app.aim) this.build.done += dt;
-      if (this.build.done >= K.buildDelay) this.finishBuild();
-    }
-    // Waiting on a take-over, a build or a respawn to apply: the robot in hand may be about to change.
-    if (this.pending || this.build || this.respawn) return;
+    // Waiting on a take-over or a replacement: the robot in hand may be about to change.
+    if (this.pending || this.respawn) return;
     const lost = app.built.extent * K.lostExtents;
     for (const s of app.game.ships) {
       const b = app.world.body(s.id);
@@ -151,18 +137,20 @@ export class RobotWatch {
   private sync() {
     const app = this.app, pilot = app.game.pilot, step = app.world.step;
     const took = this.pending !== null && pilot === this.pending.ship;
-    const respawned = this.respawn !== null;
-    // An action committed at step s has applied once the world is past s.
+    // A built robot's body enters the world a step after it joins the fleet.
+    const b = app.world.body(pilot);
+    const respawned = this.respawn !== null && pilot !== this.player && !!b;
+    // An action committed at step s has applied once the world is past s; a build, once it's done
+    // (or it never started: no cash, or the base is gone).
     if (this.pending && (took || step > this.pending.step)) this.pending = null;
-    if (this.respawn && step > this.respawn.step) this.respawn = null;
+    if (this.respawn && step > this.respawn.step && (respawned || (!app.game.builds.some((q) => q.pilot) && (pilot < 0 || pilot === this.player)))) this.respawn = null;
     // -1: the pilot was scrapped and its replacement hasn't come yet.
-    if (pilot < 0 || pilot === this.player) return;
+    if (pilot < 0 || pilot === this.player || !b) return;
     this.player = pilot;
     app.selected = pilot;
     this.deselected = false;
     this.stranded = 0;
-    const b = app.world.body(pilot);
-    if (respawned && !took && b) this.hooks.respawned?.(b);
+    if (respawned && !took) this.hooks.respawned?.(b);
   }
 
   /** Hides a robot for good and takes it out of the fleet. */
@@ -174,7 +162,7 @@ export class RobotWatch {
     app.action({ kind: 'scrap', ship: id });
   }
 
-  /** Writes off the player's robot and starts building a new one at the last base (buildDelay later, it appears). */
+  /** Writes off the player's robot; with none left in the fleet, the last base builds the next one. */
   private writeOff(id: number) {
     const app = this.app;
     const b = app.world.body(id);
@@ -182,15 +170,9 @@ export class RobotWatch {
     this.wrecks.delete(id);
     this.retire(id);
     this.stranded = 0;
-    if (app.world.body(this.lastBase)) this.build = { base: this.lastBase, done: 0 };
-  }
-
-  /** The build is done: the new robot goes into the world (it appears once the action applies). */
-  private finishBuild() {
-    const app = this.app, base = this.build!.base;
-    this.build = null;
-    if (!app.world.body(base)) return;
-    app.action({ kind: 'build', market: base, pilot: true });
+    const left = app.game.ships.some((s) => s.id !== id && !app.hidden.has(s.id) && app.world.body(s.id)?.attach?.mode !== AttachMode.Crash);
+    if (left || app.game.builds.length || !app.world.body(this.lastBase)) return;
+    app.action({ kind: 'build', market: this.lastBase, pilot: true });
     this.respawn = { step: app.world.step };
   }
 }

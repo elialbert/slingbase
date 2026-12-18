@@ -68,7 +68,7 @@ function withBases(bodies: Body[]) {
 }
 
 function emptyGame(): GameState {
-  return { cash: 0, earned: 0, delivered: 0, markets: [], deposits: [], ships: [], routes: [], nextRouteId: 1, nextShipId: 100, fuelBought: 0, goal: null, doneStep: -1, puzzle: null, visited: [], fuel0: 0, score: 0, pilot: -1, notes: [] };
+  return { cash: 0, earned: 0, delivered: 0, markets: [], deposits: [], ships: [], routes: [], nextRouteId: 1, nextShipId: 100, fuelBought: 0, goal: null, doneStep: -1, puzzle: null, visited: [], fuel0: 0, score: 0, pilot: -1, builds: [], notes: [] };
 }
 
 /**

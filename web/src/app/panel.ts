@@ -121,8 +121,7 @@ export function arcadeLayout({ gui, s, live, changed, restart }: PanelKit): GUI[
 
   // Robots (arcade.ts): when one is written off, and the clock.
   const ro = gui.addFolder('Robots');
-  live(ro, A, 'respawnDelay', 0, 5, 0.1).name('respawn after crash s');
-  live(ro, A, 'buildDelay', 0, 10, 0.1).name('new robot build s');
+  live(ro, A, 'respawnDelay', 0, 5, 0.1).name('wreck clears after s');
   live(ro, A, 'strandedDelay', 0, 15, 0.5).name('stranded write-off s');
   live(ro, A, 'emptyFuel', 0, 2, 0.05).name('empty tank below Δv');
   live(ro, A, 'lostExtents', 1, 6, 0.1).name('lost beyond × system');
@@ -173,6 +172,7 @@ export function arcadeLayout({ gui, s, live, changed, restart }: PanelKit): GUI[
   live(ln, s.rules, 'lanes').name('trips become lanes');
   live(ln, s.rules, 'buildEvery', 0, 200, 1).name('ore per new robot');
   live(ln, s.rules, 'maxShips', 1, 40, 1).name('max robots');
+  live(ln, s.rules, 'buildTime', 0, 15, 0.5).name('new robot build s');
   live(ln, s.rules, 'mineRate', 0.5, 50, 0.5).name('mine rate /s');
   live(ln, s.rules, 'cargoCap', 1, 200, 1).name('cargo cap');
   live(ln, s.rules, 'launchMiss', 1, 150, 1).name('launch if miss <');

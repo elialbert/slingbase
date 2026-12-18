@@ -51,6 +51,10 @@ export interface Readout {
   arrival?: { caught: boolean; excess: number; limit: number };
 }
 
+/** A docked robot's drawn spot catching up with a jump in its real one: time constant, and the slowest it glides (rad/s). */
+const DOCK_EASE_SEC = 0.12;
+const DOCK_GLIDE_RAD_PER_SEC = 1.5;
+
 export class App {
   settings: Settings;
   built!: Built;
@@ -72,6 +76,12 @@ export class App {
   realTime = 0;
   /** Positions before the latest step, by id (for interpolation). */
   prev = new Map<number, [number, number]>();
+  /**
+   * Where each docked robot is drawn on its host (offset angle and distance), eased toward
+   * the real spot: a robot the autopilot moves to its launch pad (Rules ridePad) slides
+   * round the planet instead of jumping. Display only; the sim's offsets are untouched.
+   */
+  private docks = new Map<number, { host: number; ang: number; r: number }>();
 
   // View.
   W = 800; H = 600; dpr = 1;
@@ -137,7 +147,7 @@ export class App {
     this.built = build(s.scenario, s.config, s.params, s.rules);
     this.session = new Session(this.built.world, this.built.game, this.rules);
     this.trails.clear();
-    this.prev.clear();
+    this.prev.clear(); this.docks.clear();
     this.selected = -1;
     this.hidden.clear();
     this.aim = null;
@@ -197,7 +207,7 @@ export class App {
       if (target < this.world.step) {
         this.session.rewindTo(target);
         this.trails.truncate(this.world.step);
-        this.prev.clear();
+        this.prev.clear(); this.docks.clear();
       } else this.rewinding = false;
       this.alpha = 1;
       this.acc = 0;
@@ -219,6 +229,7 @@ export class App {
     } else {
       this.alpha = 1;
     }
+    this.easeDocks(realDt);
     if (this.session.revision !== this.lastRevision) {
       this.lastRevision = this.session.revision;
       this.sysAt = -1e9;
@@ -257,9 +268,31 @@ export class App {
     return this.posOf(b);
   }
 
+  /** Eases each docked robot's drawn spot toward its real one (see `docks`); new or re-hosted ones snap. */
+  private easeDocks(realDt: number) {
+    const seen = new Set<number>();
+    for (const b of this.world.bodies) {
+      if (b.kind !== Kind.Ship || !b.attach) continue;
+      seen.add(b.id);
+      const ang = Math.atan2(b.attach.oy, b.attach.ox), r = Math.hypot(b.attach.ox, b.attach.oy);
+      const d = this.docks.get(b.id);
+      if (!d || d.host !== b.attach.host) { this.docks.set(b.id, { host: b.attach.host, ang, r }); continue; }
+      let da = ang - d.ang;
+      da -= Math.round(da / (2 * Math.PI)) * 2 * Math.PI;
+      // Small moves (a pad turning with its planet) are followed exactly; a jump glides, fast then settling.
+      const k = 1 - Math.exp(-realDt / DOCK_EASE_SEC);
+      const step = (x: number, min: number) => Math.abs(x) <= min ? x : Math.sign(x) * Math.max(Math.abs(x) * k, Math.min(Math.abs(x), min));
+      d.ang += step(da, DOCK_GLIDE_RAD_PER_SEC * realDt);
+      d.r += step(r - d.r, r * DOCK_GLIDE_RAD_PER_SEC * realDt);
+    }
+    for (const id of this.docks.keys()) if (!seen.has(id)) this.docks.delete(id);
+  }
+
   posOf(b: Body): [number, number] {
     if (b.attach) {
       const [hx, hy] = this.pos(b.attach.host);
+      const d = b.kind === Kind.Ship ? this.docks.get(b.id) : undefined;
+      if (d && d.host === b.attach.host) return [hx + Math.cos(d.ang) * d.r, hy + Math.sin(d.ang) * d.r];
       return [hx + b.attach.ox, hy + b.attach.oy];
     }
     const p = this.prev.get(b.id);
@@ -298,7 +331,7 @@ export class App {
         done = this.skipDone();
       }
     }
-    this.prev.clear();
+    this.prev.clear(); this.docks.clear();
     this.alpha = 1;
     this.acc = 0;
     if (done) this.skipShip = -1;
@@ -340,7 +373,7 @@ export class App {
     this.skipShip = -1;
     if (this.session.undo()) {
       this.trails.truncate(this.world.step);
-      this.prev.clear();
+      this.prev.clear(); this.docks.clear();
       this.listeners.onToast?.('Undo', 'info');
     }
   }

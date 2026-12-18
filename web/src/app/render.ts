@@ -108,7 +108,6 @@ export class Renderer {
   /** Arcade: no text anywhere; capture rings on every base; fuel shown as a ring around the robot. */
   arcade = false;
   /** Arcade: the replacement robot being built (a ring filling around its base), or null. Set by the page. */
-  building: { base: number; u: number } | null = null;
 
   constructor(public canvas: HTMLCanvasElement, public app: App) {
     this.ctx = canvas.getContext('2d')!;
@@ -209,7 +208,7 @@ export class Renderer {
       const dock = readouts.find((r) => r.kind === 'dock');
       const ship = a.aim ? a.aim.ship : a.selected;
       this.captureRings(dock && !this.fallsBack(ship, readouts) ? dock.body : -1);
-      if (this.building) this.buildRing(this.building.base, this.building.u);
+      this.buildRings();
     }
     else { this.markers(); this.ghost(); }
     this.bodies();
@@ -1209,17 +1208,30 @@ export class Renderer {
     }
   }
 
+  /** Every robot being built (GameState.builds): a ring round its base, the next one at the same base outside it. */
+  private buildRings() {
+    const a = this.app, builds = a.game.builds;
+    const now = a.world.step + Math.min(1, a.alpha);
+    for (let i = 0; i < builds.length; i++) {
+      const bd = builds[i];
+      let k = 0;
+      for (let j = 0; j < i; j++) if (builds[j].market === bd.market) k++;
+      const u = Math.min(1, Math.max(0, (now - bd.start) / Math.max(1, bd.due - bd.start)));
+      this.buildRing(bd.market, u, k);
+    }
+  }
+
   /**
    * A new robot building at a base: a SELF ring (it's yours) filling clockwise
-   * from the top over a faint track, with a pulse in the lit head.
+   * from the top over a faint track, with a pulse in the lit head. `k`: how many rings sit inside it.
    */
-  private buildRing(base: number, u: number) {
+  private buildRing(base: number, u: number, k: number) {
     const a = this.app;
     const g = this.ctx;
     const b = a.world.body(base);
     if (!b) return;
     const [x, y] = a.bodyScreen(base);
-    const R = a.drawRadius(b) + L.build.gap;
+    const R = a.drawRadius(b) + L.build.gap * (1 + k);
     const top = -Math.PI / 2;
     g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2);
     this.stroke(L.color.self, L.ambient, L.build.trackK);

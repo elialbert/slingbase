@@ -33,13 +33,15 @@ as you burn, and it turns amber when low. Every planet is a free-refuel base; fl
 capture ring and you're caught (`Config.autoDock`). The path's end shows what happens: closing
 brackets and the planet's ghost for a catch, a red X for a crash, an amber diamond for too fast.
 The indicator palette and loudness levels are `ARCADE_LOOK` (src/app/arcadelook.ts). A crashed or stranded robot is
-replaced at the last base it docked at. Pan, pinch, and double-tap-to-follow still work. The
+written off for good: grab another robot of the fleet. Only with none left does the last base you
+docked at build you a new one. Pan, pinch, and double-tap-to-follow still work. The
 knobs are in `arcadeConfig` / `arcadeRules` (scenarios.ts) and `ARCADE_APP` (src/app/arcadetuning.ts).
 
 Rocks (an asteroid belt plus clusters at Atlas's L4/L5 points) hold ore, which shows as a gold
 glint that dulls as the rock is mined. Your hold is the gold arc around the robot. Selling at a
 planet puts lights around it, one per load (`Rules.buildEvery`). Each load also builds a new
-robot, up to `Rules.maxShips`. Every trip you fly becomes a **lane** (`Rules.lanes`), drawn as a
+robot, up to `Rules.maxShips`: a ring fills round the planet for `Rules.buildTime` game seconds, then
+it appears. Every trip you fly becomes a **lane** (`Rules.lanes`), drawn as a
 gold thread whose brightness is how likely it is to be flown soon (`Game.laneOdds`): faint with
 no robot waiting, brighter as a waiting robot's window nears and its trial runs get close, solid
 while flown. An idle robot at a planet takes the least-used loop out and back, and flies it with
@@ -84,7 +86,7 @@ src/game/
   scenarios.ts   Phase 1 system, System v2, logistics levels, puzzles
 src/main.ts    the page: wires app, renderer, gestures, sound, panel
 src/app/       browser shell: canvas renderer, gestures, panel, WebAudio
-  arcadeplay.ts  the player's robot: take-overs, crashes, write-offs, respawns
+  arcadeplay.ts  the player's robot: take-overs, crashes, write-offs, the last-robot rebuild
   arcadetuning.ts the game's default settings and ARCADE_APP knobs
   arcadelook.ts  indicator palette and loudness levels
   follow.ts      keeps a preview following the world; runner.ts + forecastworker.ts fill new ones in a worker

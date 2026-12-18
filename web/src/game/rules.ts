@@ -51,8 +51,10 @@ export interface Rules {
   lanes: boolean;
   /** Ore delivered at a market per robot it builds by itself (0: never). */
   buildEvery: number;
-  /** ...while fewer than this many robots are intact. */
+  /** ...while fewer than this many robots are intact (builds under way count). */
   maxShips: number;
+  /** Game seconds a new robot (a delivery's, or a bought one) takes to build before it is in the world (0: at once). */
+  buildTime: number;
   /**
    * Slingshot bonus: a hand-flown robot that swings past a planet or moon (not docking, not the body
    * it launched from, once per body per flight) gets up to this much fuel back (0: off). Full at the
@@ -91,6 +93,7 @@ export function defaultRules(): Rules {
     lanes: false,
     buildEvery: 0,
     maxShips: 12,
+    buildTime: 0,
     launchAdjust: 6,
     accel: 10,
     grazeFuel: 0,
@@ -316,6 +319,8 @@ export interface GameState {
   score: number;
   /** The robot the player flies (lanes: never put on a loop by itself); -1 for none. */
   pilot: number;
+  /** Robots being built (Rules.buildTime): at which market, and the step each is done. */
+  builds: { market: number; start: number; due: number; pilot?: boolean }[];
   /** Things to show/hear (not part of rules). Cleared by the app each frame. */
   notes: { step: number; text: string; kind: 'dock' | 'deliver' | 'build' | 'route' | 'goal' | 'info' | 'graze'; ship?: number; body?: number; value?: number }[];
 }
@@ -365,6 +370,7 @@ export function cloneGame(g: GameState): GameState {
     fuel0: g.fuel0,
     score: g.score,
     pilot: g.pilot,
+    builds: g.builds.map((b) => ({ ...b })),
     notes: [],
   };
 }
@@ -612,6 +618,8 @@ export class Game {
         const host = w.body(a.market);
         if (!host) break;
         g.cash -= R.shipCost;
+        const steps = Math.max(0, Math.round(R.buildTime / w.config.dt));
+        if (steps > 0) { g.builds.push({ market: a.market, start: w.step, due: w.step + steps, pilot: a.pilot }); break; }
         const id = this.spawnShip(g, w, host, out);
         if (a.pilot) g.pilot = id;
         break;
@@ -1481,8 +1489,13 @@ export class Game {
             if (builds > 0) {
               let intact = 0;
               for (const o of g.ships) { const ob = w.body(o.id); if (ob && ob.attach?.mode !== AttachMode.Crash) intact++; }
+              intact += g.builds.length;
               const hb = w.body(host);
-              for (let k = 0; k < builds && hb && intact < R.maxShips; k++, intact++) this.spawnShip(g, w, hb, out);
+              const steps = Math.max(0, Math.round(R.buildTime / dt));
+              for (let k = 0; k < builds && hb && intact < R.maxShips; k++, intact++) {
+                if (steps > 0) g.builds.push({ market: host, start: w.step, due: w.step + steps });
+                else this.spawnShip(g, w, hb, out);
+              }
             }
           }
           if (b.fuel < R.tank && (g.cash > 0 || R.fuelPrice <= 0)) {
@@ -1499,6 +1512,16 @@ export class Game {
           s.haul += m * (dep.grade ?? 1);
         }
       }
+    }
+    // Builds under way that are done: the robot appears on its market.
+    if (g.builds.length && g.builds.some((b) => w.step >= b.due)) {
+      for (const b of g.builds) {
+        const hb = w.step >= b.due ? w.body(b.market) : null;
+        if (!hb) continue;
+        const id = this.spawnShip(g, w, hb, out);
+        if (b.pilot) g.pilot = id;
+      }
+      g.builds = g.builds.filter((b) => w.step < b.due);
     }
     if (g.puzzle && g.doneStep < 0) this.checkPuzzle(g, w, events, from);
     if (g.goal && g.doneStep < 0 && g.earned >= g.goal.earn) {
