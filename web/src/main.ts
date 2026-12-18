@@ -18,6 +18,12 @@ import { installDebugLog } from './app/debuglog';
 import { installArcadeLog } from './app/arcadelog';
 import { PerfHud } from './app/perfhud';
 
+// Dev server only: a phone drops Vite's socket while the tab is in the background, and when the
+// socket comes back Vite reloads the page, which restarts the game. Vite waits for this listener
+// before it reloads, and the listener never finishes, so there is no reload. After a disconnect,
+// edits need a manual refresh.
+if (import.meta.hot) import.meta.hot.on('vite:ws:disconnect', () => new Promise<never>(() => {}));
+
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 // Arcade's defaults, with any changes the URL carries (?p=, written by the panel).
 const settings = decodeSettings(new URLSearchParams(location.search).get('p'), arcadeSettings);
