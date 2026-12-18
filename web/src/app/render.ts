@@ -7,8 +7,7 @@ import type { Prediction } from '../sim/predict';
 import type { App, Readout } from './app';
 import { STEPS_PER_SEC } from './app';
 import { fmtEta } from './fmt';
-
-type RGB = [number, number, number];
+import { ARCADE_LOOK as L, type RGB, type Tier } from './arcadelook';
 
 // Colour strings are made per draw call, thousands a frame: memoised, with alpha to 1/1000.
 const cssMemo = new Map<number, string>();
@@ -73,21 +72,18 @@ export function shipColor(id: number): RGB {
   return SHIP_COLORS[(id * 7 + 3) % SHIP_COLORS.length];
 }
 
-/** Arcade fuel disc radius at a full tank, CSS px. */
-const ARCADE_FUEL_PX = 26;
-/** Arcade: delivery lights around a planet at most (one per cargo load); at this many the planet is lit. */
-const ARCADE_LIGHTS_MAX = 12;
-/** Arcade: the colour of a predicted path that only falls back to where it started. */
-const GREY_DUD: RGB = [0.6, 0.62, 0.68];
-/** Arcade lane alpha with no robot waiting on it, and while one flies it. */
-const LANE_ALPHA_MIN = 0.05;
-const LANE_ALPHA_MAX = 0.75;
-
-/** Fuel colour: green when full, yellow at half, red when nearly empty. */
-function fuelColor(f: number): RGB {
-  const Y: RGB = [1, 0.86, 0.3];
-  return f > 0.5 ? mix(Y, GREEN, (f - 0.5) * 2) : mix(RED, Y, Math.max(0, (f - 0.1) / 0.4));
+/** Arcade fuel gauge colour at a fraction of a tank: FUEL, turning WARN when low and DANGER near empty. Written into `out`. */
+function fuelColor(f: number, out: RGB): RGB {
+  const C = L.color, F = L.fuel;
+  let a = C.fuel, b = C.fuel, t = 0;
+  if (f < F.empty) { a = C.danger; b = C.warn; t = Math.max(0, f / Math.max(1e-9, F.empty)); }
+  else if (f < F.low) { a = C.warn; b = C.fuel; t = (f - F.empty) / Math.max(1e-9, F.low - F.empty); }
+  for (let i = 0; i < 3; i++) out[i] = a[i] + (b[i] - a[i]) * t;
+  return out;
 }
+const fuelNow: RGB = [0, 0, 0], fuelAfter: RGB = [0, 0, 0];
+/** Arcade pulse, 0..1, at `hz` (phase-shifted by `ph` radians). */
+const pulse = (t: number, hz: number, ph = 0): number => 0.5 + 0.5 * Math.sin(t * hz * Math.PI * 2 + ph);
 
 interface Star { x: number; y: number; r: number; a: number; d: number; tw: number; tint: number }
 
@@ -229,6 +225,40 @@ export class Renderer {
     g.globalAlpha = Math.min(1, a);
     g.drawImage(glowSprite(c, Math.round(Math.min(1, Math.max(0, inner)) * 20) / 20), x - R, y - R, 2 * R, 2 * R);
     g.globalAlpha = 1;
+  }
+
+  /** A robot's colour: in arcade the one you fly is SELF; the rest keep their own. */
+  private robotColor(id: number): RGB {
+    return this.arcade && id === this.app.game.pilot ? L.color.self : shipColor(id);
+  }
+
+  /**
+   * Arcade: stroke the current path at a tier's weight, alpha × `k`. ACT and STATUS lines get a halo
+   * (the same path stroked wider and faint underneath) instead of a shadowBlur, unless `halo` is false.
+   */
+  private stroke(c: RGB, tier: Tier, k = 1, halo = true) {
+    const g = this.ctx;
+    const a = tier.a * k;
+    if (halo && tier !== L.ambient && L.halo.a > 0) {
+      g.strokeStyle = css(c, a * L.halo.a);
+      g.lineWidth = tier.w + L.halo.w;
+      g.stroke();
+    }
+    g.strokeStyle = css(c, a);
+    g.lineWidth = tier.w;
+    g.stroke();
+  }
+
+  /** Arcade: four corner brackets of a square of half-size `s` around (x, y), each arm `arm` px, as a path. */
+  private brackets(x: number, y: number, s: number, arm: number) {
+    const g = this.ctx;
+    g.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const sx = i & 1 ? 1 : -1, sy = i & 2 ? 1 : -1;
+      g.moveTo(x + sx * s, y + sy * (s - arm));
+      g.lineTo(x + sx * s, y + sy * s);
+      g.lineTo(x + sx * (s - arm), y + sy * s);
+    }
   }
 
   private V(x: number, y: number, ox: number, oy: number): [number, number] {
@@ -400,7 +430,7 @@ export class Renderer {
       }
       if (x1 < -4 || y1 < -4 || x0 > a.W + 4 || y0 > a.H + 4) continue;
       const chunks = Math.max(1, Math.min(TRAIL_CHUNKS, m - 1, Math.ceil(len / TRAIL_CHUNK_PX)));
-      const col = b.kind === Kind.Ship ? shipColor(id) : look.color;
+      const col = b.kind === Kind.Ship ? this.robotColor(id) : look.color;
       g.lineWidth = b.kind === Kind.Ship ? 1.4 : 1.6;
       g.lineCap = 'round';
       for (let c = 0; c < chunks; c++) {
@@ -560,14 +590,15 @@ export class Renderer {
     }
     g.closePath();
     // Ore shows as gold in the stone and a glint around it; a mined-out rock is dull.
-    g.fillStyle = css(ore > 0 ? mix(c, GOLD, 0.15 + 0.45 * ore) : mix(c, BLACK, 0.35), 0.95);
+    g.fillStyle = css(ore > 0 ? mix(c, this.arcade ? L.color.cargo : GOLD, 0.15 + 0.45 * ore) : mix(c, BLACK, 0.35), 0.95);
     g.fill();
     g.strokeStyle = css(mix(c, BLACK, 0.5), 0.8);
     g.lineWidth = 1;
     g.stroke();
     if (ore > 0) {
       const tw = 0.6 + 0.4 * Math.sin(this.app.realTime * 2.3 + id);
-      this.glow(x, y, r * (2 + 1.5 * ore), 0.5 / (2 + 1.5 * ore), GOLD, 0.3 * ore * tw);
+      if (this.arcade) this.glow(x, y, r * (1.6 + ore), 0.5 / (1.6 + ore), L.color.cargo, L.ore.glowA * ore * tw);
+      else this.glow(x, y, r * (2 + 1.5 * ore), 0.5 / (2 + 1.5 * ore), GOLD, 0.3 * ore * tw);
     }
   }
 
@@ -575,21 +606,23 @@ export class Renderer {
   private deliveries(x: number, y: number, r: number, id: number) {
     const a = this.app;
     const mk = a.rules.market(a.game, id);
-    const n = Math.min(ARCADE_LIGHTS_MAX, Math.floor((mk?.delivered ?? 0) / a.settings.rules.cargoCap + 1e-6));
+    const n = Math.min(L.lightsMax, Math.floor((mk?.delivered ?? 0) / a.settings.rules.cargoCap + 1e-6));
     if (n <= 0) return;
     const g = this.ctx;
     const R = r + 5;
     const spin = a.realTime * 0.4;
-    g.fillStyle = css(GOLD, 0.9);
+    // Small square pips, one fill.
+    g.fillStyle = css(L.color.cargo, 0.75);
+    g.beginPath();
     for (let i = 0; i < n; i++) {
       const th = spin + (i / n) * Math.PI * 2;
-      g.beginPath(); g.arc(x + Math.cos(th) * R, y + Math.sin(th) * R, 1.6, 0, Math.PI * 2); g.fill();
+      g.rect(x + Math.cos(th) * R - 1.25, y + Math.sin(th) * R - 1.25, 2.5, 2.5);
     }
-    if (n >= ARCADE_LIGHTS_MAX) {
+    g.fill();
+    if (n >= L.lightsMax) {
       // Full: the planet is lit.
-      g.strokeStyle = css(GOLD, 0.35 + 0.15 * Math.sin(a.realTime * 2));
-      g.lineWidth = 2;
-      g.beginPath(); g.arc(x, y, R + 3, 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.arc(x, y, R + 3, 0, Math.PI * 2);
+      this.stroke(L.color.cargo, L.status, 0.6 + 0.25 * pulse(a.realTime, L.pulseHz));
     }
   }
 
@@ -618,12 +651,12 @@ export class Renderer {
       this.laneShown.set(rt.id, o);
       const [x0, y0] = a.bodyScreen(rt.from);
       const [x1, y1] = a.bodyScreen(rt.to);
-      const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy);
-      if (L < 4) continue;
-      const bow = Math.min(40, L * 0.15);
-      const cx = (x0 + x1) / 2 - (dy / L) * bow, cy = (y0 + y1) / 2 + (dx / L) * bow;
-      g.strokeStyle = css(GOLD, LANE_ALPHA_MIN + (LANE_ALPHA_MAX - LANE_ALPHA_MIN) * o);
-      g.lineWidth = 1 + 1.5 * o;
+      const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy);
+      if (len < 4) continue;
+      const bow = Math.min(40, len * 0.15);
+      const cx = (x0 + x1) / 2 - (dy / len) * bow, cy = (y0 + y1) / 2 + (dx / len) * bow;
+      g.strokeStyle = css(L.color.cargo, L.lane.aMin + (L.lane.aMax - L.lane.aMin) * o);
+      g.lineWidth = L.lane.w + L.lane.wGain * o;
       g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo(cx, cy, x1, y1); g.stroke();
     }
     g.restore();
@@ -646,16 +679,17 @@ export class Renderer {
     if (!s) return;
     // Not while you're aiming it (the take-over applies once time runs again).
     if (a.aim?.ship !== b.id && a.rules.inTrouble(a.game, a.world, s)) {
-      const u = 0.5 + 0.5 * Math.sin(a.realTime * 5 + b.id);
-      this.glow(x, y, 18 + 4 * u, 2 / (18 + 4 * u), RED, 0.55 + 0.3 * u);
+      // In trouble: DANGER brackets breathing round it.
+      const u = pulse(a.realTime, L.pulseHz, b.id);
+      this.brackets(x, y, 12 + 2 * u, 5);
+      this.stroke(L.color.danger, L.status, 0.6 + 0.4 * u);
     }
     const cap = a.settings.rules.cargoCap;
     const f = cap > 0 ? Math.min(1, s.cargo / cap) : 0;
     if (f > 0.01) {
-      const R = pilot ? ARCADE_FUEL_PX + 5 : 10;
-      g.strokeStyle = css(GOLD, 0.9);
-      g.lineWidth = pilot ? 3 : 2;
-      g.beginPath(); g.arc(x, y, R, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2); g.stroke();
+      const R = pilot ? L.fuel.px + 4 : 10;
+      g.beginPath(); g.arc(x, y, R, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2);
+      this.stroke(L.color.cargo, L.status, pilot ? 1.2 : 1);
     }
   }
 
@@ -745,7 +779,7 @@ export class Renderer {
     if (x < -40 || y < -40 || x > a.W + 40 || y > a.H + 40) return;
     if (this.arcade && b.attach?.mode !== AttachMode.Crash) this.arcadeRobot(b, x, y);
     const crashed = b.attach?.mode === AttachMode.Crash;
-    const col = crashed ? [0.45, 0.45, 0.48] as RGB : shipColor(b.id);
+    const col = crashed ? [0.45, 0.45, 0.48] as RGB : this.robotColor(b.id);
     const h = this.heading(b);
     const s = Math.max(5.5, b.radius * a.zoom);
     const t = a.realTime;
@@ -757,11 +791,15 @@ export class Renderer {
     if (host) {
       const [hx, hy] = this.V(...a.posOf(host), ox, oy);
       g.save();
-      g.strokeStyle = css(AMBER, 0.55 + 0.3 * Math.sin(t * 18));
-      g.lineWidth = 1.5;
       g.setLineDash([3, 3]);
       g.lineDashOffset = -t * 30;
-      g.beginPath(); g.moveTo(hx, hy); g.lineTo(x, y); g.stroke();
+      g.beginPath(); g.moveTo(hx, hy); g.lineTo(x, y);
+      if (this.arcade) this.stroke(L.color.safe, L.status);
+      else {
+        g.strokeStyle = css(AMBER, 0.55 + 0.3 * Math.sin(t * 18));
+        g.lineWidth = 1.5;
+        g.stroke();
+      }
       g.restore();
     }
     g.save();
@@ -843,8 +881,8 @@ export class Renderer {
     const b = a.world.body(ship);
     // Arcade: a shot that only falls back home is drawn faint and grey, so it doesn't read as a catch.
     const dud = this.arcade && this.fallsBack(ship, readouts);
-    const col = dud ? GREY_DUD : b && b.kind === Kind.Ship ? shipColor(ship) : a.look(ship).color;
-    const dim = dud ? 0.45 : 1;
+    const col = dud ? L.color.dud : b && b.kind === Kind.Ship ? this.robotColor(ship) : a.look(ship).color;
+    const dim = dud ? L.path.dud : 1;
     const pts: number[] = [];
     // A path aimed into the home body goes behind it: from where it enters the body's disc until it
     // leaves it again, its dots are hidden.
@@ -871,12 +909,13 @@ export class Renderer {
     // Dotted: one dot every ~7 px of screen distance, fading along the path; one fill per fade step.
     let acc = 0;
     const n = pts.length / 2;
-    const dr = aiming ? 1.6 : 1.3;
+    const dr = this.arcade ? (aiming ? L.path.dotAim : L.path.dotCoast) : aiming ? 1.6 : 1.3;
+    const gap = this.arcade ? L.path.gap : 7;
     const bands: (Path2D | null)[] = new Array(DOT_BANDS).fill(null);
     for (let i = 1; i < n; i++) {
       const dx = pts[2 * i] - pts[2 * i - 2], dy = pts[2 * i + 1] - pts[2 * i - 1];
       acc += Math.hypot(dx, dy);
-      if (acc < 7) continue;
+      if (acc < gap) continue;
       acc = 0;
       if (hid[i]) continue;
       const x = pts[2 * i], y = pts[2 * i + 1];
@@ -889,7 +928,8 @@ export class Renderer {
       const p = bands[q];
       if (!p) continue;
       const f = 1 - (q + 0.5) / DOT_BANDS;
-      g.fillStyle = css(col, dim * (aiming ? 0.95 : 0.7) * (0.25 + 0.75 * f));
+      const a0 = this.arcade ? (aiming ? L.path.aAim : L.path.aCoast) : aiming ? 0.95 : 0.7;
+      g.fillStyle = css(col, dim * a0 * (0.25 + 0.75 * f));
       g.fill(p);
     }
     // Target's predicted path, dashed.
@@ -908,7 +948,7 @@ export class Renderer {
       g.stroke();
       g.setLineDash([]);
     }
-    if (this.arcade) { this.arcadeMarkers(p, ship, tr, readouts, lookup, every, col, dud); return; }
+    if (this.arcade) { this.arcadeMarkers(p, ship, tr, readouts, lookup, every, dud); return; }
     // Markers.
     g.font = '11px ui-sans-serif, system-ui';
     for (const r of readouts) {
@@ -1044,6 +1084,7 @@ export class Renderer {
     const am = a.aim!;
     const [x, y] = a.bodyScreen(am.ship);
     const T = a.t;
+    if (this.arcade) { this.arcadeAim(x, y); return; }
     // Dead zone.
     g.strokeStyle = 'rgba(255,255,255,0.18)';
     g.lineWidth = 1;
@@ -1058,25 +1099,24 @@ export class Renderer {
     const dv = Math.hypot(am.dvx, am.dvy);
     if (dv > 0) {
       const ux = am.dvx / dv, uy = -am.dvy / dv;
-      const L = 18 + (dv / T.maxDv) * 70;
+      const arrow = 18 + (dv / T.maxDv) * 70;
       const col = shipColor(am.ship);
       g.strokeStyle = css(col, 0.95);
       g.fillStyle = css(col, 0.95);
       g.lineWidth = 2.5;
-      g.beginPath(); g.moveTo(x, y); g.lineTo(x + ux * L, y + uy * L); g.stroke();
-      const hx = x + ux * (L + 6), hy = y + uy * (L + 6);
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + ux * arrow, y + uy * arrow); g.stroke();
+      const hx = x + ux * (arrow + 6), hy = y + uy * (arrow + 6);
       g.beginPath();
       g.moveTo(hx, hy);
       g.lineTo(hx - ux * 9 - uy * 5, hy - uy * 9 + ux * 5);
       g.lineTo(hx - ux * 9 + uy * 5, hy - uy * 9 - ux * 5);
       g.closePath(); g.fill();
-      if (this.arcade) return;
       const b = a.world.body(am.ship);
       const fuel = b ? b.fuel : 0;
       const dur = T.burnMode === 'finite' ? ` · ${(dv / T.accel).toFixed(2)} s burn` : '';
       const fuelTxt = Number.isFinite(fuel) ? ` · fuel ${fuel.toFixed(0)}→${Math.max(0, fuel - dv).toFixed(0)}` : '';
       this.tag(x + dx, y + dy + 30, `Δv ${dv.toFixed(1)}${dur}${fuelTxt}`, dv > fuel ? RED : WHITE);
-    } else if (len < T.deadZone && !this.arcade) {
+    } else if (len < T.deadZone) {
       this.tag(x, y + 30, 'drag to aim · release on ship to cancel', WHITE);
     }
   }
@@ -1084,47 +1124,89 @@ export class Renderer {
   // -------------------------------------------------------------- arcade
 
   /**
-   * Fuel as a disc around the robot: its area is the fuel left (radius ∝ √fuel),
-   * green when full, yellow at half, red when low. While aiming, the disc shows
-   * what the burn would leave, with the present tank as a faint outline.
+   * Arcade aim: the rubber band to your finger (ambient) and the burn as a SELF
+   * arrow with an open chevron head (ACT), its length the burn's size.
+   */
+  private arcadeAim(x: number, y: number) {
+    const a = this.app;
+    const g = this.ctx;
+    const am = a.aim!;
+    const dx = am.x - am.sx, dy = am.y - am.sy;
+    g.setLineDash([2, 4]);
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + dx, y + dy);
+    this.stroke(L.color.self, L.ambient, 1.2);
+    g.setLineDash([]);
+    const dv = Math.hypot(am.dvx, am.dvy);
+    if (!(dv > 0)) return;
+    const ux = am.dvx / dv, uy = -am.dvy / dv;
+    const r0 = L.fuel.px * 0.5;
+    const len = r0 + 12 + (dv / a.t.maxDv) * 64;
+    const hx = x + ux * len, hy = y + uy * len, hs = 7;
+    const col = this.robotColor(am.ship);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(x + ux * r0, y + uy * r0); g.lineTo(hx, hy);
+    g.moveTo(hx - ux * hs - uy * hs * 0.7, hy - uy * hs + ux * hs * 0.7);
+    g.lineTo(hx, hy);
+    g.lineTo(hx - ux * hs + uy * hs * 0.7, hy - uy * hs - ux * hs * 0.7);
+    this.stroke(col, L.act);
+    g.lineCap = 'butt';
+    g.lineJoin = 'miter';
+  }
+
+  /**
+   * Fuel as a gauge around the robot: a disc whose area is the fuel left
+   * (radius ∝ √fuel), FUEL coloured, turning WARN when low and DANGER near
+   * empty, with four ticks at the full-tank radius for scale. While aiming the
+   * disc shows what the burn would leave, the present tank a dashed outline.
    */
   private fuelRing(b: Body, x: number, y: number) {
     const a = this.app;
     const g = this.ctx;
     const tank = a.settings.rules.tank;
     if (!Number.isFinite(b.fuel) || !(tank > 0)) return;
-    const R0 = ARCADE_FUEL_PX;
+    const R0 = L.fuel.px;
     const now = Math.max(0, Math.min(1, b.fuel / tank));
     const aiming = a.aim && a.aim.ship === b.id;
     const dv = aiming ? Math.hypot(a.aim!.dvx, a.aim!.dvy) : 0;
     const over = dv > b.fuel + 1e-9;
     const after = aiming ? Math.max(0, (b.fuel - dv) / tank) : now;
-    const col = fuelColor(after);
+    const col = fuelColor(after, fuelAfter);
+    // Full-scale ticks.
+    g.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const cx = i === 0 ? 1 : i === 2 ? -1 : 0, cy = i === 1 ? 1 : i === 3 ? -1 : 0;
+      g.moveTo(x + cx * (R0 - 2), y + cy * (R0 - 2)); g.lineTo(x + cx * (R0 + 3), y + cy * (R0 + 3));
+    }
+    g.strokeStyle = css(col, L.fuel.tickA);
+    g.lineWidth = L.ambient.w;
+    g.stroke();
     if (aiming && dv > 0) {
-      g.strokeStyle = css(fuelColor(now), 0.3);
-      g.lineWidth = 1;
       g.setLineDash([2, 3]);
-      g.beginPath(); g.arc(x, y, R0 * Math.sqrt(now), 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.arc(x, y, R0 * Math.sqrt(now), 0, Math.PI * 2);
+      g.strokeStyle = css(fuelColor(now, fuelNow), L.ambient.a * 1.5);
+      g.lineWidth = L.ambient.w;
+      g.stroke();
       g.setLineDash([]);
     }
     const r = R0 * Math.sqrt(after);
     if (r > 0.5) {
-      g.fillStyle = css(col, 0.13);
-      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
-      g.strokeStyle = css(col, 0.75);
-      g.lineWidth = 1.5;
-      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2);
+      g.fillStyle = css(col, L.fuel.fillA);
+      g.fill();
+      // Quiet while it's just standing info; lit (halo) while a burn is being weighed against it.
+      this.stroke(col, L.status, aiming ? 1.2 : L.fuel.idleK, !!aiming);
     }
     if (over) {
-      // Asking for more than the tank holds: the empty tank throbs red.
-      const u = 0.5 + 0.5 * Math.sin(a.realTime * 12);
-      g.strokeStyle = css(RED, 0.4 + 0.5 * u);
-      g.lineWidth = 2;
-      g.beginPath(); g.arc(x, y, 7 + 3 * u, 0, Math.PI * 2); g.stroke();
+      // Asking for more than the tank holds: the empty tank throbs DANGER.
+      const u = pulse(a.realTime, L.alarmHz);
+      g.beginPath(); g.arc(x, y, 7 + 3 * u, 0, Math.PI * 2);
+      this.stroke(L.color.danger, L.act, 0.5 + 0.5 * u);
     }
   }
 
-  /** Every base's capture ring, faint; the one the path docks in lights up. */
+  /** Every base's capture ring, faint (ambient); the one the path docks in lights up SAFE (status). */
   private captureRings(dockAt: number) {
     const a = this.app;
     const g = this.ctx;
@@ -1138,17 +1220,20 @@ export class Renderer {
       const R = w.captureRadius(b) * a.zoom;
       if (R < a.drawRadius(b) + 3) continue;
       const hot = b.id === dockAt;
-      g.save();
-      g.setLineDash(hot ? [] : [2, 5]);
-      g.lineDashOffset = -t * 6;
-      g.strokeStyle = hot ? css(GREEN, 0.55 + 0.25 * Math.sin(t * 6)) : css(a.look(b.id).color, rock ? 0.12 : 0.22);
-      g.lineWidth = hot ? 2 : 1;
-      g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.arc(x, y, R, 0, Math.PI * 2);
       if (hot) {
-        g.fillStyle = css(GREEN, 0.05);
+        g.fillStyle = css(L.color.safe, L.capture.hotFillA);
         g.fill();
+        this.stroke(L.color.safe, L.status, 0.7 + 0.3 * pulse(t, L.pulseHz));
+      } else {
+        g.save();
+        g.setLineDash([2, 6]);
+        g.lineDashOffset = -t * 6;
+        g.strokeStyle = css(mix(a.look(b.id).color, WHITE, 0.3), rock ? L.capture.rockA : L.capture.baseA);
+        g.lineWidth = L.ambient.w;
+        g.stroke();
+        g.restore();
       }
-      g.restore();
     }
   }
 
@@ -1172,20 +1257,25 @@ export class Renderer {
   }
 
   /**
-   * Arcade path ends, without words: where it docks (a green ring and the
-   * planet's ghost where it will be then: the snap), where it crashes (red X),
-   * where it comes in too fast to be caught (an amber ring).
+   * Arcade path marks, without words: slingshots that pay fuel back (FUEL
+   * sparks); where it docks (SAFE lock-on brackets closing in, and the body's
+   * dashed ghost where it will be then: the snap); where it crashes (a DANGER
+   * X); where it comes in too fast to be caught (a WARN diamond); a shot that
+   * only falls back home (a small DUD ring).
    */
-  private arcadeMarkers(p: Prediction, ship: number, tr: Float64Array, readouts: Readout[], lookup: (id: number, step: number) => [number, number] | null, every: number, col: RGB, dud: boolean) {
+  private arcadeMarkers(p: Prediction, ship: number, tr: Float64Array, readouts: Readout[], lookup: (id: number, step: number) => [number, number] | null, every: number, dud: boolean) {
     const a = this.app;
     const g = this.ctx;
     const t = a.realTime;
-    // Slingshots ahead (Rules.grazeFuel): a cyan spark where a pass will pay fuel back, bigger for more.
+    const M = L.marker;
+    // Slingshots ahead (Rules.grazeFuel): a spark where a pass will pay fuel back, bigger for more.
     if (!dud) {
       let end = Infinity;
       for (const r of readouts) if (r.kind === 'dock' || r.kind === 'collision') end = Math.min(end, r.step);
       const sb = a.world.body(ship), st = a.rules.ship(a.game, ship);
       const seen = sb?.attach ? [sb.attach.host] : (st?.grazed ?? []).slice();
+      g.fillStyle = css(L.color.fuel, L.act.a);
+      g.beginPath();
       for (const e of p.events) {
         if (e.type !== 'closestApproach' || e.ship !== ship || e.step >= end || seen.includes(e.body)) continue;
         const gain = a.rules.grazeGain(p.final, e.body, e.distance);
@@ -1194,48 +1284,53 @@ export class Renderer {
         const k = Math.max(0, Math.min(p.steps.length - 1, Math.round((e.step - p.steps[0]) / every)));
         const [ox, oy] = a.originAt(p.steps[k], lookup);
         const [x, y] = this.V(tr[2 * k], tr[2 * k + 1], ox, oy);
-        const s = 4 + 4 * (gain / a.settings.rules.grazeFuel);
-        const tw = 0.7 + 0.3 * Math.sin(t * 6 + e.step);
-        g.fillStyle = css(CYAN, 0.9 * tw);
-        g.beginPath(); g.moveTo(x, y - s); g.lineTo(x + s * 0.45, y); g.lineTo(x, y + s); g.lineTo(x - s * 0.45, y); g.closePath(); g.fill();
-        g.beginPath(); g.moveTo(x - s, y); g.lineTo(x, y - s * 0.45); g.lineTo(x + s, y); g.lineTo(x, y + s * 0.45); g.closePath(); g.fill();
+        const s = M.spark + M.sparkGain * Math.min(1, gain / a.settings.rules.grazeFuel);
+        const n = s * 0.3;
+        // Four-point star: one closed outline.
+        g.moveTo(x, y - s); g.lineTo(x + n, y - n); g.lineTo(x + s, y); g.lineTo(x + n, y + n);
+        g.lineTo(x, y + s); g.lineTo(x - n, y + n); g.lineTo(x - s, y); g.lineTo(x - n, y - n); g.closePath();
       }
+      g.fill();
     }
     for (const r of readouts) {
       const k = Math.max(0, Math.min(p.steps.length - 1, Math.round((r.step - p.steps[0]) / every)));
       const [ox, oy] = a.originAt(p.steps[k], lookup);
       const [x, y] = this.V(tr[2 * k], tr[2 * k + 1], ox, oy);
       if (r.kind === 'collision') {
-        g.strokeStyle = css(RED, 0.95); g.lineWidth = 2.5;
-        const e = 6;
-        g.beginPath(); g.moveTo(x - e, y - e); g.lineTo(x + e, y + e); g.moveTo(x + e, y - e); g.lineTo(x - e, y + e); g.stroke();
+        const e = M.crash;
+        g.beginPath(); g.moveTo(x - e, y - e); g.lineTo(x + e, y + e); g.moveTo(x + e, y - e); g.lineTo(x - e, y + e);
+        g.lineCap = 'round';
+        this.stroke(L.color.danger, L.act);
+        g.lineCap = 'butt';
       } else if (r.kind === 'dock' && dud) {
         // Falls back home: a small grey ring, no ghost, no pulse.
-        g.strokeStyle = css(GREY_DUD, 0.6); g.lineWidth = 1.5;
-        g.beginPath(); g.arc(x, y, 5, 0, Math.PI * 2); g.stroke();
+        g.beginPath(); g.arc(x, y, M.dud, 0, Math.PI * 2);
+        this.stroke(L.color.dud, L.ambient, 3);
       } else if (r.kind === 'dock') {
         const hb = a.world.body(r.body);
         const ht = p.tracks.get(r.body);
         if (hb && ht) {
           const [hx, hy] = this.V(ht[2 * k], ht[2 * k + 1], ox, oy);
-          const hr = a.drawRadius(hb);
-          g.strokeStyle = css(a.look(hb.id).color, 0.6);
-          g.lineWidth = 1.5;
-          g.setLineDash([3, 3]);
-          g.beginPath(); g.arc(hx, hy, hr, 0, Math.PI * 2); g.stroke();
+          g.setLineDash([3, 4]);
+          g.beginPath(); g.arc(hx, hy, a.drawRadius(hb), 0, Math.PI * 2);
+          g.strokeStyle = css(L.color.safe, M.ghostA);
+          g.lineWidth = L.ambient.w;
+          g.stroke();
           g.setLineDash([]);
         }
-        const u = (t * 1.5) % 1;
-        g.strokeStyle = css(GREEN, 0.95); g.lineWidth = 2;
-        g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.stroke();
-        g.strokeStyle = css(GREEN, 0.6 * (1 - u));
-        g.beginPath(); g.arc(x, y, 6 + u * 14, 0, Math.PI * 2); g.stroke();
+        // Lock-on: brackets close in once a pulse and hold.
+        const u = (t * L.pulseHz) % 1;
+        const ease = 1 - (1 - Math.min(1, u * 2)) ** 3;
+        this.brackets(x, y, M.lock + M.lockIn * (1 - ease), 4);
+        this.stroke(L.color.safe, L.act, 0.55 + 0.45 * ease);
+        g.fillStyle = css(L.color.safe, L.act.a);
+        g.beginPath(); g.arc(x, y, 1.75, 0, Math.PI * 2); g.fill();
       } else if (r.kind === 'dockFail' && r.extra) {
-        g.strokeStyle = css(AMBER, 0.85); g.lineWidth = 1.5;
-        g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.stroke();
+        const e = M.warn;
+        g.beginPath(); g.moveTo(x, y - e); g.lineTo(x + e, y); g.lineTo(x, y + e); g.lineTo(x - e, y); g.closePath();
+        this.stroke(L.color.warn, L.act, 0.85);
       }
     }
-    void col;
   }
 
   // ------------------------------------------------------------- effects
@@ -1247,11 +1342,13 @@ export class Renderer {
     const g = this.ctx;
     const [ox, oy] = a.originNow();
     const now = a.realTime;
-    this.fx = this.fx.filter((f) => now - f.t0 < 1.6);
+    const life = this.arcade ? L.fxSec : 1.6;
+    this.fx = this.fx.filter((f) => now - f.t0 < life);
     for (const f of this.fx) {
-      const u = (now - f.t0) / 1.6;
+      const u = (now - f.t0) / life;
       const [x, y] = this.V(f.x, f.y, ox, oy);
-      if (f.kind === 'crash') {
+      if (this.arcade) this.arcadeFx(f, x, y, u);
+      else if (f.kind === 'crash') {
         for (let i = 0; i < 14; i++) {
           const an = i * 2.399 + f.t0;
           const d = 4 + u * 40 * (0.6 + 0.4 * Math.sin(i * 7.1));
@@ -1273,6 +1370,39 @@ export class Renderer {
         g.fillStyle = css(f.color, 1 - u);
         g.fillText(f.text, x, y - 16 - u * 24);
       }
+    }
+  }
+
+  /**
+   * Arcade flashes, coloured by what happened (not by the caller): crash
+   * DANGER (debris and a ring), dock SAFE (brackets snapping shut on the robot),
+   * launch SELF, fuel paid back FUEL (a ring going out). `u` runs 0..1.
+   */
+  private arcadeFx(f: Fx, x: number, y: number, u: number) {
+    const g = this.ctx;
+    const C = L.color;
+    const out = 1 - (1 - u) ** 3; // ease-out
+    const k = 1 - u;
+    if (f.kind === 'crash') {
+      g.fillStyle = css(C.danger, k);
+      g.beginPath();
+      for (let i = 0; i < 12; i++) {
+        const an = i * 2.399 + f.t0;
+        const d = 4 + out * 36 * (0.6 + 0.4 * Math.sin(i * 7.1));
+        g.rect(x + Math.cos(an) * d - 1, y + Math.sin(an) * d - 1, 2, 2);
+      }
+      g.fill();
+      g.beginPath(); g.arc(x, y, 6 + out * 26, 0, Math.PI * 2);
+      this.stroke(C.danger, L.act, k);
+    } else if (f.kind === 'dock') {
+      this.brackets(x, y, 7 + 18 * (1 - out), 5);
+      this.stroke(C.safe, L.act, k);
+      g.beginPath(); g.arc(x, y, 6 + out * 22, 0, Math.PI * 2);
+      this.stroke(C.safe, L.status, k * 0.6);
+    } else {
+      const c = f.kind === 'launch' ? C.self : f.kind === 'burn' ? C.fuel : C.cargo;
+      g.beginPath(); g.arc(x, y, 5 + out * 22, 0, Math.PI * 2);
+      this.stroke(c, L.status, k);
     }
   }
 
