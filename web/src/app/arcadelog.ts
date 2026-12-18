@@ -115,9 +115,11 @@ export function installArcadeLog(app: App) {
   (window as unknown as { arcadeDebug: unknown }).arcadeDebug = { app, dump, state, flights, history };
 
   return {
-    /** Call after the player lets go of an aim (the input is already committed). */
-    aimed(committed: boolean, shown: Readout[]) {
-      const id = app.game.pilot;
+    /**
+     * Call after the player lets go of an aim at robot `id` (the input is already committed). Not
+     * app.game.pilot: grabbing another robot makes it the pilot only once the clock runs again.
+     */
+    aimed(id: number, committed: boolean, shown: Readout[]) {
       if (!committed) { log(`${name(id)} aim cancelled`); return; }
       const b = app.world.body(id);
       const log0 = app.session.log.filter((e) => e.type === 'input');
