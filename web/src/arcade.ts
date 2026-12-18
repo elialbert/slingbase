@@ -9,69 +9,42 @@ import { App } from './app/app';
 import { Renderer } from './app/render';
 import { Gestures } from './app/input';
 import { Sound } from './app/audio';
-import { defaultSettings, type Settings } from './app/tuning';
-import { arcadeConfig, arcadeRules } from './game/scenarios';
+import { decodeSettings } from './app/tuning';
+import { arcadeSettings } from './app/arcadetuning';
+import { arcadeLayout, Panel } from './app/panel';
 import { AttachMode, Kind } from './sim/world';
 import { installDebugLog } from './app/debuglog';
 import { installArcadeLog } from './app/arcadelog';
 import { PerfHud } from './app/perfhud';
 
-/** Arcade knobs (app side). Engine and rules knobs are arcadeConfig / arcadeRules in scenarios.ts. */
-const ARCADE_APP = {
-  /** Real seconds after a crash before the wreck fades and a new robot appears. */
-  respawnDelay: 1.2,
-  /** Real seconds a robot may drift with an empty tank and no docking ahead before it is written off. */
-  strandedDelay: 3,
-  /** A robot further than this many view extents from the star is lost. */
-  lostExtents: 3,
-  /** Let go within this many px of the robot (about its fuel disc) to cancel the aim. */
-  cancelPx: 28,
-  /**
-   * The clock runs faster zoomed out: rate = (view radius / start view radius)^zoomTimePow, from 1×
-   * up to zoomTimeMax. Outer trips take a minute or more of game time; seen whole, they pass in ~30 s.
-   */
-  zoomTimePow: 0.6,
-  zoomTimeMax: 2.5,
-};
-
-function arcadeSettings(): Settings {
-  const s = defaultSettings();
-  s.scenario = 'arcade';
-  s.config = arcadeConfig(s.config);
-  s.rules = arcadeRules(s.rules);
-  Object.assign(s.tuning, {
-    aimTimeScale: 0, // time stops while aiming
-    maxDv: 30,
-    accel: 40,
-    horizonSec: 36, // inner trips take up to ~30 s...
-    horizonMaxSec: 100, // ...outer ones over a minute: look further ahead on long orbits
-    stopAtDock: true, // and stop at the catch, so a long look costs nothing on a short trip
-    futureSec: 20,
-    labels: false,
-    coach: false,
-    assist: false,
-    pullZones: false,
-    captureZones: true,
-    minPlanetPx: 6,
-    minMoonPx: 4,
-  });
-  return s;
-}
-
 const canvas = document.getElementById('c') as HTMLCanvasElement;
-const settings = arcadeSettings();
+// Arcade's defaults, with any changes the URL carries (?p=, written by the panel).
+const settings = decodeSettings(new URLSearchParams(location.search).get('p'), arcadeSettings);
+settings.scenario = 'arcade';
+/** Arcade knobs (app side; defaults in app/arcadetuning.ts). The panel edits them in place. */
+const ARCADE_APP = settings.arcade!;
 const app = new App(settings);
 /** `?perf`: frame-time overlay (docs/performance-plan.md). */
 const perf = PerfHud.wanted() ? new PerfHud(app) : null;
 app.grabAny = true;
-app.aimCancelPx = ARCADE_APP.cancelPx;
 // Console telemetry: every engine event (slingDebug), and flight expectations vs outcomes (arcadeDebug).
 const dbg = installDebugLog(app);
 const alog = installArcadeLog(app);
 const renderer = new Renderer(canvas, app);
 renderer.arcade = true;
 const sound = new Sound();
-sound.setVolume(settings.tuning.sound, settings.tuning.volume);
+/** Values the page copies out of settings: applied at start and on every panel change. */
+const applyLive = () => {
+  sound.setVolume(settings.tuning.sound, settings.tuning.volume);
+  app.aimCancelPx = ARCADE_APP.cancelPx;
+};
+applyLive();
+/** Restart the whole arcade (the panel's ↺): a fresh system; listeners.onReset clears the robot state below. */
+const restart = () => app.load();
+// The tuning panel: hidden (nothing on screen) until `g`, or a three-finger tap on a touch screen.
+const panel = new Panel(app, restart, applyLive, { title: 'Arcade tuning', defaults: arcadeSettings, layout: arcadeLayout, hideWhenClosed: true });
+panel.gui.domElement.classList.add('arcade');
+canvas.addEventListener('touchstart', (e) => { if (e.touches.length === 3) panel.toggle(); }, { passive: true });
 
 const gestures = new Gestures(canvas, app, {
   onAimStart: () => { sound.unlock(); sound.aim(); deselected = false; if (app.aim) takeOver(app.aim.ship); },
@@ -83,7 +56,8 @@ const gestures = new Gestures(canvas, app, {
     if (hit < 0) { deselected = true; app.selected = -1; } else if (hit === player) deselected = false;
   },
   onKey: (k) => {
-    if (k === 'm' || k === 'M') { settings.tuning.sound = !settings.tuning.sound; sound.setVolume(settings.tuning.sound, settings.tuning.volume); return true; }
+    if (k === 'g' || k === 'G') { panel.toggle(); return true; }
+    if (k === 'm' || k === 'M') { settings.tuning.sound = !settings.tuning.sound; applyLive(); panel.gui.controllersRecursive().forEach((c) => c.updateDisplay()); return true; }
     return false;
   },
 });
@@ -99,6 +73,20 @@ let lastBase = 3;
 let respawnAt = -1;
 let strandedSince = -1;
 let respawning = false;
+/** Bumped by a restart, so a wreck's delayed hide from before it can't hide a new robot with a reused id. */
+let generation = 0;
+
+app.listeners.onReset = () => {
+  player = app.game.pilot;
+  app.selected = player;
+  deselected = false;
+  lastBase = 3;
+  respawnAt = -1;
+  strandedSince = -1;
+  respawning = false;
+  generation++;
+  renderer.fx.length = 0;
+};
 
 function writeOff(id: number) {
   const b = app.world.body(id);
@@ -176,8 +164,8 @@ app.listeners.onEvents = (evs) => {
       if (b?.kind !== Kind.Ship) continue;
       renderer.addFx({ kind: 'crash', x: b.x, y: b.y, t0: app.realTime, color: [1, 0.4, 0.3] });
       if (e.body === player) { sound.crash(); respawnAt = app.realTime + ARCADE_APP.respawnDelay; }
-      const id = e.body;
-      setTimeout(() => app.hidden.add(id), ARCADE_APP.respawnDelay * 1000);
+      const id = e.body, gen = generation;
+      setTimeout(() => { if (gen === generation) app.hidden.add(id); }, ARCADE_APP.respawnDelay * 1000);
     } else if (e.type === 'docked') {
       const b = app.world.body(e.ship);
       if (e.ship !== player) continue;
@@ -226,4 +214,4 @@ renderer.resize();
 app.fitView(app.built.startExtent);
 requestAnimationFrame(frame);
 
-Object.assign(window, { app, renderer, gestures });
+Object.assign(window, { app, renderer, gestures, panel });
