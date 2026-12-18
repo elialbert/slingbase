@@ -639,7 +639,8 @@ export class Renderer {
   private arcadeRobot(b: Body, x: number, y: number) {
     const a = this.app;
     const g = this.ctx;
-    const pilot = b.id === a.game.pilot;
+    // The robot being aimed is the pilot: grabbing it takes over, which applies once time runs again.
+    const pilot = b.id === (a.aim ? a.aim.ship : a.game.pilot);
     if (pilot) this.fuelRing(b, x, y);
     const s = a.rules.ship(a.game, b.id);
     if (!s) return;
@@ -1152,15 +1153,11 @@ export class Renderer {
   }
 
   /**
-   * Arcade path ends, without words: where it docks (a green ring and the
-   * planet's ghost where it will be then: the snap), where it crashes (red X),
-   * where it comes in too fast to be caught (an amber ring).
-   */
-  /**
    * The body a ship's current trip started from: its host while docked, else
-   * where the flight in progress launched.
+   * where the flight in progress launched. (Not App.homeOf, which is the body
+   * it's parked on or still leaving.)
    */
-  private homeOf(ship: number): number {
+  private tripStart(ship: number): number {
     const a = this.app;
     const b = a.world.body(ship);
     if (!b) return -1;
@@ -1170,10 +1167,15 @@ export class Renderer {
 
   /** True when the predicted path ends caught by the body it left: a shot that goes nowhere. */
   private fallsBack(ship: number, readouts: Readout[]): boolean {
-    const home = this.homeOf(ship);
+    const home = this.tripStart(ship);
     return home >= 0 && readouts.some((r) => r.kind === 'dock' && r.body === home);
   }
 
+  /**
+   * Arcade path ends, without words: where it docks (a green ring and the
+   * planet's ghost where it will be then: the snap), where it crashes (red X),
+   * where it comes in too fast to be caught (an amber ring).
+   */
   private arcadeMarkers(p: Prediction, ship: number, tr: Float64Array, readouts: Readout[], lookup: (id: number, step: number) => [number, number] | null, every: number, col: RGB, dud: boolean) {
     const a = this.app;
     const g = this.ctx;

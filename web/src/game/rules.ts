@@ -323,6 +323,11 @@ export interface GameState {
 export type GameAction =
   | { kind: 'build'; market: number; pilot?: boolean }
   | { kind: 'pilot'; ship: number }
+  /**
+   * Arcade write-off (a wreck, or a robot stranded or lost): it leaves the fleet, so it no longer
+   * holds a place under maxShips, takes up a lane or counts as the pilot. Its body stays in the world.
+   */
+  | { kind: 'scrap'; ship: number }
   | { kind: 'saveTrip'; ship: number }
   | { kind: 'auto'; ship: number; on: boolean }
   | { kind: 'clearOrders'; ship: number }
@@ -363,6 +368,9 @@ export function cloneGame(g: GameState): GameState {
     notes: [],
   };
 }
+
+/** Robots built in play take ids from here up (to 999; rocks start at 1000). */
+export const FIRST_SHIP_ID = 100;
 
 export function newShipState(id: number, name: string): ShipState {
   return { id, name, cargo: 0, orders: [], orderIdx: 0, auto: false, rec: null, trip: null, fly: null, prevPhaseErr: NaN, prevMiss: NaN, jobs: [], skipWindow: false, skipAt: 0, lastSkip: '', drifting: false, haul: 0, grazed: [], delivered: 0, trips: 0, dvUsed: 0 };
@@ -623,6 +631,11 @@ export class Game {
         if (w.body(s.id)?.targetLock) out.push({ kind: 'target', ship: s.id, step: w.step, target: -1 });
         break;
       }
+      case 'scrap': {
+        g.ships = g.ships.filter((s) => s.id !== a.ship);
+        if (g.pilot === a.ship) g.pilot = -1;
+        break;
+      }
       case 'saveTrip': {
         const s = this.ship(g, a.ship);
         if (!s?.trip) break;
@@ -880,7 +893,9 @@ export class Game {
   /** A new robot parked on `host` (a slot angle that depends only on the robot count). Returns its id. */
   private spawnShip(g: GameState, w: World, host: Body, out: Input[]): number {
     const id = g.nextShipId++;
-    const n = g.ships.length;
+    // Numbered by id as well as fleet size: scrapped robots leave the fleet, and names shouldn't repeat
+    // (sandbox ships use ids below FIRST_SHIP_ID, so the fleet size can be ahead).
+    const n = Math.max(g.ships.length, id - FIRST_SHIP_ID);
     const ang = n * 2.39996;
     const dist = Math.max(host.radius * 1.6, 1.5);
     const ox = Math.cos(ang) * dist, oy = Math.sin(ang) * dist;
@@ -889,7 +904,7 @@ export class Game {
     out.push({ kind: 'spawn', step: w.step, body: b });
     g.ships.push(newShipState(id, robotName(n)));
     g.ships.sort((x, y) => x.id - y.id);
-    g.notes.push({ step: w.step, text: `${robotName(n)} built`, kind: 'build' });
+    g.notes.push({ step: w.step, text: `${robotName(n)} built`, kind: 'build', ship: id });
     return id;
   }
 
