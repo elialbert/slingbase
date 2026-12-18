@@ -105,9 +105,10 @@ export class Gestures {
       this.mode = 'none';
       if (cancel || !a.aim) { a.aim = null; a.aimPred = null; return; }
       if (moved < 6 && quick) {
-        // A tap on the ship: select it, no burn.
+        // A tap on the ship: select it, no burn. It was hit with the grab radius, which can be wider than a tap's.
+        const ship = a.aim.ship;
         a.aim = null; a.aimPred = null;
-        this.tap(p.x, p.y);
+        this.tap(p.x, p.y, ship);
         return;
       }
       const committed = a.releaseAim();
@@ -118,9 +119,8 @@ export class Gestures {
     if (!cancel && moved < 6 && quick) this.tap(p.x, p.y);
   }
 
-  private tap(x: number, y: number) {
+  private tap(x: number, y: number, hit = this.app.hit(x, y)) {
     const a = this.app;
-    const hit = a.hit(x, y);
     const now = performance.now();
     const dbl = now - this.lastTap.t < 320 && Math.hypot(x - this.lastTap.x, y - this.lastTap.y) < 24;
     this.lastTap = { t: dbl ? 0 : now, x, y, id: hit };
