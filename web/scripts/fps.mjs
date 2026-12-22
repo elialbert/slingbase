@@ -2,6 +2,8 @@
 // for a phone; docs/performance-plan.md, Phase 0). Needs the dev server.
 //   node scripts/fps.mjs [url]        env RATE=4 (CPU slowdown), PROFILE=dir (write .cpuprofile per state)
 // States: aiming with the finger moving, the pilot flying (selected), zoomed out, and robots flying.
+// With an experiment that has the draft editor (?x=risk, ?x=lanes): editing, sliding the later burn, flying, and
+// (lanes) a loop being studied and robots flying.
 import { chromium } from 'playwright-core';
 import fs from 'fs';
 import path from 'path';
@@ -40,14 +42,87 @@ const measure = async (label, ms, during) => {
   const mean = (a) => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
   const row = {
     state: label, fps: Math.round(d.length / (ms / 1000)), median: +d[d.length >> 1].toFixed(1), p95: +d[Math.floor(d.length * 0.95)].toFixed(1), max: Math.round(d.at(-1)),
-    predMs: +mean(r.pred).toFixed(1), predSteps: Math.round(mean(r.steps)), ...(await page.evaluate(() => { const a = window.app, p = a.aim ? a.aimPred : a.coastPred; return { ships: a.game.ships.map((s) => s.id + (s.auto ? 'r' : '') + (a.world.body(s.id)?.attach ? 'd' : 'f')).join(' '), pilot: a.game.pilot, aiming: !!a.aim, selected: a.selected, pathSamples: p ? p.steps.length : 0, restarts: a.coastFollow.restarts + a.aimFollow.restarts }; })),
+    predMs: +mean(r.pred).toFixed(1), predSteps: Math.round(mean(r.steps)), ...(await page.evaluate(() => { const a = window.app, p = a.editing ? a.aimPred : a.coastPred; return { ships: a.game.ships.map((s) => s.id + (s.auto ? 'r' : '') + (a.world.body(s.id)?.attach ? 'd' : 'f')).join(' '), pilot: a.game.pilot, aiming: !!a.editing, selected: a.selected, pathSamples: p ? p.steps.length : 0, restarts: a.coastFollow.restarts + a.aimFollow.restarts }; })),
   };
   results.push(row);
   console.log(`${label.padEnd(24)} ${String(row.fps).padStart(3)} fps  median ${row.median} ms  p95 ${row.p95}  max ${row.max}  pred ${row.predMs} ms / ${row.predSteps} steps  [ships ${row.ships} pilot ${row.pilot} sel ${row.selected}${row.aiming ? ' aiming' : ''}, path ${row.pathSamples} samples, restarts ${row.restarts}]`);
 };
 
+if (await page.evaluate(() => window.app.settings.lab?.editor === 'draft')) {
+  await experiments();
+  console.log('JSON ' + JSON.stringify({ rate, results }));
+  await browser.close();
+  process.exit(0);
+}
+
+async function experiments() {
+  const plan = (l) => page.evaluate((l) => {
+    const a = window.app;
+    if (!a.startDraft(a.game.pilot)) throw new Error('no draft');
+    a.editDraft((d) => { d.target = l.target; });
+    a.setDraftBurn({ x: Math.cos(l.ang) * l.dv, y: Math.sin(l.ang) * l.dv });
+  }, l);
+  const ready = () => page.waitForFunction(() => window.app.draftReady);
+  const launch = async () => { await ready(); await page.getByRole('button', { name: 'Launch' }).click(); };
+  await page.evaluate(() => window.app.fitView(window.app.built.startExtent));
+  // 1. The finger moves the burn every frame.
+  await plan({ target: 1000, ang: 0.8, dv: 5 });
+  const x = 195, y = 640;
+  const wiggle = (ms) => async () => {
+    const t0 = Date.now();
+    for (let i = 0; Date.now() - t0 < ms; i++) { await page.mouse.move(x + 40 * Math.sin(i / 5), y + 30 * Math.sin(i / 7)); await page.waitForTimeout(16); }
+  };
+  await page.mouse.move(x, y); await page.mouse.down();
+  await measure('editing, finger moving', 3000, wiggle(3000));
+  await page.mouse.up();
+  // 2. A later burn: its handle slid along the path, then its burn dragged.
+  if (await page.evaluate(() => window.app.settings.lab.nodes > 0)) {
+    await page.evaluate(() => { const a = window.app; a.setDraftBurn({ x: 3, y: 3 }); a.setNode(a.world.step + 1200); a.setDraftBurn({ x: 1, y: 1 }); });
+    await ready();
+    await page.waitForFunction(() => window.app.draftBase && window.app.nodeScreen());
+    const [hx, hy] = await page.evaluate(() => window.app.nodeScreen());
+    await page.mouse.move(hx, hy); await page.mouse.down();
+    await measure('sliding the later burn', 3000, async () => {
+      const t0 = Date.now();
+      for (let i = 0; Date.now() - t0 < 3000; i++) { await page.mouse.move(hx + 50 * Math.sin(i / 9), hy + 50 * Math.sin(i / 9)); await page.waitForTimeout(16); }
+    });
+    await page.mouse.up();
+    await page.mouse.move(x, y); await page.mouse.down();
+    await measure('changing the later burn', 3000, wiggle(3000));
+    await page.mouse.up();
+  }
+  await page.keyboard.press('Escape');
+  // 3. In flight, at the ordinary pace and fast.
+  await plan({ target: 1000, ang: 0.8, dv: 5 });
+  await launch();
+  await measure('flying', 3000);
+  await page.evaluate(() => { const a = window.app; const t = () => { if (!a.failed) a.fast = true; requestAnimationFrame(t); }; if (a.settings.rules.fuelLoads) return; t(); });
+  await measure('fast coast', 3000);
+  if (!(await page.evaluate(() => window.app.settings.rules.fuelLoads))) return;
+  // 4. Two measured trips teach the rich loop: its study, a slice a frame, then robots on it.
+  await page.evaluate(() => {
+    const a = window.app, S = () => a.session;
+    a.load();
+    for (const l of [{ target: 1001, wait: 21, ang: 5.45415391248228, dv: 1.2599999999999998, steps: 2716 }, { target: 3, wait: 0, ang: 4.747295565424576, dv: 1.75, steps: 4880 }]) {
+      S().advance(l.wait * 120);
+      const step = a.world.step;
+      S().commitAction({ kind: 'course', ship: 100, inputs: [{ kind: 'target', ship: 100, step, target: l.target, lock: true }, { kind: 'burn', ship: 100, step, dx: Math.cos(l.ang), dy: Math.sin(l.ang), dv: l.dv, accel: 40 }] });
+      S().advance(l.steps + (l.target === 3 ? 1 : 240));
+    }
+  });
+  await page.waitForFunction(() => window.app.game.loops.some((l) => l.usedAt < 0));
+  await measure('studying a loop', 9000);
+  // It must be done before it is due, or the rest is worked off in one frame.
+  await page.waitForFunction(() => { const a = window.app, l = a.game.loops[0]; if (l.res && !window.studied) window.studied = a.world.step; return l.usedAt >= 0; }, null, { timeout: 60000 });
+  await measure('the study comes in', 1000);
+  console.log('   study done:', await page.evaluate(() => JSON.stringify(window.app.game.loops.map((l) => ({ ready: !!l.res, used: l.usedAt >= 0, now: window.app.world.step, due: l.due, doneAt: window.studied })))));
+  await page.waitForFunction(() => { const a = window.app; for (let n = 0; n < 600 && !a.game.ships.some((s) => s.fly && !a.world.body(s.id)?.attach); n++) a.session.advance(1); return a.game.ships.some((s) => s.fly); }, null, { timeout: 120000 });
+  await measure('robots flying', 3000);
+}
+
 // 1. Aiming from the start pad, finger moving every frame: a new long preview each frame.
 const [x, y] = await page.evaluate(() => window.app.bodyScreen(window.app.game.pilot));
+await page.evaluate(() => { window.app.selected = window.app.game.pilot; }); // (with "tap first" a drag aims only the selected robot)
 await page.mouse.move(x, y);
 await page.mouse.down();
 await page.mouse.move(x - 20, y + 100, { steps: 3 });

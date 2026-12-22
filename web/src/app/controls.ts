@@ -86,7 +86,7 @@ export class Controls {
     const loads = !!on && a.settings.rules.fuelLoads && atHome && !d && !!s;
     const goal = s ? a.rules.fuelGoal(s) : 0;
     const show: Record<Name, boolean> = {
-      edit: !!on && !d && !a.failed && !a.rewinding && a.selected >= 0 && a.canAim(a.selected),
+      edit: !!on && !d && !a.failed && !a.rewinding && a.editable() >= 0,
       launch: !!d, cancel: !!d, which: !!d?.node, drop: !!d?.node,
       again: !!X?.oneShip && !d && (!!a.failed || !atHome || a.game.deposits.every((q) => q.ore <= 1e-9)),
       fast: !!on && (X?.fastCoast ?? 0) > 0 && !d && !a.failed && (!me?.attach || a.game.courses.some((c) => c.ship === me.id)),

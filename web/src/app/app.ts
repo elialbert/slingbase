@@ -694,6 +694,12 @@ export class App {
     return true;
   }
 
+  /** The robot the edit button plans for: the one selected, or else the player's own; -1 when it can't be aimed. */
+  editable(): number {
+    const id = this.selected >= 0 && this.canAim(this.selected) ? this.selected : this.game.pilot;
+    return this.canAim(id) ? id : -1;
+  }
+
   /** Changes the draft; what is on screen for the version before can no longer be launched. */
   editDraft(f: (d: Draft) => void) {
     const d = this.draft;

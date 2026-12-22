@@ -26,7 +26,8 @@ canvas#c { position: fixed; inset: 0; width: 100vw; height: 100vh; display: bloc
 #controls .launch { min-width: 68px; height: 68px; border-radius: 34px; border-width: 2px; border-color: #dcebff; }
 #controls .launch[aria-disabled='true'] { opacity: 0.35; border-style: dashed; cursor: default; }
 #controls .fast[aria-pressed='true'] { background: #dcebff; color: #0a0f1c; }
-#controls .again.call { min-width: 68px; height: 68px; border-radius: 34px; border: 2px solid #ffb347; color: #ffb347; }
+/* After a failure it is the thing to press: down where the thumb is. */
+#controls .again.call { position: fixed; bottom: calc(18px + env(safe-area-inset-bottom)); right: calc(16px + env(safe-area-inset-right)); min-width: 68px; height: 68px; border-radius: 34px; border: 2px solid #ffb347; color: #ffb347; }
 #controls .load { grid-auto-flow: column; gap: 9px; padding: 0 16px; font: 600 16px ui-sans-serif, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 #controls .load .fuel { color: #5cc7ff; }
 #controls .load .cargo { color: #ffc759; }

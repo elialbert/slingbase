@@ -75,8 +75,12 @@ export function experimentSettings(name?: string): Settings {
   R.tank = 50;
   R.bayUnits = 35;
   // Measured over 15 min on the rich loop: a robot allowed 6 Δv of launch nudge finds only loops it can't
-  // afford; held to 3 the fleet brings home 394 worth (the near loop: 100).
+  // afford; held to 3 the fleet brings home 394 worth (the near loop: 145).
   R.launchAdjust = 3;
+  // A loop's study is about 1.7 s of work on a desktop, four times that on a slow phone: 40 s at 7 ms a frame
+  // covers it twice over. Whatever is left when it is due is done in one go, a freeze.
+  R.loopLatency = 4800;
+  s.tuning.planBudgetMs = 7;
   s.params.nearOre = 200;
   s.params.richOre = 200;
   return s;

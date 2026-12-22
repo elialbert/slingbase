@@ -96,7 +96,7 @@ const launch = () => {
 };
 const cancel = () => { if (app.draft) { app.cancelDraft(); alog.aimed(aimed, false, []); } };
 const again = () => { if (!(LAB.retry && app.retry())) restart(); };
-const edit = () => { if (app.selected >= 0 && app.startDraft(app.selected)) editing(); };
+const edit = () => { const id = app.editable(); if (id >= 0 && app.startDraft(id)) editing(); };
 const controls = new Controls(app, { edit, launch, cancel, again, rewind: (on) => { if (!on || LAB.rewind) { app.cancelDraft(); app.rewinding = on; } } });
 
 /** Keys for the draft editor: arrows turn and size the burn, [ ] slide the later one, T goes through the targets. */
