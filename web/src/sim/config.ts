@@ -26,6 +26,14 @@ export interface Config {
   /** Fastest arrival a ship may dock from, as speed beyond what the target's own gravity adds
    *  (√(v² − v_esc²) at the ship's distance), u/s. Heavier targets accept faster raw arrivals. */
   dockSpeed: number;
+  /**
+   * A rock's ring grows as the ship slows: by this fraction of its radius for a ship at rest beside
+   * it, shrinking evenly to nothing at `slowCatchSpeed` (relative speed, u/s). A ship inside the
+   * grown ring that would pass outside the plain one turns onto the rock, paid from its tank.
+   * Bases are not affected. 0 = off.
+   */
+  slowCatch: number;
+  slowCatchSpeed: number;
   /** Docking brake thrust, u/s². The brake starts just early enough to stop at the target. */
   dockAccel: number;
   /** Relative speed at which a braking ship latches on, u/s. */
@@ -58,6 +66,8 @@ export function defaultConfig(): Config {
     captureFactor: 4,
     captureMin: 3,
     dockSpeed: 8,
+    slowCatch: 0,
+    slowCatchSpeed: 20,
     dockAccel: 10,
     dockSettle: 0.3,
     landSpeed: 1.5,

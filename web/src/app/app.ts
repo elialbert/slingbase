@@ -13,6 +13,10 @@ import { ForecastRunner } from './runner';
 import { AttachMode, Kind, type Body, type Input, type SimEvent } from '../sim/world';
 import { Trails } from './trails';
 import { thrustCurve, type Settings } from './tuning';
+import { findTethers, type Tether } from './tether';
+import { snapGen, type Snap } from './snap';
+import { findCrossings, findGhosts, makeRibbon, pathAt, ribbonHalfWidth, secFrom, verdictShows, type Crossing, type Ghost, type Ribbon } from './shift';
+import { ARCADE_LOOK } from './arcadelook';
 
 export const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64];
 /** Skip to launch: wall time spent stepping per frame, ms (keeps the page responsive). */
@@ -20,6 +24,26 @@ const SKIP_FRAME_MS = 12;
 /** Skip to launch: give up after this many game seconds. */
 const SKIP_MAX = 1800;
 export const STEPS_PER_SEC = 120;
+/** A pass by the body a robot is leaving counts only after this many seconds of its path (readouts, tethers). */
+const LEAVE_SEC = 4;
+/** Tethers: a newcomer must beat an incumbent's miss ratio by this fraction to replace it (no flicker). */
+const TETHER_MARGIN = 0.15;
+/** Coasting tethers are rebuilt at most this often, real seconds (the coast path moves every frame). */
+const COAST_TETHER_SEC = 0.25;
+/** The snap search starts over once the finger has moved this many px from where it started. */
+const SNAP_STILL_PX = 2;
+/** Shift view: ghosts in the ribbon are worked out again at most this often, real seconds (the aim path changes every step). */
+const GHOST_SEC = 0.05;
+/** Shift view without a worker: once the aim path is whole, it gets this share of the aim budget; the ribbon's side paths the rest. */
+const CENTRE_SHARE = 0.6;
+/** The ribbon's side paths sample this many times more coarsely than the aim path. */
+const SIDE_EVERY = 2;
+/** The coasting ribbon's side paths are made again every this many steps. */
+const COAST_RIBBON_STEPS = 120;
+/** Most crossings (streak pieces with a body's ghost) at once. */
+const CROSS_MAX = 16;
+/** The shift view sizes the aim slice to fit this frame (ms, 60 Hz) times this share, but no less than AIM_MIN_MS (App.aimBudget). */
+const FRAME_MS = 1000 / 60, FRAME_SHARE = 0.7, AIM_MIN_MS = 3;
 
 export interface Aim {
   ship: number;
@@ -29,6 +53,19 @@ export interface Aim {
   dvx: number; dvy: number;
   /** Candidate input shown by the current preview (null if below the dead zone). */
   candidate: Input | null;
+  /** Snapped to a catch (ARCADE_APP.snap): while set, it is the burn shown and the one a release commits. */
+  snap?: AimSnap | null;
+}
+
+export interface AimSnap {
+  dvx: number; dvy: number;
+  /** The screen point that maps to this burn: the snap holds while the finger stays near it. */
+  x: number; y: number;
+  /** The body it docks with. */
+  body: number;
+  candidate: Input;
+  /** The world it was made for (step, revision, inputs): it lapses if that changes. */
+  key: string;
 }
 
 export interface Ease {
@@ -100,12 +137,40 @@ export class App {
   aimReadouts: Readout[] = [];
   coastPred: Prediction | null = null;
   coastReadouts: Readout[] = [];
+  /** Nearest misses on the aim's and the coasting robot's paths (tether.ts), best first. */
+  aimTethers: Tether[] = [];
+  coastTethers: Tether[] = [];
+  private aimTetherV = -1;
+  /**
+   * The shift view (docs/core-loop.md, Part 1.5; shift.ts): the ribbon between the aim's two side
+   * paths, the ghosts in it, how far the view is eased in (0..1), and how far ahead it looks (steps).
+   */
+  ribbon: Ribbon | null = null;
+  aimGhosts: Ghost[] = [];
+  /** Where the aim path crosses each body's orbit (shift.ts findCrossings), with the ghosts' cadence. */
+  aimCrossings: Crossing[] = [];
+  shiftK = 0;
+  /** The shift view's ribbon, ghosts and crossings are of the selected robot in flight (not an aim). */
+  shiftCoast = false;
+  shiftSteps = 0;
+  private ribbonV = '';
+  private ghostV = '';
+  private ghostAt = -1e9;
+  private coastTetherFrom: unknown = null;
+  private coastTetherAt = -1e9;
+  /** The snap search under way (snap.ts), for the finger near where it started. */
+  private snapJob: { aim: Aim; x: number; y: number; key: string; gen: Generator<void, Snap | null>; fs: Forecast[] } | null = null;
+  /** Where a search came back empty: no new one until the finger moves. */
+  private snapDone: { aim: Aim; x: number; y: number; key: string } | null = null;
   /** Previews that follow the world forward instead of being recomputed (see follow.ts). */
   /** Forecast worker (Phase 4): new previews fill there; null without workers or with `?noworker`. */
   runner = ForecastRunner.make();
   // The aim path stays on this thread: it is redrawn as the finger moves, a budgeted slice a frame (see updatePredictions).
   aimFollow = new Follower();
   coastFollow = new Follower(this.runner, 'coast');
+  /** The shift view's side paths (the finger moved ribbonPx either way across the drag): in the worker when there is one. */
+  ribbonL = new Follower(this.runner, 'ribbonL');
+  ribbonR = new Follower(this.runner, 'ribbonR');
   private aimVersion = -1;
   private coastVersion = -1;
   private coastTgt = -1;
@@ -118,9 +183,12 @@ export class App {
 
   /** Events from live steps this frame (for sound/toasts). */
   frameEvents: SimEvent[] = [];
-  listeners: { onEvents?: (ev: SimEvent[]) => void; onReset?: () => void; onToast?: (t: string, kind?: string) => void } = {};
+  listeners: { onEvents?: (ev: SimEvent[]) => void; onReset?: () => void; onToast?: (t: string, kind?: string) => void; onSnap?: () => void } = {};
   predMs = 0;
   frameMs = 0;
+  /** Drawing's ms a frame (smoothed; the renderer sets it) and the rest of a tick besides previews. */
+  drawMs = 0;
+  restMs = 0;
   /** Real steps (engine + rules) this frame, and their ms. */
   simSteps = 0;
   simMs = 0;
@@ -153,8 +221,12 @@ export class App {
     this.aim = null;
     this.aimPred = null;
     this.coastPred = null;
+    this.aimTethers = []; this.coastTethers = [];
+    this.snapJob = null; this.snapDone = null;
     this.aimFollow.clear();
     this.coastFollow.clear();
+    this.clearRibbon();
+    this.shiftK = 0;
     this.sysPred = null;
     this.frame = -1;
     this.ease = null;
@@ -230,6 +302,10 @@ export class App {
       this.alpha = 1;
     }
     this.easeDocks(realDt);
+    // The shift view eases in on aim start and out on release (a display fade; the sim doesn't see it).
+    const want = this.aim && this.settings.arcade?.shift ? 1 : 0;
+    const es = ARCADE_LOOK.shift.easeSec;
+    this.shiftK = es > 0 ? Math.max(0, Math.min(1, this.shiftK + Math.sign(want - this.shiftK) * realDt / es)) : want;
     if (this.session.revision !== this.lastRevision) {
       this.lastRevision = this.session.revision;
       this.sysAt = -1e9;
@@ -245,6 +321,19 @@ export class App {
     this.updatePredictions();
     if (this.frameEvents.length) this.listeners.onEvents?.(this.frameEvents);
     this.frameMs = performance.now() - t0;
+    this.restMs = this.restMs * 0.9 + Math.max(0, this.frameMs - this.predFrameMs) * 0.1;
+  }
+
+  /**
+   * The aim's prediction slice this frame, ms. With the shift view on, drawing costs more, so the slice
+   * is what a 60 Hz frame leaves after drawing and the rest of the tick (never more than aimBudgetMs,
+   * never under AIM_MIN_MS): the preview fills in a little slower on a slow device instead of the
+   * frame rate dropping. With the view off it is aimBudgetMs as before.
+   */
+  aimBudget(): number {
+    const T = this.t;
+    if (!this.settings.arcade?.shift) return T.aimBudgetMs;
+    return Math.min(T.aimBudgetMs, Math.max(AIM_MIN_MS, FRAME_MS * FRAME_SHARE - this.drawMs - this.restMs));
   }
 
   private capturePrev() {
@@ -480,6 +569,24 @@ export class App {
     return b.attach ? b.attach.host : b.departing;
   }
 
+  /**
+   * The body a ship's current trip started from: its host while docked, else
+   * where the flight in progress launched. (Not homeOf, which is the body
+   * it's parked on or still leaving.)
+   */
+  tripStart(ship: number): number {
+    const b = this.world.body(ship);
+    if (!b) return -1;
+    if (b.attach && b.attach.mode !== AttachMode.Crash) return b.attach.host;
+    return this.rules.ship(this.game, ship)?.rec?.from ?? -1;
+  }
+
+  /** True when the predicted path ends caught by the body it left: a shot that goes nowhere (a dud). */
+  fallsBack(ship: number, readouts: Readout[]): boolean {
+    const home = this.tripStart(ship);
+    return home >= 0 && readouts.some((r) => r.kind === 'dock' && r.body === home);
+  }
+
   drawRadius(b: Body): number {
     const role = this.look(b.id).role;
     const T = this.t;
@@ -556,13 +663,60 @@ export class App {
     return this.dragToDv(a.x - a.sx, a.y - a.sy);
   }
 
+  /**
+   * The finger position (CSS px) that maps to burn (dvx, dvy) for this aim: dragToDv inverted.
+   * Null for a burn past the drag's maximum.
+   */
+  dvToScreen(a: Aim, dvx: number, dvy: number): [number, number] | null {
+    const T = this.t;
+    const mag = Math.hypot(dvx, dvy);
+    if (!(mag > 0) || mag > T.maxDv) return null;
+    const len = T.deadZone + Math.pow(mag / T.maxDv, 1 / T.exponent) * T.fullScale;
+    const s = T.thrustStyle === 'slingshot' ? -1 : 1;
+    return [a.sx + (dvx / mag) * s * len, a.sy - (dvy / mag) * s * len];
+  }
+
+  /**
+   * The snap's reach in Δv (docs/core-loop.md: snapDv): `snapPx` through the thrust curve at the
+   * finger's drag length, whichever way is steeper: along the drag (the curve's slope) or across it
+   * (turning the burn). So the snap radius is about the same size under the finger at any drag.
+   */
+  snapDv(a: Aim): number {
+    const T = this.t, A = this.settings.arcade;
+    if (!A) return 0;
+    const len = Math.hypot(a.x - a.sx, a.y - a.sy);
+    if (!(len > T.deadZone)) return 0;
+    const u = (len - T.deadZone) / T.fullScale;
+    const along = u < 1 ? T.maxDv * T.exponent * Math.pow(u, T.exponent - 1) / T.fullScale : 0;
+    const across = (T.maxDv * thrustCurve(T, len)) / len;
+    return A.snapPx * Math.max(along, across);
+  }
+
+  /** What a snap was made for: it lapses when the world steps or an input is committed. */
+  private snapKey(): string { return `${this.world.step}:${this.session.revision}:${this.session.log.length}`; }
+
+  /** Drops the aim's snap once the finger leaves it (snapHoldPx), the aim is cancelled, or the world moved on. */
+  private holdSnap(a: Aim, fdx: number, fdy: number) {
+    const s = a.snap, A = this.settings.arcade;
+    if (!s) return;
+    if (!A?.snap || (fdx === 0 && fdy === 0) || s.key !== this.snapKey() || Math.hypot(a.x - s.x, a.y - s.y) > A.snapHoldPx) a.snap = null;
+  }
+
   releaseAim() {
     const a = this.aim;
     this.aim = null;
     this.aimPred = null;
+    this.snapJob = null; this.snapDone = null;
+    this.clearRibbon();
     if (!a) return false;
     // Judge the release where the finger actually lifted, not the last frame's preview.
     const [dvx, dvy] = this.aimDv(a);
+    // Snapped (and the finger still holds it): commit exactly the burn that was previewed.
+    this.holdSnap(a, dvx, dvy);
+    if (a.snap) {
+      this.session.commitInput(a.snap.candidate);
+      return true;
+    }
     const c = this.makeCandidate(a.ship, dvx, dvy);
     if (!c) return false;
     this.session.commitInput(c);
@@ -645,38 +799,57 @@ export class App {
     const every = Math.max(1, Math.round(T.sampleEvery));
     const t0 = performance.now();
     // Previews get a slice of each frame (a bigger one while aiming); a long one fills in over a few frames.
-    const until = t0 + (this.aim ? T.aimBudgetMs : T.predictBudgetMs);
+    const budget = this.aim ? this.aimBudget() : T.predictBudgetMs;
+    const until = t0 + budget;
     const more = () => performance.now() < until;
     let steps = 0;
-    // Aim preview: rebuilt only when the finger (or the world) moves; time usually stops while aiming.
+    // Aim preview: rebuilt when the finger moves, or the world steps (time runs slow while aiming).
     if (this.aim) {
       const a = this.aim;
-      const [dvx, dvy] = this.aimDv(a);
+      const [fdx, fdy] = this.aimDv(a);
+      this.holdSnap(a, fdx, fdy);
+      // Snapped: the aim is the catching burn, not the finger's.
+      const [dvx, dvy] = a.snap ? [a.snap.dvx, a.snap.dvy] : [fdx, fdy];
       a.dvx = dvx; a.dvy = dvy;
-      a.candidate = this.makeCandidate(a.ship, dvx, dvy);
+      a.candidate = a.snap ? a.snap.candidate : this.makeCandidate(a.ship, dvx, dvy);
+      const cand = a.candidate;
       const horizon = this.horizonFor(a.ship, dvx, dvy);
-      const akey = `${a.ship}:${this.world.step}:${dvx}:${dvy}:${this.session.revision}:${this.session.log.length}`;
+      const akey = this.aimKey(a.ship, dvx, dvy);
       const tgt = this.targetOf(a.ship);
-      // With the clock running the key changes every step: then finish each preview at once.
-      const moving = !this.paused && this.speed * T.aimTimeScale > 0;
-      this.aimPred = this.aimFollow.update(this.world, akey, horizon, () => {
-        const extra = this.session.futureInputs().filter((i) => i.step >= this.world.step && i.kind !== 'spawn');
-        if (a.candidate) extra.push(a.candidate);
-        const track = [a.ship];
-        if (tgt >= 0) track.push(tgt);
-        // The home body too, so the renderer can tuck a launch aimed through it behind it.
-        const home = this.homeOf(a.ship);
-        if (home >= 0 && home !== tgt) track.push(home);
-        return new Forecast(this.world, extra, every, track, true, T.stopAtDock ? a.ship : -1);
-      }, moving ? () => true : more, true, true);
+      const A = this.settings.arcade;
+      const shift = !!A?.shift;
+      if (shift) this.shiftSteps = Math.min(horizon, Math.round(A!.shiftMaxSec * STEPS_PER_SEC));
+      // With the clock running (slow time) the key changes every step. The aim path is never made to
+      // finish at once: the last whole one stays up while the next fills in the budget (follow.ts `finish`).
+      // On the main thread, once a whole path is up, the ribbon's side paths get a share of the budget.
+      const sidesHere = shift && !this.runner?.ok && this.aimFollow.complete;
+      const until2 = t0 + budget * CENTRE_SHARE;
+      const centreMore = sidesHere ? () => performance.now() < until2 : more;
+      this.aimPred = this.aimFollow.update(this.world, akey, horizon, () => this.aimForecast(a.ship, cand), centreMore, true, true);
       steps += this.aimFollow.lastSteps;
       if (this.aimFollow.version !== this.aimVersion) {
         this.aimVersion = this.aimFollow.version;
         this.aimReadouts = this.aimPred ? this.readouts(this.aimPred, a.ship, tgt) : [];
       }
+      // Tethers once per whole path, never from one still filling in.
+      if (this.aimFollow.complete && this.aimTetherV !== this.aimVersion) {
+        this.aimTetherV = this.aimVersion;
+        this.aimTethers = this.tethersFor(this.aimPred, a.ship, this.aimReadouts, this.aimTethers);
+      }
+      if (shift) {
+        steps += this.updateRibbon(a.ship, this.sideBurns(a), this.aimReadouts, horizon, more, (x, y) => this.aimKey(a.ship, x, y));
+        this.updateGhosts(a.ship, this.aimPred, this.aimReadouts, this.aimVersion);
+      } else this.clearRibbon();
+      this.shiftCoast = false;
+      // The snap search gets what is left of the aim's budget, once the finger's own path is whole
+      // (only with the clock stopped: a snap lapses when the world steps).
+      const moving = !this.paused && this.speed * T.aimTimeScale > 0;
+      steps += this.snapWork(a, fdx, fdy, akey, tgt, moving ? () => false : more);
     } else {
       this.aimFollow.clear();
       this.aimPred = null;
+      this.aimTethers = [];
+      this.snapJob = null; this.snapDone = null;
     }
     // Coast preview of the selection: follows the world forward, a few steps a frame.
     const sel = this.selected;
@@ -704,11 +877,34 @@ export class App {
         this.coastVersion = this.coastFollow.version;
         this.coastTgt = tgt;
         this.coastReadouts = ship && this.coastPred ? this.readouts(this.coastPred, sel, tgt) : [];
+        // The coast path is followed forward every frame: its tethers are rebuilt for a new path, or now and then.
+        const from = this.coastFollow.forecast;
+        if (!ship || !this.coastPred || !this.settings.arcade?.tether) this.coastTethers = [];
+        else if (this.coastFollow.complete && (from !== this.coastTetherFrom || this.realTime - this.coastTetherAt >= COAST_TETHER_SEC)) {
+          this.coastTetherFrom = from;
+          this.coastTetherAt = this.realTime;
+          this.coastTethers = this.tethersFor(this.coastPred, sel, this.coastReadouts, this.coastTethers, false);
+        }
       }
+      // A selected robot in flight keeps the shift view's ribbon, ghosts and crossings (ArcadeApp.coastRibbon):
+      // the ribbon is what a small sideways nudge now would reach.
+      const A = this.settings.arcade;
+      const sides = A?.shift && ship && !b.attach && this.coastPred ? this.coastSides(b) : null;
+      if (sides) {
+        this.shiftCoast = true;
+        this.shiftSteps = Math.min(horizon, Math.round(A!.shiftMaxSec * STEPS_PER_SEC));
+        // Side paths start from now, so they are made again now and then, not every step.
+        const slot = Math.floor(this.world.step / COAST_RIBBON_STEPS);
+        steps += this.updateCoastRibbon(sel, sides, horizon, more, `${sel}:${slot}:${this.session.revision}:${this.session.log.length}`);
+        if (this.coastFollow.complete) this.updateGhosts(sel, this.coastPred, this.coastReadouts, this.coastVersion * 4096 + (slot % 4096));
+      } else { this.shiftCoast = false; this.clearRibbon(); }
     } else if (!b) {
+      this.shiftCoast = false;
+      if (!this.aim) this.clearRibbon();
       this.coastFollow.clear();
       this.coastPred = null;
       this.coastReadouts = [];
+      this.coastTethers = [];
     }
     // System futures: rail bodies follow a formula, so their futures are computed, not simulated.
     if (T.showFutures && (this.realTime - this.sysAt > 0.5 || !this.sysPred)) {
@@ -718,6 +914,260 @@ export class App {
     this.predSteps = steps;
     this.predFrameMs = performance.now() - t0;
     this.predMs = this.predMs * 0.9 + this.predFrameMs * 0.1;
+  }
+
+  private aimKey(ship: number, dvx: number, dvy: number): string {
+    return `${ship}:${this.world.step}:${dvx}:${dvy}:${this.session.revision}:${this.session.log.length}`;
+  }
+
+  /** A fresh aim preview for `ship` with burn `cand` (null: none): the aim path and every snap trial are made here. */
+  private aimForecast(ship: number, cand: Input | null): Forecast {
+    const T = this.t;
+    const extra = this.session.futureInputs().filter((i) => i.step >= this.world.step && i.kind !== 'spawn');
+    if (cand) extra.push(cand);
+    const tgt = this.targetOf(ship);
+    const track = [ship];
+    if (tgt >= 0) track.push(tgt);
+    // The home body too, so the renderer can tuck a launch aimed through it behind it.
+    const home = this.homeOf(ship);
+    if (home >= 0 && home !== tgt) track.push(home);
+    return new Forecast(this.world, extra, Math.max(1, Math.round(T.sampleEvery)), track, true, T.stopAtDock ? ship : -1);
+  }
+
+  /**
+   * Miss tethers on a path (tether.ts), or none: knobs off, or a dud (it falls back home). The
+   * snap needs them even when they aren't drawn; then only the best one is kept.
+   */
+  private tethersFor(p: Prediction | null, ship: number, readouts: Readout[], prev: Tether[], aim = true): Tether[] {
+    const A = this.settings.arcade;
+    // Tether lines show while coasting; while aiming, only without the shift view (its ghosts replace them).
+    const drawn = !!A?.tether && !(aim && A.shift);
+    if (!p || !A || (!drawn && !(A.snap && aim)) || this.fallsBack(ship, readouts)) return [];
+    // Coasting onto a catch: the robot is spoken for, so no other body is offered.
+    if (!aim && readouts.some((r) => r.kind === 'dock')) return [];
+    let end = Infinity;
+    const skip: number[] = [];
+    for (const r of readouts) if (r.kind === 'dock' || r.kind === 'collision') { end = Math.min(end, r.step); skip.push(r.body); }
+    const max = Math.max(drawn ? A.tetherMax : 0, A.snap && aim ? 1 : 0);
+    return findTethers(p, this.world, ship, { reach: aim ? A.tetherReach : A.tetherCoastReach, max, leave: this.homeOf(ship), leaveSteps: LEAVE_SEC * STEPS_PER_SEC, end, skip, prev, margin: TETHER_MARGIN });
+  }
+
+  /**
+   * The finger's burn moved `ribbonPx` either way across the drag: the ribbon's side burns. None for
+   * no burn (a zero drag, or over the robot), or a burn over what the tank holds.
+   */
+  sideBurns(a: Aim): [[number, number], [number, number]] | null {
+    const A = this.settings.arcade;
+    const b = this.world.body(a.ship);
+    if (!A || !b || !(A.ribbonPx > 0)) return null;
+    const [dvx, dvy] = this.aimDv(a);
+    const dv = Math.hypot(dvx, dvy);
+    if (!(dv > 0) || dv > b.fuel) return null;
+    const dx = a.x - a.sx, dy = a.y - a.sy, len = Math.hypot(dx, dy);
+    if (!(len > 0)) return null;
+    const nx = (-dy / len) * A.ribbonPx, ny = (dx / len) * A.ribbonPx;
+    return [this.dragToDv(dx + nx, dy + ny), this.dragToDv(dx - nx, dy - ny)];
+  }
+
+  /** The coasting ribbon's side burns: coastRibbonDv either way across the robot's motion (relative to the star). None when it is 0. */
+  private coastSides(b: Body): [[number, number], [number, number]] | null {
+    const dv = this.settings.arcade?.coastRibbonDv ?? 0;
+    const p = primaryOf(this.world);
+    const vx = b.vx - p.vx, vy = b.vy - p.vy, v = Math.hypot(vx, vy);
+    if (!(dv > 0) || !(v > 0) || dv > b.fuel) return null;
+    const nx = (-vy / v) * dv, ny = (vx / v) * dv;
+    return [[nx, ny], [-nx, -ny]];
+  }
+
+  /**
+   * The coasting ribbon. Its side paths are what-ifs (a nudge that is never made), so they can't be
+   * followed against the real world as the aim's are: each pair is run from scratch, a slice a frame
+   * in the previews' budget, and shown when both are whole; the one shown stays until the next is.
+   * Returns the engine steps run.
+   */
+  private updateCoastRibbon(ship: number, sides: [[number, number], [number, number]], horizon: number, more: () => boolean, key: string): number {
+    const T = this.t;
+    let job = this.coastSide;
+    if (!job || (job.done && job.key !== key)) {
+      const every = Math.max(1, Math.round(T.sampleEvery)) * SIDE_EVERY;
+      const base = this.session.futureInputs().filter((x) => x.step >= this.world.step && x.kind !== 'spawn');
+      const f = sides.map(([dvx, dvy]) => {
+        const c = this.makeCandidate(ship, dvx, dvy);
+        return new Forecast(this.world, c ? [...base, c] : base, every, [ship], false, T.stopAtDock ? ship : -1);
+      });
+      this.ribbonL.clear(); this.ribbonR.clear();
+      job = this.coastSide = { key, f, target: this.world.step + horizon, done: false };
+    }
+    if (job.done) return 0;
+    let steps = 0;
+    for (const f of job.f) {
+      while (!f.stopped && f.head < job.target) {
+        if (!more()) return steps;
+        steps += f.extend(job.target, 64);
+      }
+    }
+    job.done = true;
+    let end = Infinity;
+    for (const r of this.coastReadouts) if (r.kind === 'dock' || r.kind === 'collision') end = Math.min(end, r.step);
+    this.ribbon = makeRibbon(job.f[0].prediction(), job.f[1].prediction(), ship, end);
+    this.ribbonV = `c:${key}`;
+    return steps;
+  }
+  private coastSide: { key: string; f: Forecast[]; target: number; done: boolean } | null = null;
+
+  /** The ribbon's side paths: followed like the aim path, coarser, in the worker if there is one. Returns main-thread steps. */
+  private updateRibbon(ship: number, sides: [[number, number], [number, number]] | null, readouts: Readout[], horizon: number, more: () => boolean, keyOf: (dvx: number, dvy: number) => string): number {
+    if (!sides) { this.clearRibbon(); return 0; }
+    const T = this.t;
+    const every = Math.max(1, Math.round(T.sampleEvery)) * SIDE_EVERY;
+    const fol = [this.ribbonL, this.ribbonR];
+    let steps = 0;
+    const shown: (Prediction | null)[] = [];
+    for (let i = 0; i < 2; i++) {
+      const [dvx, dvy] = sides[i];
+      const key = `${keyOf(dvx, dvy)}:${every}`;
+      shown.push(fol[i].update(this.world, key, horizon, () => {
+        const extra = this.session.futureInputs().filter((x) => x.step >= this.world.step && x.kind !== 'spawn');
+        const c = this.makeCandidate(ship, dvx, dvy);
+        if (c) extra.push(c);
+        return new Forecast(this.world, extra, every, [ship], false, T.stopAtDock ? ship : -1);
+      }, more, false, true));
+      steps += fol[i].lastSteps;
+    }
+    let end = Infinity;
+    for (const r of readouts) if (r.kind === 'dock' || r.kind === 'collision') end = Math.min(end, r.step);
+    const v = `${this.ribbonL.version}:${this.ribbonR.version}:${end}`;
+    if (v !== this.ribbonV) {
+      this.ribbonV = v;
+      this.ribbon = makeRibbon(shown[0], shown[1], ship, end);
+    }
+    return steps;
+  }
+
+  private clearRibbon() {
+    this.ribbonL.clear();
+    this.ribbonR.clear();
+    this.ribbon = null;
+    this.coastSide = null;
+    this.ribbonV = '';
+    this.aimGhosts = [];
+    this.aimCrossings = [];
+    this.ghostV = '';
+  }
+
+  /**
+   * Ghosts in the ribbon (shift.ts findGhosts): bodies inside it when the robot passes, and the body
+   * the path docks with, where it is then. Worked out again when the path or the ribbon changes, at
+   * most every GHOST_SEC.
+   */
+  private updateGhosts(ship: number, p: Prediction | null, readouts: Readout[], ver: number) {
+    const A = this.settings.arcade!;
+    if (!p) { this.aimGhosts = []; this.aimCrossings = []; return; }
+    const v = `${ship}:${ver}:${Math.round(this.zoom * 64)}:${this.ribbonV}:${A.ghostMax}:${A.dockGhost}:${A.streaks}`;
+    if (v === this.ghostV || this.realTime - this.ghostAt < GHOST_SEC) return;
+    this.ghostV = v;
+    this.ghostAt = this.realTime;
+    const rb = this.ribbon;
+    let end = Infinity;
+    const skip: number[] = [];
+    for (const r of readouts) if (r.kind === 'dock' || r.kind === 'collision') { end = Math.min(end, r.step); skip.push(r.body); }
+    const out = findGhosts(p, this.world, ship, (s) => ribbonHalfWidth(rb, s) ?? 0, { max: A.ghostMax, leave: this.homeOf(ship), leaveSteps: LEAVE_SEC * STEPS_PER_SEC, end, skip });
+    const dock = readouts.find((r) => r.kind === 'dock');
+    if (A.dockGhost && dock && !this.fallsBack(ship, readouts)) {
+      const at = pathAt(p, dock.body, Math.min(dock.step, p.steps[p.steps.length - 1]));
+      const b = this.world.body(dock.body);
+      if (at && b) out.unshift({ body: dock.body, step: dock.step, bx: at[0], by: at[1], dist: 0, cap: this.world.captureRadius(b) });
+    }
+    this.aimGhosts = out.slice(0, Math.max(0, Math.round(A.ghostMax)));
+    // Where the path crosses each body's orbit: the pieces of streak drawn ('near').
+    if (A.streaks === 'near') {
+      // The body the path docks with is a crossing like any other (added below): no special marking.
+      const reach = ARCADE_LOOK.shift.nearReachPx / Math.max(1e-9, this.zoom);
+      this.aimCrossings = findCrossings(p, this.world, ship, (s) => ribbonHalfWidth(rb, s) ?? 0, reach, { max: CROSS_MAX, leave: this.homeOf(ship), leaveSteps: LEAVE_SEC * STEPS_PER_SEC, end, skip });
+      if (dock && !this.fallsBack(ship, readouts)) {
+        const at = pathAt(p, dock.body, Math.min(dock.step, p.steps[p.steps.length - 1]));
+        const db = this.world.body(dock.body);
+        if (at && db) this.aimCrossings.unshift({ body: dock.body, step: dock.step, bx: at[0], by: at[1], hw: this.world.captureRadius(db) });
+      }
+    } else this.aimCrossings = [];
+  }
+
+  /**
+   * Whether a path-end verdict at `step` shows now (ArcadeApp.verdicts, shift.ts verdictShows). Off
+   * arcade: always.
+   */
+  verdictOn(kind: 'crash' | 'dock' | 'warn' | 'dud' | 'fuel', step: number): boolean {
+    const A = this.settings.arcade;
+    if (!A) return true;
+    return verdictShows(kind, !!this.aim, A.verdicts, secFrom(this.world.step, step), A.verdictSec);
+  }
+
+  /**
+   * The snap search (snap.ts), sliced: runs while `more()` allows and returns the engine steps it
+   * took. It starts once the finger's own path is whole and shows a tether, from the finger's burn
+   * toward the best-tethered body; it is dropped when the finger moves more than SNAP_STILL_PX, so
+   * a finger in motion never snaps. A catch within snapPx of the finger becomes the aim's snap: its
+   * verified forecast is shown as the aim path, and a release commits its burn.
+   */
+  private snapWork(a: Aim, fdx: number, fdy: number, akey: string, tgt: number, more: () => boolean): number {
+    const A = this.settings.arcade;
+    if (!A?.snap || a.snap || (fdx === 0 && fdy === 0)) { this.snapJob = null; return 0; }
+    const key = this.snapKey();
+    const far = (p: { aim: Aim; x: number; y: number; key: string }) => p.aim !== a || p.key !== key || Math.hypot(a.x - p.x, a.y - p.y) > SNAP_STILL_PX;
+    if (this.snapJob && far(this.snapJob)) this.snapJob = null;
+    if (this.snapDone && far(this.snapDone)) this.snapDone = null;
+    if (!this.snapJob) {
+      if (this.snapDone || !this.aimFollow.complete || this.aimFollow.shownKey !== akey) return 0;
+      const t = this.aimTethers[0];
+      const b = this.world.body(a.ship);
+      // A finger whose own path already docks (not back home) keeps its catch: nothing to snap to.
+      const catches = this.aimReadouts.some((r) => r.kind === 'dock') && !this.fallsBack(a.ship, this.aimReadouts);
+      if (!t || !b || catches) { this.snapDone = { aim: a, x: a.x, y: a.y, key }; return 0; }
+      const ship = a.ship;
+      const fs: Forecast[] = [];
+      this.snapJob = {
+        aim: a, x: a.x, y: a.y, key, fs,
+        gen: snapGen({
+          ship, target: t.body, leave: this.homeOf(ship), dvx: fdx, dvy: fdy, at: t.at, rx: t.rx, ry: t.ry, cap: t.cap,
+          maxDv: Math.min(this.t.maxDv, b.fuel), snapDv: this.snapDv(a), iters: A.snapIters,
+          make: (dvx, dvy) => {
+            const f = this.aimForecast(ship, this.makeCandidate(ship, dvx, dvy));
+            fs.push(f);
+            return { f, until: this.world.step + this.horizonFor(ship, dvx, dvy) };
+          },
+        }),
+      };
+    }
+    const job = this.snapJob;
+    const s0 = this.stepsIn(job);
+    let r: IteratorResult<void, Snap | null> | null = null;
+    while (more()) { r = job.gen.next(); if (r.done) break; }
+    const took = this.stepsIn(job) - s0;
+    if (!r?.done) return took;
+    this.snapJob = null;
+    const found = r.value;
+    const pt = found ? this.dvToScreen(a, found.dvx, found.dvy) : null;
+    if (!found || !pt || Math.hypot(pt[0] - a.x, pt[1] - a.y) > A.snapPx) { this.snapDone = { aim: a, x: a.x, y: a.y, key }; return took; }
+    const candidate = this.makeCandidate(a.ship, found.dvx, found.dvy);
+    if (!candidate) return took;
+    a.snap = { dvx: found.dvx, dvy: found.dvy, x: pt[0], y: pt[1], body: found.body, candidate, key };
+    a.dvx = found.dvx; a.dvy = found.dvy; a.candidate = candidate;
+    // The forecast that verified the catch is the aim path now: no second prediction of it.
+    this.aimFollow.adopt(this.aimKey(a.ship, found.dvx, found.dvy), found.f, found.until);
+    this.aimPred = this.aimFollow.shown;
+    this.aimVersion = this.aimFollow.version;
+    this.aimReadouts = this.aimPred ? this.readouts(this.aimPred, a.ship, tgt) : [];
+    this.aimTethers = this.tethersFor(this.aimPred, a.ship, this.aimReadouts, this.aimTethers);
+    this.aimTetherV = this.aimVersion;
+    this.listeners.onSnap?.();
+    return took;
+  }
+
+  /** Engine steps a snap job has run (for the perf counters). */
+  private stepsIn(job: { fs: Forecast[] }): number {
+    let n = 0;
+    for (const f of job.fs) n += f.head - f.start;
+    return n;
   }
 
   /** Closest approaches, collisions, docking and target miss distance from a prediction. */
@@ -738,7 +1188,7 @@ export class App {
     const home = sb ? (sb.attach ? sb.attach.host : sb.departing) : -1;
     for (const e of p.events) {
       if (e.type === 'closestApproach' && e.ship === ship && e.step < end && e.body !== 1) {
-        if (e.body === home && e.step - this.world.step < 4 * STEPS_PER_SEC) continue; // leaving it
+        if (e.body === home && e.step - this.world.step < LEAVE_SEC * STEPS_PER_SEC) continue; // leaving it
         const b = p.final.body(e.body);
         if (b && out.filter((r) => r.kind === 'approach').length < 3) out.push({ kind: 'approach', step: e.step, body: e.body, value: e.distance / b.radius, extra: 0 });
       }

@@ -30,6 +30,9 @@ export class Follower {
   shown: Prediction | null = null;
   /** Bumps when `shown` changes. */
   version = 0;
+  /** `shown` is a whole path (its forecast reached its horizon or stopped), and the key it was made for. */
+  complete = false;
+  shownKey = '';
   private shownFrom: Forecast | null = null;
   private shownVersion = -1;
   /** Engine steps run in the last `update` (work counter, for tests and the perf overlay). */
@@ -52,6 +55,21 @@ export class Follower {
     if (this.awaiting !== null) { this.runner?.cancel(this.channel); this.awaiting = null; }
     if (this.shown) { this.shown = null; this.version++; }
     this.shownFrom = null;
+    this.complete = false;
+    this.shownKey = '';
+  }
+
+  /**
+   * Takes over a forecast made elsewhere for `key` (the aim's snap: the prediction that verified the
+   * snapped burn), run to step `target` or stopped, and shows it at once. A later `update` with the
+   * same key follows it as if this follower had made it.
+   */
+  adopt(key: string, f: Forecast, target: number) {
+    if (this.awaiting !== null) { this.runner?.cancel(this.channel); this.awaiting = null; this.seq++; }
+    this.f = f;
+    this.key = key;
+    this.fTarget = target;
+    this.show(f, f.stopped || f.head >= target, key);
   }
 
   /**
@@ -76,11 +94,33 @@ export class Follower {
         this.lastSteps += old.extend(this.fTarget, SLICE);
         if (!more()) break;
       }
-      if (!old.stopped && old.head < this.fTarget) return this.show(old, false);
-      this.show(old, true);
+      if (!old.stopped && old.head < this.fTarget) return this.show(old, false, this.key);
+      this.show(old, true, this.key);
       if (!more()) return this.shown;
     }
     if (!this.f || key !== this.key || !this.f.matches(world)) {
+      if (r && finish) {
+        // One out at a time: a newer key waits until the one out comes back (shown, then followed),
+        // so a key that changes every frame still gets a path back from the worker. Meanwhile the
+        // old path is kept, trimmed to now.
+        if (this.awaiting === null) {
+          const f = make();
+          const seq = ++this.seq;
+          this.awaiting = key;
+          this.restarts++;
+          r.run(this.channel, f, world.step + horizon + LEAD, (back) => {
+            if (seq !== this.seq) return;
+            this.awaiting = null;
+            this.f = back;
+            this.key = key;
+            this.fTarget = back.head;
+          });
+        }
+        const old = this.f;
+        if (!old || !old.matches(world)) return this.shown;
+        old.dropBefore(world.step);
+        return this.show(old, old.stopped || old.head >= this.fTarget, this.key);
+      }
       if (r) {
         // Off to the worker, unless the one out there is for this key already.
         if (this.awaiting !== key) {
@@ -112,12 +152,13 @@ export class Follower {
       this.lastSteps += f.extend(target, SLICE);
       if (!more()) break;
     }
-    return this.show(f, f.stopped || f.head >= target);
+    return this.show(f, f.stopped || f.head >= target, this.key);
   }
 
   /** Shows `f` once it is done or longer than the path shown (or nothing is). */
-  private show(f: Forecast, complete: boolean): Prediction | null {
+  private show(f: Forecast, complete: boolean, key: string): Prediction | null {
     if (this.shownFrom !== f && (complete || !this.shown || f.length >= this.shown.steps.length)) this.shownFrom = f;
+    if (this.shownFrom === f) { this.complete = complete; this.shownKey = key; }
     if (this.shownFrom === f && (this.shownVersion !== f.version || this.shown !== f.prediction())) {
       this.shown = f.prediction();
       this.shownVersion = f.version;

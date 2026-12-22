@@ -124,6 +124,27 @@ export interface ArcadeApp {
   zoomTimeEase: number;
   /** The frame-time overlay (perfhud.ts) in the corner. */
   perf: boolean;
+  // Aim help (docs/core-loop.md, Part 1).
+  tether: boolean;
+  tetherReach: number;
+  tetherMax: number;
+  snap: boolean;
+  snapPx: number;
+  snapHoldPx: number;
+  snapIters: number;
+  // The shift view (docs/core-loop.md, Part 1.5).
+  shift: boolean;
+  shiftBands: number;
+  shiftMaxSec: number;
+  ribbonPx: number;
+  ghostMax: number;
+  dockGhost: boolean;
+  coastRibbonDv: number;
+  streaks: 'near' | 'all';
+  tetherCoastReach: number;
+  tapFirst: boolean;
+  verdicts: 'always' | 'late' | 'never';
+  verdictSec: number;
 }
 
 export function defaultSettings(): Settings {

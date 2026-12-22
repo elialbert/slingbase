@@ -124,6 +124,8 @@ export type SimEvent =
   /** excess: arrival speed beyond the target's escape speed; limit: the most it accepts there. */
   | { step: number; type: 'dockBraking'; ship: number; body: number; caught: boolean; excess: number; limit: number }
   | { step: number; type: 'launched'; ship: number; body: number }
+  /** A slow, close pass was turned onto a rock (config.slowCatch); `cost` is the Δv paid. */
+  | { step: number; type: 'dockSteer'; ship: number; body: number; cost: number }
   | { step: number; type: 'burnStart'; ship: number }
   | { step: number; type: 'burnEnd'; ship: number }
   | { step: number; type: 'outOfFuel'; ship: number }
@@ -942,8 +944,12 @@ export class World {
       const bb = this.bodies[this.massive[c]];
       if (bb.pinned || !(bb.radius > 0) || bb.id === sb.departing) continue;
       const cap = this.captureRadius(bb);
-      if (this.farBound(c) >= cap) continue; // (needs hostDistances for this ship: detectShipEvents)
-      if (cap < bestCap && Math.hypot(sb.x - bb.x, sb.y - bb.y) < cap) { best = bb.id; bestCap = cap; }
+      // A rock's ring reaches further for a slow ship (config.slowCatch); the smallest ring still wins.
+      const wide = this.slowCatchMax(bb, cap);
+      if (this.farBound(c) >= wide) continue; // (needs hostDistances for this ship: detectShipEvents)
+      if (cap >= bestCap) continue;
+      const d = Math.hypot(sb.x - bb.x, sb.y - bb.y);
+      if (d < cap || (wide > cap && d < this.slowCatchRadius(bb, cap, Math.hypot(sb.vx - bb.vx, sb.vy - bb.vy)))) { best = bb.id; bestCap = cap; }
     }
     return best;
   }
@@ -951,6 +957,23 @@ export class World {
   captureRadius(b: Body): number {
     const c = this.config;
     return Math.max(b.radius * c.captureFactor, c.captureMin);
+  }
+
+  /** The furthest a body's ring reaches for a ship at rest beside it (config.slowCatch): `cap` itself for a base, or with the rule off. */
+  slowCatchMax(b: Body, cap = this.captureRadius(b)): number {
+    const g = this.config.slowCatch;
+    return g > 0 && !b.base ? cap * (1 + g) : cap;
+  }
+
+  /**
+   * How far a rock's ring reaches for a ship moving at relative speed `v`: `cap` at
+   * config.slowCatchSpeed and faster, growing evenly to cap·(1 + slowCatch) at rest. Inside it, a
+   * ship that would pass outside `cap` is steered in (dockCheck), if its tank can pay.
+   */
+  slowCatchRadius(b: Body, cap: number, v: number): number {
+    const c = this.config;
+    if (!(c.slowCatch > 0) || b.base || !(c.slowCatchSpeed > 0)) return cap;
+    return cap * (1 + c.slowCatch * Math.max(0, 1 - v / c.slowCatchSpeed));
   }
 
   /**
@@ -988,7 +1011,19 @@ export class World {
     const ux = vx / v, uy = vy / v;
     const along = -(rx * ux + ry * uy);
     const miss = Math.abs(rx * uy - ry * ux);
-    if (miss >= cap) return false;
+    if (miss >= cap) {
+      // Slow enough and close enough to a rock (slowCatchRadius): the robot turns its approach onto
+      // the rock, keeping its speed, if the tank covers the turn and the brake after it. The turn
+      // is paid at once; the next step finds the path inside the ring and docks as usual.
+      if (!(d < this.slowCatchRadius(tb, cap, v)) || !(d > 0)) return false;
+      const nx = (-rx / d) * v - vx, ny = (-ry / d) * v - vy;
+      const turn = Math.hypot(nx, ny);
+      if (sb.fuel < turn + v) return false;
+      this.spend(sb, turn, events);
+      sb.vx = sb.vx + nx; sb.vy = sb.vy + ny;
+      events.push({ step: this.step, type: 'dockSteer', ship: sb.id, body: tb.id, cost: turn });
+      return false;
+    }
     const gm = cfg.G * tb.mass;
     const accel = tb.base ? cfg.baseCatchAccel : cfg.dockAccel;
     const rs = Math.max(miss, tb.radius * 1.5 + sb.radius, Math.sqrt((2 * gm) / accel));

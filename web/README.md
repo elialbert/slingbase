@@ -1,7 +1,8 @@
 # slingbase · web prototype
 
 A browser build of slingbase for prototyping game mechanics quickly; the results get ported back to iOS.
-It follows `docs/web-prototype-handoff.md` and the **Orbital Logistics** direction in `docs/vision.md` §6:
+The current implementation handoff is the [web gameplay build plan](../docs/web-gameplay-build-plan.md),
+which develops the **Orbital Logistics** direction in [the vision](../docs/vision.md) §6:
 you are the planning AI of a robot company. You teach robot ships orbital routes, and they repeat
 those routes on their own.
 
@@ -28,10 +29,32 @@ back (`Rules.grazeFuel`), more the closer you pass, once per body per flight. A 
 predicted path marks where that will happen. There are no speed controls. The clock runs at 1×
 zoomed in and up to 2.5× zoomed out to the whole system (`ARCADE_APP.zoomTimeMax`). The predicted
 path looks further ahead on long orbits, up to 100 s (`horizonMaxSec`), and stops at the catch.
-Time stops while you pull back to aim. The disc around the robot is your fuel: its area shrinks
+Time runs slow while you pull back to aim (`aimTimeScale` 0.15; 0 stops it). The disc around the robot is your fuel: its area shrinks
 as you burn, and it turns amber when low. Every planet is a free-refuel base; fly into any
 capture ring and you're caught (`Config.autoDock`). The path's end shows what happens: closing
 brackets and the planet's ghost for a catch, a red X for a crash, an amber diamond for too fast.
+While aiming, the view **shifts** (docs/core-loop.md, Part 1.5; src/app/shift.ts): the usual
+markings dim and every planet, moon and rock draws its future as a streak from now to the path's
+horizon, coloured by time like light from the future: white-hot now, then warm white, amber,
+orange, red, and a deep dim red that nearly fades out (`ARCADE_LOOK.shift`). Your path's dots
+use the same colours, so a body's streak and your path are the same colour where you meet. A
+faint **ribbon** around the path is where it would go if your finger moved `ribbonPx` either
+way: it widens the further ahead it looks. A body that will be inside the ribbon when you pass
+shows as a dashed **ghost** in the colour of that moment. Only the crash X is shown at the path's
+end while aiming; once flying, verdicts show only in the last `verdictSec` seconds
+(`ARCADE_APP.verdicts`: always, late, never). Tap a robot to select it before a drag on it aims (`tapFirst`); the game starts with none selected. Streaks are drawn only for bodies that will be near your path when you are there, each with a ghost of the body at that moment (`streaks`: near / all). A rock's catch ring grows as the robot slows beside it (`Config.slowCatch`, `slowCatchSpeed`): inside the grown ring a robot that would miss turns onto the rock, paid from its tank. A selected robot in flight keeps the ribbon and ghosts: its ribbon is what a small nudge now would reach (`coastRibbonDv`). While flying, a miss tether shows only on a path that doesn't dock, within `tetherCoastReach` capture radii. A red diamond with a dot marks a ring you reach but can't afford to land in, shown while aiming too. Tether lines are off while aiming in the shift view
+and the snap is off by default. Settings for the Part 1 game: shift off, verdicts always, snap
+on, `aimTimeScale` 0.
+A near miss gets a **tether** (src/app/tether.ts): a dot on the path where it passes closest, a
+line to a dashed ghost of the body where the body will be then, and a faint ghost of its catch
+ring. It brightens as the miss shrinks. The two best misses within 6 catch radii are shown, while
+aiming and (dimmer) while flying (`ARCADE_APP.tether`, `tetherReach`, `tetherMax`). Hold the
+finger still near a catch and the aim **snaps** to it (src/app/snap.ts): a solver looks for the
+smallest change to your burn that docks with the best-tethered body, checks it with a full
+prediction, and, if that burn is within `snapPx` of your finger on screen, it becomes the aim (a
+soft click and a haptic tick). The path turns green, and letting go launches exactly that burn.
+Move more than `snapHoldPx` away and the aim follows your finger again. Pulling back into the
+dead zone still cancels.
 The indicator palette and loudness levels are `ARCADE_LOOK` (src/app/arcadelook.ts). A crashed or stranded robot is
 written off for good: grab another robot of the fleet. Only with none left does the last base you
 docked at build you a new one. Pan, pinch, and double-tap-to-follow still work. The
@@ -55,7 +78,9 @@ even one in flight, to take it over; the one you let go of joins the lanes.
 ## Tuning panel (G, or a three-finger tap)
 
 Hidden until opened. Every knob the game plays on, live: robots and the zoomed-out clock, aim and
-thrust, prediction, docking, fuel, lanes, view (including the perf overlay) and sound, plus
+thrust (including the miss tethers and the snap: on/off, reach, how many, snap and hold radius in
+px, Newton steps), the shift view (on/off, time bands, how far ahead, ribbon px, most ghosts, ghost the catch, streaks near/all,
+verdicts and their seconds), prediction, docking, fuel, lanes, view (including the perf overlay) and sound, plus
 ↺ restart. Changes go in the URL (`?p=`), relative to the game's defaults, so an untouched link
 stays bare and a changed one is a preset. **Presets** copies the link or JSON and resets to defaults.
 
@@ -89,6 +114,9 @@ src/app/       browser shell: canvas renderer, gestures, panel, WebAudio
   arcadeplay.ts  the player's robot: take-overs, crashes, write-offs, the last-robot rebuild
   arcadetuning.ts the game's default settings and ARCADE_APP knobs
   arcadelook.ts  indicator palette and loudness levels
+  tether.ts      miss tethers: nearest misses on a predicted path, from its samples
+  snap.ts        the aim's snap to a nearby catch: Newton steps on the burn, verified by a real forecast
+  shift.ts       the shift view's pure parts: time→colour ramp, closed-form rail positions, ribbon, ghosts, verdict gating
   follow.ts      keeps a preview following the world; runner.ts + forecastworker.ts fill new ones in a worker
   perfhud.ts     the perf overlay
 scripts/       headless tools: shot.mjs/drive.mjs (headless Chrome screenshots and UI scripts),

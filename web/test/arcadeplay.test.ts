@@ -9,10 +9,14 @@ import { AttachMode } from '../src/sim/world';
 
 const PILOT = 100, TIDE = 3, ROCK = 1000;
 
-/** The arcade app and its robot watch, driven by a fake 60 fps frame clock. Builds take `buildTime` game seconds. */
-function play(buildTime = 0) {
+/**
+ * The arcade app and its robot watch, driven by a fake 60 fps frame clock. Builds take `buildTime` game seconds.
+ * `stopped`: time stands still while aiming (aimTimeScale 0, the setting before Part 1.5 slowed it instead).
+ */
+function play(buildTime = 0, stopped = false) {
   const settings = arcadeSettings();
   settings.rules.buildTime = buildTime;
+  if (stopped) settings.tuning.aimTimeScale = 0;
   const app = new App(settings);
   const knobs: RobotKnobs = { respawnDelay: 1.2, strandedDelay: 3, emptyFuel: 0.25, lostExtents: 3 };
   const wrote: number[] = [], respawned: number[] = [];
@@ -103,7 +107,7 @@ describe('arcade robot watch', () => {
   });
 
   it('grabbing another robot while time is stopped holds off judging the old one until the take-over lands', () => {
-    const { app, watch, run, strand, wrote, respawned } = play();
+    const { app, watch, run, strand, wrote, respawned } = play(0, true);
     app.action({ kind: 'build', market: TIDE });
     run(0.2);
     const other = app.game.ships.find((s) => s.id !== PILOT)!.id;
@@ -127,7 +131,7 @@ describe('arcade robot watch', () => {
   });
 
   it('a replacement builds for buildTime at the base before it appears, and the build pauses while aiming', () => {
-    const { app, watch, run, strand, respawned } = play(3);
+    const { app, watch, run, strand, respawned } = play(3, true);
     strand(PILOT);
     run(3.5); // written off after strandedDelay
     expect(app.hidden.has(PILOT)).toBe(true);
@@ -135,7 +139,7 @@ describe('arcade robot watch', () => {
     run(1);
     expect(app.game.builds.length).toBe(1);
     expect(respawned).toEqual([]);
-    // Aiming stops the clock, and the build with it.
+    // Aiming with time stopped stops the build too.
     const step = app.world.step;
     app.aim = { ship: PILOT, sx: 0, sy: 0, x: 0, y: 0, dvx: 0, dvy: 0, candidate: null };
     run(5);

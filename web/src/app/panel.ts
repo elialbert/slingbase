@@ -139,6 +139,28 @@ export function arcadeLayout({ gui, s, live, changed, restart }: PanelKit): GUI[
   live(th, A, 'cancelPx', 0, 80, 1).name('cancel within px');
   live(th, s.tuning, 'aimTimeScale', 0, 1, 0.05).name('time while aiming');
   live(th, s.config, 'launchEscape').name('base launch pays the climb');
+  live(th, A, 'tether').name('miss tethers');
+  live(th, A, 'tetherReach', 1, 15, 0.5).name('tether reach × ring');
+  live(th, A, 'tetherMax', 0, 6, 1).name('tethers at most');
+  live(th, A, 'tetherCoastReach', 0, 15, 0.5).name('coasting tether reach × ring');
+  live(th, A, 'tapFirst').name('tap a robot before aiming');
+  live(th, A, 'snap').name('snap to a near catch');
+  live(th, A, 'snapPx', 0, 60, 1).name('snap within px');
+  live(th, A, 'snapHoldPx', 0, 100, 1).name('snap lets go beyond px');
+  live(th, A, 'snapIters', 1, 8, 1).name('snap Newton steps');
+
+  // The shift view while aiming (docs/core-loop.md, Part 1.5).
+  const sh = gui.addFolder('Shift view');
+  live(sh, A, 'shift').name('shift view while aiming');
+  live(sh, A, 'shiftBands', 2, 32, 1).name('time bands');
+  live(sh, A, 'shiftMaxSec', 10, 300, 5).name('look ahead at most s');
+  live(sh, A, 'ribbonPx', 0, 30, 0.5).name('ribbon ± finger px');
+  live(sh, A, 'ghostMax', 0, 20, 1).name('ghosts at most');
+  live(sh, A, 'dockGhost').name('ghost the catch');
+  live(sh, A, 'coastRibbonDv', 0, 5, 0.1).name('ribbon in flight ± Δv');
+  live(sh, A, 'streaks', ['near', 'all']).name('streaks');
+  live(sh, A, 'verdicts', ['always', 'late', 'never']).name('verdicts');
+  live(sh, A, 'verdictSec', 0, 60, 0.5).name('late verdict within s');
 
   // Prediction.
   const pr = gui.addFolder('Prediction');
@@ -157,6 +179,8 @@ export function arcadeLayout({ gui, s, live, changed, restart }: PanelKit): GUI[
   live(dk, s.config, 'baseDockSpeed', 0, 100, 1).name('base: max arrival over gravity');
   live(dk, s.config, 'baseCatchAccel', 1, 150, 1).name('base: catcher pull (u/s²)');
   live(dk, s.config, 'dockSpeed', 0, 60, 0.5).name('rock: max arrival over gravity');
+  live(dk, s.config, 'slowCatch', 0, 6, 0.25).name('rock: ring grows × when slow');
+  live(dk, s.config, 'slowCatchSpeed', 1, 60, 1).name('rock: … below speed');
   live(dk, s.config, 'dockAccel', 1, 120, 1).name('rock: brake accel (u/s²)');
   live(dk, s.config, 'landSpeed', 0, 20, 0.1).name('soft landing speed');
 
@@ -199,5 +223,5 @@ export function arcadeLayout({ gui, s, live, changed, restart }: PanelKit): GUI[
   live(sn, s.tuning, 'sound').name('sound');
   live(sn, s.tuning, 'volume', 0, 1, 0.05).name('volume');
 
-  return [th, pr, dk, fu, ln, vw, sn];
+  return [th, sh, pr, dk, fu, ln, vw, sn];
 }

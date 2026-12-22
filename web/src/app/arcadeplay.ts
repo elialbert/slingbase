@@ -17,6 +17,8 @@ export interface RobotKnobs {
   emptyFuel: number;
   /** A free robot further than this many system extents from the star is lost. */
   lostExtents: number;
+  /** A robot is flown only once tapped: the game starts, and a replacement arrives, with no robot selected. */
+  tapFirst?: boolean;
 }
 
 export interface RobotHooks {
@@ -60,6 +62,7 @@ export class RobotWatch {
     this.player = app.game.pilot;
     this.lastBase = app.world.body(this.player)?.attach?.host ?? -1;
     this.lastT = app.realTime;
+    if (knobs.tapFirst) { this.deselected = true; app.selected = -1; }
   }
 
   /** The robot that is, or is about to be, the pilot. */
@@ -77,8 +80,14 @@ export class RobotWatch {
 
   /** A tap: on empty space (-1) puts the robot down (no disc, no path); on the robot picks it up again. */
   tapped(hit: number) {
-    if (hit < 0) { this.deselected = true; this.app.selected = -1; }
+    const app = this.app;
+    if (hit < 0) { this.deselected = true; app.selected = -1; }
     else if (hit === this.player) this.deselected = false;
+    else if (this.knobs.tapFirst && app.world.body(hit)?.kind === Kind.Ship && app.canAim(hit)) {
+      // Tap first: a tap on another robot takes it over (a drag no longer does).
+      this.deselected = false;
+      this.takeOver(hit);
+    }
   }
 
   /** Engine events of one frame. */
@@ -150,7 +159,11 @@ export class RobotWatch {
     app.selected = pilot;
     this.deselected = false;
     this.stranded = 0;
-    if (respawned && !took) this.hooks.respawned?.(b);
+    if (respawned && !took) {
+      this.hooks.respawned?.(b);
+      // Tap first: the replacement waits to be picked up.
+      if (this.knobs.tapFirst) { this.deselected = true; app.selected = -1; }
+    }
   }
 
   /** Hides a robot for good and takes it out of the fleet. */

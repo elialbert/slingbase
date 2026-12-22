@@ -119,6 +119,81 @@ export const ARCADE_LOOK = {
     /** Glow alpha around a rock at full ore (it twinkles below this). */
     glowA: 0.13,
   },
+  /**
+   * Miss tethers: a SELF line from a dot on the path (the closest approach) to a dashed SELF ghost
+   * of the body where it will be then, inside an AMBIENT ghost of its capture ring. Never SAFE: a
+   * miss must not look like a catch. The line and dot go from AMBIENT alpha (a miss at the tether's
+   * reach) up to STATUS alpha (grazing the ring).
+   */
+  tether: {
+    /** Radius of the dot on the path, px. */
+    dot: 2,
+    /** Tether line width, px. */
+    w: 1,
+    /** Alpha of the body's dashed ghost. */
+    ghostA: 0.4,
+    /** Alpha of the capture ring's ghost, × AMBIENT. */
+    ringK: 1,
+    /** Dash and gap of both ghosts, px. */
+    dash: [3, 4] as [number, number],
+    /** Everything × this while coasting (standing info) rather than aiming. */
+    coastK: 0.6,
+  },
+  /**
+   * The shift view while aiming (docs/core-loop.md, Part 1.5; shift.ts): time is colour, as light
+   * from the future redshifted by how far ahead it is. One ramp from now (white-hot, a little blue)
+   * through warm white, amber, orange and red to the far future (a deep, dim red, nearly the
+   * background: never DANGER's bright red) colours
+   * every rail body's streak, the robot's ribbon, its path dots and the ghosts in the ribbon. No
+   * halos, no shadowBlur: streaks are thin and faint so the crash X (ACT, full brightness), the fuel
+   * disc and the robot still stand out.
+   */
+  shift: {
+    /** The ramp: [position 0..1, colour]. It reddens (less blue, then less green) and darkens all the way: no green, no violet. */
+    stops: [
+      [0, [0.92, 0.95, 1]], // white-hot, a blue cast
+      [0.15, [1, 0.9, 0.78]], // warm white
+      [0.35, [0.98, 0.68, 0.3]], // amber
+      [0.55, [0.9, 0.4, 0.12]], // orange
+      [0.8, [0.68, 0.12, 0.06]], // red
+      [1, [0.3, 0.02, 0.015]], // deep, dim red
+    ] as [number, RGB][],
+    /** Real seconds to ease into the view on aim start, and out on release. */
+    easeSec: 0.2,
+    /** Orbit futures, lanes and idle capture rings are dimmed to (1 − this) in the view. */
+    dim: 0.8,
+    /** Streak width and alpha: planets and the moon, and rocks. */
+    planetW: 1.4,
+    planetA: 0.6,
+    rockW: 0.8,
+    rockA: 0.22,
+    /** Alpha at the far end of the ramp, × the above (the near end is ×1). */
+    farK: 0.55,
+    /** Most screen px between a polyline streak's points (the moon's, and any in a followed frame). */
+    segPx: 6,
+    /** 'near' streaks: a piece runs this many screen px (plus the meeting's width) either side of the crossing, and rocks draw at this alpha. */
+    nearPx: 34,
+    /** A crossing body's streak runs from where it is now to its ghost (true), or only around the ghost. */
+    fromNow: true,
+    /** How far a crossing body's present disc is dimmed toward the background: it is in the past of the meeting. */
+    pastDim: 0.6,
+    /** A body counts as crossing the path when it passes within this many screen px of the meeting's width, at the moment the robot is there. */
+    nearReachPx: 70,
+    /** The body's ghost at a crossing: its disc in its own colour at this alpha, ringed in the colour of that moment. */
+    crossA: 0.55,
+    crossRingA: 0,
+    /** How strongly the view draws for a selected robot in flight (aiming is 1). */
+    coastK: 0.75,
+    nearRockA: 0.5,
+    /** Ribbon fill alpha. */
+    ribbonA: 0.09,
+    /** Path dot alpha in the view (× the dot's own fade). */
+    dotA: 0.95,
+    /** Ghost: the body's dashed disc alpha, its capture ring alpha, and the dash. */
+    ghostA: 0.8,
+    ghostRingA: 0.4,
+    ghostDash: [3, 4] as [number, number],
+  },
   /** Arcade: delivery lights around a planet at most (one per cargo load); at this many the planet is lit. */
   lightsMax: 12,
   build: {

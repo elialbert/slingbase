@@ -103,6 +103,8 @@ export class Sound {
   route() { [523, 659, 784, 1047].forEach((f, i) => this.tone(f, 0.35, 'sine', 0.1, i * 0.09)); }
   goal() { [523, 659, 784, 1047, 1319].forEach((f, i) => this.tone(f, 0.6, 'triangle', 0.1, i * 0.12)); buzz([20, 40, 20, 40, 60]); }
   tick() { this.tone(1800, 0.04, 'sine', 0.04); }
+  /** The aim snapped to a catch: one soft click and one haptic tick. */
+  snap() { this.tone(1320, 0.07, 'sine', 0.05); buzz(6); }
   aim() { this.tone(440, 0.06, 'sine', 0.04); buzz(5); }
   fail() { this.tone(220, 0.25, 'square', 0.05, 0, 0.7); buzz([20, 20, 20]); }
   beep(n: number) { this.tone(600 + n * 40, 0.06, 'sine', 0.05); }

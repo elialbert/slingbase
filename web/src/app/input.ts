@@ -23,6 +23,8 @@ export class Gestures {
   rewindKey = false;
   /** Arcade: no targeting or selecting by tap (double-tap still follows a body), no time keys, a bigger grab radius. */
   arcade = false;
+  /** Arcade: a robot must be the selected one before a drag on it aims (ArcadeApp.tapFirst); a tap selects it. */
+  tapFirst = false;
 
   constructor(public el: HTMLElement, public app: App, public hooks: InputHooks = {}) {
     el.addEventListener('pointerdown', (e) => this.down(e));
@@ -55,7 +57,7 @@ export class Gestures {
     if (this.ptrs.size > 2) return;
     if (e.button === 2) return;
     const hit = a.hit(x, y, this.arcade ? 44 : 22);
-    if (hit >= 0 && a.canAim(hit) && (a.selected === hit || a.world.body(hit)?.kind === Kind.Ship)) {
+    if (hit >= 0 && a.canAim(hit) && (a.selected === hit || (!this.tapFirst && a.world.body(hit)?.kind === Kind.Ship))) {
       const [sx, sy] = a.bodyScreen(hit);
       this.mode = 'aim';
       a.selected = hit;
@@ -116,7 +118,12 @@ export class Gestures {
       return;
     }
     this.mode = 'none';
-    if (!cancel && moved < 6 && quick) this.tap(p.x, p.y);
+    if (!cancel && moved < 6 && quick) {
+      // Tap first: a tap near a robot (the grab radius, wider than a tap's) selects it, unless it lands on another body.
+      const exact = a.hit(p.x, p.y);
+      const wide = this.arcade && this.tapFirst && exact < 0 ? a.hit(p.x, p.y, 44) : -1;
+      this.tap(p.x, p.y, wide >= 0 && a.world.body(wide)?.kind === Kind.Ship ? wide : exact);
+    }
   }
 
   private tap(x: number, y: number, hit = this.app.hit(x, y)) {

@@ -441,7 +441,7 @@ export function arcade(cfg: Config, rules: Rules): Built {
 export function arcadeConfig(c: Config): Config {
   // launchEscape: heavy planets cost nothing extra to leave. closeEncounterFactor 8: closest-approach
   // events out to 8 radii, for the slingshot bonus (arcadeRules.grazeReach).
-  return { ...c, autoDock: true, captureFactor: 3.5, captureMin: 8, baseDockSpeed: 40, baseCatchAccel: 60, landSpeed: 6, dockSpeed: 30, dockAccel: 60, launchEscape: true, closeEncounterFactor: 8 };
+  return { ...c, autoDock: true, captureFactor: 3.5, captureMin: 8, baseDockSpeed: 40, baseCatchAccel: 60, landSpeed: 6, dockSpeed: 30, dockAccel: 60, launchEscape: true, closeEncounterFactor: 8, slowCatch: 2, slowCatchSpeed: 25 };
 }
 
 /**

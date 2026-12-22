@@ -43,9 +43,11 @@ const renderer = new Renderer(canvas, app);
 renderer.arcade = true;
 const sound = new Sound();
 /** Values the page copies out of settings: applied at start and on every panel change. */
+let gestures: Gestures | undefined;
 const applyLive = () => {
   sound.setVolume(settings.tuning.sound, settings.tuning.volume);
   app.aimCancelPx = ARCADE_APP.cancelPx;
+  if (gestures) gestures.tapFirst = ARCADE_APP.tapFirst;
   if (ARCADE_APP.perf && !perf) perf = new PerfHud(app);
   else if (!ARCADE_APP.perf && perf) { perf.remove(); perf = null; }
 };
@@ -65,7 +67,7 @@ let robots = newWatch();
 /** The robot being aimed (app.aim is cleared by the time the release is reported). */
 let aimed = -1;
 
-const gestures = new Gestures(canvas, app, {
+gestures = new Gestures(canvas, app, {
   onAimStart: () => {
     sound.unlock(); sound.aim();
     if (!app.aim) return;
@@ -87,6 +89,7 @@ const gestures = new Gestures(canvas, app, {
   },
 });
 gestures.arcade = true;
+gestures.tapFirst = ARCADE_APP.tapFirst;
 
 // A restart (the panel's ↺) is a fresh game: a fresh watch over its robot, and no old effects.
 app.listeners.onReset = () => {
@@ -94,6 +97,9 @@ app.listeners.onReset = () => {
   aimed = -1;
   renderer.fx.length = 0;
 };
+
+// The aim snapped to a catch (ARCADE_APP.snap): a soft click and a haptic tick.
+app.listeners.onSnap = () => sound.snap();
 
 app.listeners.onEvents = (evs) => {
   dbg.events(evs);
@@ -111,6 +117,9 @@ app.listeners.onEvents = (evs) => {
       const b = app.world.body(e.ship);
       if (b) renderer.addFx({ kind: 'dock', x: b.x, y: b.y, t0: app.realTime, color: [0.45, 1, 0.66] });
       sound.dock();
+    } else if (e.type === 'dockSteer') {
+      // The slow-approach catch turned the robot onto a rock: the same soft click as a lock.
+      if (e.ship === pilot) sound.snap();
     } else if (e.type === 'launched') {
       if (e.ship === pilot) sound.launch();
     } else if (e.type === 'outOfFuel') {

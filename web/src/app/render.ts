@@ -8,6 +8,7 @@ import type { App, Readout } from './app';
 import { STEPS_PER_SEC } from './app';
 import { fmtEta } from './fmt';
 import { ARCADE_LOOK as L, type RGB, type Tier } from './arcadelook';
+import { bandColor, bandStartSec, lapSec, pathAt, railAt, secFrom, shiftBand, streakBodies, timeColor, type StreakBody } from './shift';
 
 // Colour strings are made per draw call, thousands a frame: memoised, with alpha to 1/1000.
 const cssMemo = new Map<number, string>();
@@ -192,6 +193,13 @@ export class Renderer {
   // ------------------------------------------------------------------ draw
 
   draw() {
+    const d0 = performance.now();
+    this.drawAll();
+    // The app sizes the aim's prediction slice to what drawing leaves of a frame (App.aimBudget).
+    this.app.drawMs = this.app.drawMs * 0.9 + (performance.now() - d0) * 0.1;
+  }
+
+  private drawAll() {
     const a = this.app;
     const g = this.ctx;
     this.adapt(performance.now());
@@ -201,19 +209,29 @@ export class Renderer {
     const T = a.t;
     const readouts = a.aim ? a.aimReadouts : a.coastReadouts;
     if (T.pullZones && !this.arcade) this.pullZones();
-    if (T.showFutures) this.futures();
+    // The shift view (shift.ts): how far it is eased in, smoothed; what it dims is drawn at (1 − dim·k).
+    const sk = this.shiftEase();
+    const A0 = this.arcade ? a.settings.arcade : undefined;
+    const dimK = 1 - L.shift.dim * sk;
+    // What the view draws (streaks, ribbon, ghosts): eased while aiming; steady, quieter, for a selected robot in flight.
+    const vk = a.aim ? sk : a.shiftCoast && A0?.shift ? Math.max(sk, L.shift.coastK) : sk;
+    if (T.showFutures && dimK > 0.02) this.futures(dimK);
     this.trails();
     if (this.arcade) {
-      this.lanes();
+      this.lanes(dimK);
       const dock = readouts.find((r) => r.kind === 'dock');
       const ship = a.aim ? a.aim.ship : a.selected;
-      this.captureRings(dock && !this.fallsBack(ship, readouts) ? dock.body : -1);
+      this.captureRings(dock && !this.app.fallsBack(ship, readouts) && a.verdictOn('dock', dock.step) ? dock.body : -1, dimK);
       this.buildRings();
+      if (vk > 0) this.shiftStreaks(vk);
+      if (vk > 0 && a.ribbon) this.shiftRibbon(vk);
     }
     else { this.markers(); this.ghost(); }
     this.bodies();
+    if (vk > 0) this.shiftPast(vk);
     const pred = a.aim ? a.aimPred : a.coastPred;
     if (pred) this.prediction(pred, a.aim ? a.aim.ship : a.selected, readouts, !!a.aim);
+    if (vk > 0) this.shiftGhosts(vk);
     if (!this.arcade) this.selection();
     if (a.aim) this.aim();
     this.effects();
@@ -347,7 +365,7 @@ export class Renderer {
   }
 
   /** Future paths of the massive bodies. */
-  private futures() {
+  private futures(dimK = 1) {
     const a = this.app;
     const p = a.sysPred;
     if (!p || p.steps.length < 2) return;
@@ -375,7 +393,7 @@ export class Renderer {
       const span = (n - k0) / chunks;
       for (let c = 0; c < chunks; c++) {
         const s0 = k0 + Math.floor(c * span), s1 = Math.min(n - 1, k0 + Math.floor((c + 1) * span));
-        g.strokeStyle = css(look.color, 0.32 * (1 - c / chunks));
+        g.strokeStyle = css(look.color, 0.32 * dimK * (1 - c / chunks));
         g.beginPath();
         for (let k = s0; k <= s1; k++) {
           const [ox, oy] = origins[k - k0];
@@ -636,7 +654,7 @@ export class Renderer {
    * robot's window nears and its trial runs fit, solid while flown. Eased
    * per frame so lanes fade rather than blink.
    */
-  private lanes() {
+  private lanes(dimK = 1) {
     const a = this.app;
     const g = this.ctx;
     const t = a.realTime;
@@ -657,7 +675,7 @@ export class Renderer {
       if (len < 4) continue;
       const bow = Math.min(40, len * 0.15);
       const cx = (x0 + x1) / 2 - (dy / len) * bow, cy = (y0 + y1) / 2 + (dx / len) * bow;
-      g.strokeStyle = css(L.color.cargo, L.lane.aMin + (L.lane.aMax - L.lane.aMin) * o);
+      g.strokeStyle = css(L.color.cargo, dimK * (L.lane.aMin + (L.lane.aMax - L.lane.aMin) * o));
       g.lineWidth = L.lane.w + L.lane.wGain * o;
       g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo(cx, cy, x1, y1); g.stroke();
     }
@@ -881,8 +899,10 @@ export class Renderer {
     let end = p.steps.length - 1;
     for (const r of readouts) if (r.kind === 'collision' || r.kind === 'dock') end = Math.min(end, Math.round((r.step - p.steps[0]) / every));
     const b = a.world.body(ship);
-    // Arcade: a shot that only falls back home is drawn faint and grey, so it doesn't read as a catch.
-    const dud = this.arcade && this.fallsBack(ship, readouts);
+    // Arcade: a shot that only falls back home is drawn faint and grey, so it doesn't read as a catch
+    // (a verdict: only when verdicts show, ArcadeApp.verdicts).
+    const home0 = readouts.find((r) => r.kind === 'dock');
+    const dud = this.arcade && this.app.fallsBack(ship, readouts) && (!home0 || a.verdictOn('dud', home0.step));
     const col = dud ? L.color.dud : b && b.kind === Kind.Ship ? this.robotColor(ship) : a.look(ship).color;
     const dim = dud ? L.path.dud : 1;
     const pts: number[] = [];
@@ -913,7 +933,12 @@ export class Renderer {
     const n = pts.length / 2;
     const dr = this.arcade ? (aiming ? L.path.dotAim : L.path.dotCoast) : aiming ? 1.6 : 1.3;
     const gap = this.arcade ? L.path.gap : 7;
-    const bands: (Path2D | null)[] = new Array(DOT_BANDS).fill(null);
+    // The shift view while aiming: each dot in the ramp colour of its moment (shift.ts), not faded by index.
+    const A = a.settings.arcade;
+    const ramp = this.arcade && !!A?.shift && (aiming ? a.shiftK > 0 : a.shiftCoast) ? A : null;
+    const nb = ramp ? Math.max(1, Math.round(ramp.shiftBands)) : DOT_BANDS;
+    const bands: (Path2D | null)[] = new Array(nb).fill(null);
+    const psteps = p.steps;
     for (let i = 1; i < n; i++) {
       const dx = pts[2 * i] - pts[2 * i - 2], dy = pts[2 * i + 1] - pts[2 * i - 1];
       acc += Math.hypot(dx, dy);
@@ -922,13 +947,18 @@ export class Renderer {
       if (hid[i]) continue;
       const x = pts[2 * i], y = pts[2 * i + 1];
       if (x < -dr || y < -dr || x > a.W + dr || y > a.H + dr) continue;
-      const q = Math.min(DOT_BANDS - 1, Math.floor((i / n) * DOT_BANDS));
+      const q = ramp ? shiftBand(secFrom(a.world.step, psteps[i]), nb, ramp.shiftMaxSec) : Math.min(DOT_BANDS - 1, Math.floor((i / n) * DOT_BANDS));
       const p = bands[q] ?? (bands[q] = new Path2D());
       p.moveTo(x + dr, y); p.arc(x, y, dr, 0, Math.PI * 2);
     }
-    for (let q = 0; q < DOT_BANDS; q++) {
+    for (let q = 0; q < nb; q++) {
       const p = bands[q];
       if (!p) continue;
+      if (ramp) {
+        g.fillStyle = css(bandColor(q, nb, L.shift.stops, this.rampRGB), L.shift.dotA * this.farFade(q, nb));
+        g.fill(p);
+        continue;
+      }
       const f = 1 - (q + 0.5) / DOT_BANDS;
       const a0 = this.arcade ? (aiming ? L.path.aAim : L.path.aCoast) : aiming ? 0.95 : 0.7;
       g.fillStyle = css(col, dim * a0 * (0.25 + 0.75 * f));
@@ -950,7 +980,11 @@ export class Renderer {
       g.stroke();
       g.setLineDash([]);
     }
-    if (this.arcade) { this.arcadeMarkers(p, ship, tr, readouts, lookup, every, dud); return; }
+    if (this.arcade) {
+      this.arcadeTethers(aiming, lookup);
+      this.arcadeMarkers(p, ship, tr, readouts, lookup, every, dud);
+      return;
+    }
     // Markers.
     g.font = '11px ui-sans-serif, system-ui';
     for (const r of readouts) {
@@ -1244,7 +1278,7 @@ export class Renderer {
   }
 
   /** Every base's capture ring, faint (ambient); the one the path docks in lights up SAFE (status). */
-  private captureRings(dockAt: number) {
+  private captureRings(dockAt: number, dimK = 1) {
     const a = this.app;
     const g = this.ctx;
     const w = a.world;
@@ -1266,7 +1300,7 @@ export class Renderer {
         g.save();
         g.setLineDash([2, 6]);
         g.lineDashOffset = -t * 6;
-        g.strokeStyle = css(mix(a.look(b.id).color, WHITE, 0.3), rock ? L.capture.rockA : L.capture.baseA);
+        g.strokeStyle = css(mix(a.look(b.id).color, WHITE, 0.3), dimK * (rock ? L.capture.rockA : L.capture.baseA));
         g.lineWidth = L.ambient.w;
         g.stroke();
         g.restore();
@@ -1275,22 +1309,54 @@ export class Renderer {
   }
 
   /**
-   * The body a ship's current trip started from: its host while docked, else
-   * where the flight in progress launched. (Not App.homeOf, which is the body
-   * it's parked on or still leaving.)
+   * Miss tethers (App.aimTethers / coastTethers, tether.ts): for each near miss, a SELF dot on the
+   * path at the closest approach, a SELF line from it to a dashed ghost of the body where the body
+   * will be then, and an AMBIENT ghost of its capture ring: how far off the catch is, and which way.
+   * Brighter the closer the miss (AMBIENT at the reach, STATUS grazing the ring); dimmer while coasting.
    */
-  private tripStart(ship: number): number {
+  private arcadeTethers(aiming: boolean, lookup: (id: number, step: number) => [number, number] | null) {
     const a = this.app;
-    const b = a.world.body(ship);
-    if (!b) return -1;
-    if (b.attach && b.attach.mode !== AttachMode.Crash) return b.attach.host;
-    return a.rules.ship(a.game, ship)?.rec?.from ?? -1;
-  }
-
-  /** True when the predicted path ends caught by the body it left: a shot that goes nowhere. */
-  private fallsBack(ship: number, readouts: Readout[]): boolean {
-    const home = this.tripStart(ship);
-    return home >= 0 && readouts.some((r) => r.kind === 'dock' && r.body === home);
+    const A = a.settings.arcade;
+    if (!A?.tether) return;
+    const list = aiming ? a.aimTethers : a.coastTethers;
+    if (!list.length) return;
+    const g = this.ctx;
+    const T = L.tether;
+    const kc = aiming ? 1 : T.coastK;
+    const n = Math.min(list.length, A.tetherMax);
+    for (let i = 0; i < n; i++) {
+      const t = list[i];
+      if (t.step < a.world.step) continue;
+      const b = a.world.body(t.body);
+      if (!b) continue;
+      const [ox, oy] = a.originAt(t.at, lookup);
+      const [sx, sy] = this.V(t.sx, t.sy, ox, oy);
+      const [bx, by] = this.V(t.bx, t.by, ox, oy);
+      const rb = a.drawRadius(b);
+      const rc = Math.max(rb, a.world.captureRadius(b) * a.zoom);
+      const near = Math.max(0, Math.min(1, (A.tetherReach - t.ratio) / Math.max(1e-6, A.tetherReach - 1)));
+      const alpha = kc * (L.ambient.a + (L.status.a - L.ambient.a) * near);
+      // The line stops at the body ghost's edge (or at the dot, inside it).
+      const dx = bx - sx, dy = by - sy, d = Math.hypot(dx, dy);
+      if (d > rb + T.dot) {
+        const ex = bx - (dx / d) * rb, ey = by - (dy / d) * rb;
+        g.beginPath(); g.moveTo(sx, sy); g.lineTo(ex, ey);
+        g.strokeStyle = css(L.color.self, alpha);
+        g.lineWidth = T.w;
+        g.stroke();
+      }
+      g.setLineDash(T.dash);
+      g.lineWidth = L.ambient.w;
+      g.beginPath(); g.arc(bx, by, rb, 0, Math.PI * 2);
+      g.strokeStyle = css(L.color.self, kc * T.ghostA);
+      g.stroke();
+      g.beginPath(); g.arc(bx, by, rc, 0, Math.PI * 2);
+      g.strokeStyle = css(L.color.self, kc * L.ambient.a * T.ringK);
+      g.stroke();
+      g.setLineDash([]);
+      g.fillStyle = css(L.color.self, alpha);
+      g.beginPath(); g.arc(sx, sy, T.dot, 0, Math.PI * 2); g.fill();
+    }
   }
 
   /**
@@ -1305,8 +1371,10 @@ export class Renderer {
     const g = this.ctx;
     const t = a.realTime;
     const M = L.marker;
+    // `dud` is whether it is drawn as one; whether it is one is fallsBack (its ring may be hidden).
+    const fellBack = dud || a.fallsBack(ship, readouts);
     // Slingshots ahead (Rules.grazeFuel): a spark where a pass will pay fuel back, bigger for more.
-    if (!dud) {
+    if (!fellBack) {
       let end = Infinity;
       for (const r of readouts) if (r.kind === 'dock' || r.kind === 'collision') end = Math.min(end, r.step);
       const sb = a.world.body(ship), st = a.rules.ship(a.game, ship);
@@ -1330,6 +1398,9 @@ export class Renderer {
       g.fill();
     }
     for (const r of readouts) {
+      // Verdicts show only when ArcadeApp.verdicts says (the crash X always does while aiming).
+      const kind = r.kind === 'collision' ? 'crash' : r.kind === 'dock' ? (fellBack ? 'dud' : 'dock') : r.kind === 'dockFail' ? (r.extra ? 'warn' : 'fuel') : null;
+      if (!kind || !a.verdictOn(kind, r.step)) continue;
       const k = Math.max(0, Math.min(p.steps.length - 1, Math.round((r.step - p.steps[0]) / every)));
       const [ox, oy] = a.originAt(p.steps[k], lookup);
       const [x, y] = this.V(tr[2 * k], tr[2 * k + 1], ox, oy);
@@ -1339,7 +1410,7 @@ export class Renderer {
         g.lineCap = 'round';
         this.stroke(L.color.danger, L.act);
         g.lineCap = 'butt';
-      } else if (r.kind === 'dock' && dud) {
+      } else if (r.kind === 'dock' && fellBack) {
         // Falls back home: a small grey ring, no ghost, no pulse.
         g.beginPath(); g.arc(x, y, M.dud, 0, Math.PI * 2);
         this.stroke(L.color.dud, L.ambient, 3);
@@ -1366,8 +1437,280 @@ export class Renderer {
         const e = M.warn;
         g.beginPath(); g.moveTo(x, y - e); g.lineTo(x + e, y); g.lineTo(x, y + e); g.lineTo(x - e, y); g.closePath();
         this.stroke(L.color.warn, L.act, 0.85);
+      } else if (r.kind === 'dockFail') {
+        // Reaches the ring, but the tank can't pay for the landing: the diamond in FUEL's empty colour, a dot inside.
+        const e = M.warn;
+        g.beginPath(); g.moveTo(x, y - e); g.lineTo(x + e, y); g.lineTo(x, y + e); g.lineTo(x - e, y); g.closePath();
+        this.stroke(L.color.danger, L.act, 0.85);
+        g.fillStyle = css(L.color.danger, L.act.a);
+        g.beginPath(); g.arc(x, y, 1.75, 0, Math.PI * 2); g.fill();
       }
     }
+  }
+
+  // ------------------------------------------------------- shift view
+
+  /** Scratch colour for the ramp (no allocation per band). */
+  private rampRGB: RGB = [0, 0, 0];
+  /** Streak bodies, rebuilt when the world's massive bodies change. */
+  private streakSet: { from: unknown; list: StreakBody[]; speed: Map<number, number> } | null = null;
+  /** 'near' streaks: each body's pieces this frame, and the streak bodies by id. */
+  private streakWins = new Map<number, number[]>();
+  private streakById = new Map<number, StreakBody>();
+
+  /** How far the shift view is in (App.shiftK), smoothed; 0 off arcade or with the view off. */
+  private shiftEase(): number {
+    const k = this.arcade && this.app.settings.arcade?.shift ? this.app.shiftK : 0;
+    return k * k * (3 - 2 * k);
+  }
+
+  /** Alpha factor of band q of n: 1 at the near end down to farK at the far end. */
+  private farFade(q: number, n: number): number {
+    return 1 - (1 - L.shift.farK) * (n > 1 ? q / (n - 1) : 0);
+  }
+
+  /** The drawing step for "now": between the last two steps, as bodies are drawn. */
+  private nowStep(): number {
+    const a = this.app;
+    return a.prev.size ? a.world.step - 1 + a.alpha : a.world.step;
+  }
+
+  /** Where a body is at a step for the shift view: its rail, else the aim path. */
+  private shiftLookup = (id: number, step: number): [number, number] | null => {
+    const a = this.app;
+    return railAt(a.world, id, step) ?? (a.aimPred ? pathAt(a.aimPred, id, step) : null);
+  };
+
+  /**
+   * Streaks (docs/core-loop.md, 1.5b): every rail body's path from now to the aim's horizon, in the
+   * ramp's time bands. One path per band for all planets (and the moon) and one for all rocks: two
+   * strokes a band, never one per body. Around a pinned host in the star's frame a piece is a circular
+   * arc; otherwise (the moon, or a followed frame) a short polyline. Pieces off screen are skipped.
+   */
+  private shiftStreaks(k: number) {
+    const a = this.app, A = a.settings.arcade!, S = L.shift, g = this.ctx, w = a.world;
+    const steps = a.shiftSteps;
+    if (!(steps > 0)) return;
+    const nb = Math.max(1, Math.round(A.shiftBands));
+    const now = this.nowStep();
+    const H = steps / STEPS_PER_SEC;
+    if (!this.streakSet || this.streakSet.from !== w.massive) {
+      const list = streakBodies(w, (id) => a.look(id).role === 'rock');
+      // Fastest a body can move (u/s): its rail's speed plus its hosts'; sets a polyline's point count.
+      const speed = new Map<number, number>();
+      const sp = (id: number): number => {
+        const b = w.body(id);
+        if (!b?.rail) return 0;
+        const v = Math.abs(b.rail.w) * b.rail.r + (b.rail.host >= 0 ? sp(b.rail.host) : 0);
+        return v;
+      };
+      for (const s of list) speed.set(s.id, sp(s.id));
+      this.streakSet = { from: w.massive, list, speed };
+    }
+    const { list, speed } = this.streakSet;
+    const plain = a.frame < 0 && !a.ease;
+    const dt = w.config.dt;
+    const z = a.zoom, W = a.W, Hh = a.H;
+    const [c0x, c0y] = a.toScreen(0, 0);
+    // 'near': each body's streak only around where the aim path crosses its orbit. Per body, the
+    // pieces as [from, to] seconds from now, flat; a piece runs nearPx (plus the meeting's width) either side.
+    const near = A.streaks === 'near';
+    const wins = this.streakWins;
+    if (near) {
+      wins.clear();
+      const byId = this.streakById;
+      if (byId.size !== list.length) { byId.clear(); for (const s of list) byId.set(s.id, s); }
+      for (const c of a.aimCrossings) {
+        const s = byId.get(c.body);
+        const v = speed.get(c.body) ?? 0;
+        if (!s || !(v > 0)) continue;
+        const half = (S.nearPx / z + c.hw) / v;
+        const ta = secFrom(now, c.step);
+        let arr = wins.get(c.body);
+        if (!arr) { arr = []; wins.set(c.body, arr); }
+        // From where the body is now to just past its ghost (fromNow), or only around the ghost.
+        arr.push(S.fromNow ? 0 : ta - half, ta + half);
+      }
+    }
+    const whole = [0, Infinity];
+    g.lineCap = 'round';
+    for (let pass = 0; pass < 2; pass++) {
+      const rocks = pass === 1;
+      const lw = rocks ? S.rockW : S.planetW, la = (rocks ? (near ? S.nearRockA : S.rockA) : S.planetA) * k;
+      for (let i = 0; i < nb; i++) {
+        const t0 = bandStartSec(i, nb, A.shiftMaxSec);
+        if (t0 >= H) break;
+        const t1 = Math.min(H, bandStartSec(i + 1, nb, A.shiftMaxSec));
+        g.beginPath();
+        let any = false;
+        for (const s of list) {
+          if (s.rock !== rocks) continue;
+          // One lap at most (lapSec).
+          const lap = lapSec(s.w);
+          if (t0 >= lap) continue;
+          const ws = near ? wins.get(s.id) : whole;
+          if (!ws) continue;
+          for (let wi = 0; wi < ws.length; wi += 2) {
+          const ta = Math.max(t0, ws[wi]), tb = Math.min(t1, lap, ws[wi + 1]);
+          if (!(tb > ta)) continue;
+          const sa = now + ta * STEPS_PER_SEC, sb = now + tb * STEPS_PER_SEC;
+          if (plain && s.fixed) {
+            const R = s.r * z;
+            if (R < 0.5) continue;
+            const cx = c0x + s.hx * z, cy = c0y - s.hy * z;
+            // Off screen: the ring misses the view, or the view sits inside it.
+            if (cx + R < 0 || cx - R > W || cy + R < 0 || cy - R > Hh) continue;
+            const far = Math.max(Math.hypot(cx, cy), Math.hypot(cx - W, cy), Math.hypot(cx, cy - Hh), Math.hypot(cx - W, cy - Hh));
+            if (far < R - lw) continue;
+            const th0 = s.phase + s.w * (sa * dt), th1 = s.phase + s.w * (sb * dt);
+            const sweep = th1 - th0;
+            g.moveTo(cx + R * Math.cos(-th0), cy + R * Math.sin(-th0));
+            if (Math.abs(sweep) >= 2 * Math.PI) g.arc(cx, cy, R, 0, 2 * Math.PI);
+            else g.arc(cx, cy, R, -th0, -th1, sweep > 0);
+            any = true;
+            continue;
+          }
+          const px = (speed.get(s.id) ?? 0) * ((sb - sa) / STEPS_PER_SEC) * z;
+          const n = Math.max(2, Math.min(32, Math.ceil(px / S.segPx)));
+          let first = true;
+          for (let j = 0; j <= n; j++) {
+            const st = sa + ((sb - sa) * j) / n;
+            const q = railAt(w, s.id, st);
+            if (!q) break;
+            const [ox, oy] = plain ? [0, 0] : a.originAt(st, this.shiftLookup);
+            const [x, y] = this.V(q[0], q[1], ox, oy);
+            if (first) { g.moveTo(x, y); first = false; } else g.lineTo(x, y);
+          }
+          any = true;
+          }
+        }
+        if (!any) continue;
+        g.strokeStyle = css(bandColor(i, nb, S.stops, this.rampRGB), la * this.farFade(i, nb));
+        g.lineWidth = lw;
+        g.stroke();
+      }
+    }
+    g.lineCap = 'butt';
+    // The body itself at each crossing: its disc in its own colour, ringed in the colour of the moment it is there.
+    if (near) {
+      for (const c of a.aimCrossings) {
+        const b = w.body(c.body);
+        const sec = secFrom(now, c.step);
+        if (!b || !(sec >= 0)) continue;
+        const [ox, oy] = plain ? [0, 0] : a.originAt(c.step, this.shiftLookup);
+        const [x, y] = this.V(c.bx, c.by, ox, oy);
+        const rb = Math.max(a.drawRadius(b), 2);
+        if (x + rb < 0 || y + rb < 0 || x - rb > W || y - rb > Hh) continue;
+        g.beginPath(); g.arc(x, y, rb, 0, Math.PI * 2);
+        g.fillStyle = css(a.look(c.body).color as RGB, S.crossA * k);
+        g.fill();
+        if (S.crossRingA > 0) {
+          g.strokeStyle = css(timeColor(sec, nb, A.shiftMaxSec, S.stops, this.rampRGB), S.crossRingA * k);
+          g.lineWidth = L.status.w;
+          g.stroke();
+        }
+      }
+    }
+  }
+
+  /**
+   * Where a body stands now is the past of the shot: while aiming, every moving body's present disc is
+   * dimmed toward the background (in flight, only those with a ghost on the path), so the ghosts
+   * (where they will be) read as the ones that count.
+   */
+  private shiftPast(k: number) {
+    const a = this.app, g = this.ctx, S = L.shift;
+    if (!(S.pastDim > 0) || a.settings.arcade?.streaks !== 'near') return;
+    g.fillStyle = `rgba(5,7,14,${Math.min(1, S.pastDim * k)})`;
+    g.beginPath();
+    const dim = (b: Body) => {
+      const [x, y] = a.bodyScreen(b.id);
+      const r = a.drawRadius(b) + 1;
+      if (x + r < 0 || y + r < 0 || x - r > a.W || y - r > a.H) return;
+      g.moveTo(x + r, y); g.arc(x, y, r, 0, Math.PI * 2);
+    };
+    if (a.aim) {
+      // While aiming, every moving body: the whole present sky is the past of the shot.
+      const w = a.world;
+      for (const i of w.massive) { const b = w.bodies[i]; if (b.rail && !b.pinned) dim(b); }
+    } else {
+      let last = -1;
+      for (const c of a.aimCrossings) {
+        const b = a.world.body(c.body);
+        if (!b || c.body === last || c.step <= a.world.step) continue;
+        last = c.body;
+        dim(b);
+      }
+    }
+    g.fill();
+  }
+
+  /**
+   * The ribbon (1.5c): the span between the aim's two side paths, filled faintly in the ramp's time
+   * bands (one fill per band). It ends where either side ends.
+   */
+  private shiftRibbon(k: number) {
+    const a = this.app, A = a.settings.arcade!, rb = a.ribbon!, g = this.ctx;
+    const nb = Math.max(1, Math.round(A.shiftBands));
+    const n = rb.steps.length;
+    const now = a.world.step;
+    const L0: number[] = [], R0: number[] = [];
+    const plain = a.frame < 0 && !a.ease;
+    for (let j = 0; j < n; j++) {
+      const [ox, oy] = plain ? [0, 0] : a.originAt(rb.steps[j], this.shiftLookup);
+      const [lx, ly] = this.V(rb.l[2 * j], rb.l[2 * j + 1], ox, oy);
+      const [rx, ry] = this.V(rb.r[2 * j], rb.r[2 * j + 1], ox, oy);
+      L0.push(lx, ly); R0.push(rx, ry);
+    }
+    // Runs of samples in the same band, each closed as left forward then right back.
+    let j = 0;
+    while (j < n - 1) {
+      const q = shiftBand(secFrom(now, (rb.steps[j] + rb.steps[j + 1]) / 2), nb, A.shiftMaxSec);
+      let e = j + 1;
+      while (e < n - 1 && shiftBand(secFrom(now, (rb.steps[e] + rb.steps[e + 1]) / 2), nb, A.shiftMaxSec) === q) e++;
+      g.beginPath();
+      g.moveTo(L0[2 * j], L0[2 * j + 1]);
+      for (let m = j + 1; m <= e; m++) g.lineTo(L0[2 * m], L0[2 * m + 1]);
+      for (let m = e; m >= j; m--) g.lineTo(R0[2 * m], R0[2 * m + 1]);
+      g.closePath();
+      g.fillStyle = css(bandColor(q, nb, L.shift.stops, this.rampRGB), L.shift.ribbonA * k * this.farFade(q, nb));
+      g.fill();
+      j = e;
+    }
+  }
+
+  /**
+   * Ghosts in the ribbon (1.5d, App.aimGhosts): each body's dashed disc and capture ring where it will
+   * be when the robot passes, in the ramp colour of that moment. No line to the path.
+   */
+  private shiftGhosts(k: number) {
+    const a = this.app, A = a.settings.arcade!, g = this.ctx, S = L.shift;
+    if (!a.aimGhosts.length) return;
+    const nb = Math.max(1, Math.round(A.shiftBands));
+    const plain = a.frame < 0 && !a.ease;
+    g.setLineDash(S.ghostDash);
+    g.lineWidth = L.ambient.w;
+    for (const gh of a.aimGhosts) {
+      if (gh.step < a.world.step) continue;
+      const b = a.world.body(gh.body);
+      if (!b) continue;
+      const sec = secFrom(a.world.step, gh.step);
+      const c = timeColor(sec, nb, A.shiftMaxSec, S.stops, this.rampRGB);
+      const [ox, oy] = plain ? [0, 0] : a.originAt(gh.step, this.shiftLookup);
+      const [x, y] = this.V(gh.bx, gh.by, ox, oy);
+      const rb = a.drawRadius(b);
+      const rc = Math.max(rb, gh.cap * a.zoom);
+      if (x + rc < 0 || y + rc < 0 || x - rc > a.W || y - rc > a.H) continue;
+      g.beginPath(); g.arc(x, y, rb, 0, Math.PI * 2);
+      g.strokeStyle = css(c, S.ghostA * k);
+      g.stroke();
+      if (rc > rb + 2) {
+        g.beginPath(); g.arc(x, y, rc, 0, Math.PI * 2);
+        g.strokeStyle = css(c, S.ghostRingA * k);
+        g.stroke();
+      }
+    }
+    g.setLineDash([]);
   }
 
   // ------------------------------------------------------------- effects
