@@ -5,8 +5,8 @@
 
 import GUI from 'lil-gui';
 import type { App } from './app';
-import { arcadeSettings } from './arcadetuning';
-import { encodeSettings, type Settings } from './tuning';
+import { encodeSettings, type Experiment, type Settings } from './tuning';
+import { EXPERIMENT_LABELS, EXPERIMENTS, experimentSettings } from './experiments';
 
 type Add = (f: GUI, o: object, k: string, ...args: unknown[]) => ReturnType<GUI['add']>;
 
@@ -21,6 +21,8 @@ export interface PanelKit {
   /** Call after changing a value by hand (saves the URL, tells the page). */
   changed: () => void;
   restart: () => void;
+  /** Go over to a named preset: its settings, whole, and a restart. */
+  preset: (name: Experiment) => void;
 }
 
 /** A layout adds its folders and returns the ones to start closed. */
@@ -29,7 +31,7 @@ export type Layout = (k: PanelKit) => GUI[];
 export interface PanelOptions {
   title?: string;
   /** The page's defaults: what "reset" goes back to and what the URL is relative to. */
-  defaults?: () => Settings;
+  defaults?: (experiment?: string) => Settings;
   layout?: Layout;
   /** Hidden entirely (not just collapsed) when closed: for a page with nothing else on screen. */
   hideWhenClosed?: boolean;
@@ -37,11 +39,11 @@ export interface PanelOptions {
 
 export class Panel {
   gui: GUI;
-  defaults: () => Settings;
+  defaults: (experiment?: string) => Settings;
   hideWhenClosed: boolean;
   constructor(public app: App, public restart: () => void, public onChange: () => void, opts: PanelOptions = {}) {
     const s = app.settings;
-    this.defaults = opts.defaults ?? arcadeSettings;
+    this.defaults = opts.defaults ?? experimentSettings;
     this.hideWhenClosed = !!opts.hideWhenClosed;
     const gui = new GUI({ title: opts.title ?? 'Tuning', width: 300 });
     this.gui = gui;
@@ -57,7 +59,7 @@ export class Panel {
       c.onFinishChange(() => { this.saveUrl(); restart(); });
       return c;
     };
-    const closed = (opts.layout ?? arcadeLayout)({ gui, s, live, restartOn, changed, restart });
+    const closed = (opts.layout ?? arcadeLayout)({ gui, s, live, restartOn, changed, restart, preset: (name) => this.replace(this.defaults(name)) });
 
     // Presets.
     const ps = gui.addFolder('Presets');
@@ -69,7 +71,7 @@ export class Panel {
         if (!t) return;
         try { this.replace(JSON.parse(t) as Settings); } catch { alert('Not valid JSON'); }
       },
-      reset: () => { this.replace(this.defaults()); },
+      reset: () => { this.replace(this.defaults(s.lab?.preset)); },
     };
     ps.add(P, 'copyLink').name('copy link (preset URL)');
     ps.add(P, 'copyJson').name('copy JSON');
@@ -83,13 +85,15 @@ export class Panel {
 
   replace(next: Settings) {
     const s = this.app.settings;
-    const d = this.defaults();
+    const d = this.defaults(next.lab?.preset);
     Object.assign(s.tuning, d.tuning, next.tuning ?? {});
     Object.assign(s.config, d.config, next.config ?? {});
     Object.assign(s.rules, d.rules, next.rules ?? {});
     Object.assign(s.params, d.params, next.params ?? {});
     if (s.arcade && d.arcade) Object.assign(s.arcade, d.arcade, next.arcade ?? {});
-    if (next.scenario) s.scenario = next.scenario;
+    if (s.lab && d.lab) Object.assign(s.lab, d.lab, next.lab ?? {});
+    s.scenario = next.scenario ?? d.scenario;
+    this.onChange();
     this.gui.controllersRecursive().forEach((c) => c.updateDisplay());
     this.saveUrl();
     this.restart();
@@ -97,8 +101,8 @@ export class Panel {
 
   /** Puts the settings in ?p= (none when all are defaults), keeping other params; ?s= is folded into p. */
   saveUrl() {
-    const q = encodeSettings(this.app.settings, this.defaults());
-    const keep = location.search.slice(1).split('&').filter((x) => x && !/^[ps](=|$)/.test(x));
+    const q = encodeSettings(this.app.settings, this.defaults(this.app.settings.lab?.preset));
+    const keep = location.search.slice(1).split('&').filter((x) => x && !/^[psx](=|$)/.test(x));
     if (q) keep.push(`p=${q}`);
     history.replaceState(null, '', `${location.pathname}${keep.length ? `?${keep.join('&')}` : ''}${location.hash}`);
   }
@@ -115,9 +119,43 @@ export class Panel {
  * The knobs arcade plays on (arcadetuning.ts, arcadeConfig / arcadeRules). All apply
  * at once except those marked ↺, which take effect on a restart.
  */
-export function arcadeLayout({ gui, s, live, changed, restart }: PanelKit): GUI[] {
-  const A = s.arcade!;
-  gui.add({ restart }, 'restart').name('↺ restart arcade');
+export function arcadeLayout({ gui, s, live, restartOn, changed, restart, preset }: PanelKit): GUI[] {
+  const A = s.arcade!, X = s.lab!;
+  gui.add({ restart }, 'restart').name('↺ restart');
+
+  // The route experiments (docs/web-gameplay-build-plan.md). A preset button replaces every setting and restarts.
+  const ex = gui.addFolder('Experiments');
+  for (const n of EXPERIMENTS) {
+    const c = ex.add({ go: () => preset(n) }, 'go').name(EXPERIMENT_LABELS[n]);
+    const mark = () => { c.name(`${X.preset === n ? '● ' : ''}${EXPERIMENT_LABELS[n]}`); return c; };
+    c.updateDisplay = mark;
+    mark();
+  }
+
+  // Things to try inside an experiment. ↺ restarts.
+  const tr = gui.addFolder('Try');
+  restartOn(tr, s, 'scenario', { 'small lab': 'lab', 'whole arcade': 'arcade' }).name('↺ system');
+  live(tr, X, 'editor', { 'draft, then launch': 'draft', 'let go to fire': 'release' }).name('burn editor');
+  live(tr, X, 'nodes', { none: 0, one: 1 }).name('later burns');
+  live(tr, s.tuning, 'thrustStyle', { 'pull back': 'slingshot', 'push forward': 'direct' }).name('drag to');
+  live(tr, A, 'shift').name('shift view');
+  live(tr, A, 'verdicts', ['always', 'late', 'never']).name('landing marks');
+  live(tr, X, 'numbers').name('fuel numbers');
+  restartOn(tr, s.rules, 'tank', { '30': 30, '40': 40, '50': 50, '60': 60 }).name('↺ tank');
+  restartOn(tr, s.config, 'baseBrakeFree').name('↺ home lands you free');
+  restartOn(tr, s.config, 'autoDock').name('↺ any ring catches');
+  restartOn(tr, s.rules, 'grazeFuel', { off: 0, 'up to 5': 5, 'up to 10': 10 }).name('↺ slingshot fuel');
+  live(tr, s.tuning, 'maxDv', { '12': 12, '15': 15, '20': 20, '30': 30 }).name('biggest burn');
+  live(tr, X, 'retry').name('retry from last departure');
+  live(tr, X, 'rewind').name('rewind button');
+  live(tr, X, 'fastCoast', { off: 0, '2×': 2, '4×': 4, '8×': 8 }).name('fast coast');
+  live(tr, s.rules, 'reserve', 0, 15, 1).name('reserve mark Δv');
+  restartOn(tr, s.params, 'nearOre', 0, 400, 5).name('↺ near ore');
+  restartOn(tr, s.params, 'richOre', 0, 400, 5).name('↺ rich ore');
+  restartOn(tr, s.params, 'nearGrade', 1, 5, 0.5).name('↺ near worth ×');
+  restartOn(tr, s.params, 'richGrade', 1, 5, 0.5).name('↺ rich worth ×');
+  restartOn(tr, s.rules, 'bayUnits', 10, 60, 1).name('↺ launch bay (lanes)');
+  restartOn(tr, s.rules, 'fuelSpace', 0, 1.5, 0.05).name('↺ bay per fuel (lanes)');
 
   // Robots (arcade.ts): when one is written off, and the clock.
   const ro = gui.addFolder('Robots');
@@ -223,5 +261,5 @@ export function arcadeLayout({ gui, s, live, changed, restart }: PanelKit): GUI[
   live(sn, s.tuning, 'sound').name('sound');
   live(sn, s.tuning, 'volume', 0, 1, 0.05).name('volume');
 
-  return [th, sh, pr, dk, fu, ln, vw, sn];
+  return [tr, ro, th, sh, pr, dk, fu, ln, vw, sn];
 }

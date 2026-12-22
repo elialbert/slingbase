@@ -207,20 +207,21 @@ export class Renderer {
     g.setTransform(a.dpr, 0, 0, a.dpr, 0, 0);
     this.background();
     const T = a.t;
-    const readouts = a.aim ? a.aimReadouts : a.coastReadouts;
+    const ed = a.editing;
+    const readouts = ed ? a.aimReadouts : a.coastReadouts;
     if (T.pullZones && !this.arcade) this.pullZones();
     // The shift view (shift.ts): how far it is eased in, smoothed; what it dims is drawn at (1 − dim·k).
     const sk = this.shiftEase();
     const A0 = this.arcade ? a.settings.arcade : undefined;
     const dimK = 1 - L.shift.dim * sk;
     // What the view draws (streaks, ribbon, ghosts): eased while aiming; steady, quieter, for a selected robot in flight.
-    const vk = a.aim ? sk : a.shiftCoast && A0?.shift ? Math.max(sk, L.shift.coastK) : sk;
+    const vk = ed ? sk : a.shiftCoast && A0?.shift ? Math.max(sk, L.shift.coastK) : sk;
     if (T.showFutures && dimK > 0.02) this.futures(dimK);
     this.trails();
     if (this.arcade) {
       this.lanes(dimK);
       const dock = readouts.find((r) => r.kind === 'dock');
-      const ship = a.aim ? a.aim.ship : a.selected;
+      const ship = ed ? ed.ship : a.selected;
       this.captureRings(dock && !this.app.fallsBack(ship, readouts) && a.verdictOn('dock', dock.step) ? dock.body : -1, dimK);
       this.buildRings();
       if (vk > 0) this.shiftStreaks(vk);
@@ -229,11 +230,14 @@ export class Renderer {
     else { this.markers(); this.ghost(); }
     this.bodies();
     if (vk > 0) this.shiftPast(vk);
-    const pred = a.aim ? a.aimPred : a.coastPred;
-    if (pred) this.prediction(pred, a.aim ? a.aim.ship : a.selected, readouts, !!a.aim);
+    const pred = ed ? a.aimPred : a.coastPred;
+    if (a.draft && a.draftBase) this.basePath(a.draftBase, a.draft.ship);
+    if (pred) this.prediction(pred, ed ? ed.ship : a.selected, readouts, !!ed);
+    if (this.arcade) this.landing(pred, ed ? ed.ship : a.selected);
     if (vk > 0) this.shiftGhosts(vk);
     if (!this.arcade) this.selection();
     if (a.aim) this.aim();
+    if (a.draft) this.draftMarks();
     this.effects();
     if (T.labels) this.labels();
   }
@@ -626,7 +630,7 @@ export class Renderer {
   private deliveries(x: number, y: number, r: number, id: number) {
     const a = this.app;
     const mk = a.rules.market(a.game, id);
-    const n = Math.min(L.lightsMax, Math.floor((mk?.delivered ?? 0) / a.settings.rules.cargoCap + 1e-6));
+    const n = Math.min(L.lightsMax, Math.floor((mk?.delivered ?? 0) / (a.settings.lab?.lightWorth || a.settings.rules.cargoCap) + 1e-6));
     if (n <= 0) return;
     const g = this.ctx;
     const R = r + 5;
@@ -666,6 +670,10 @@ export class Renderer {
     for (const rt of a.game.routes) {
       if (!a.world.body(rt.from) || !a.world.body(rt.to)) continue;
       const want = a.rules.laneOdds(a.game, a.world, rt);
+      if (rt.retired && want < 1) continue; // a better lane took over; a robot may still be finishing on it
+      // Lanes kept side by side bow further out one by one; the ones robots have orders for stand out.
+      const nth = a.game.routes.filter((q) => q.from === rt.from && q.to === rt.to && q.id < rt.id).length;
+      const used = !(a.settings.rules.laneAlternatives > 0) || a.game.ships.some((s) => s.orders.includes(rt.id));
       const was = this.laneShown.get(rt.id) ?? want;
       const o = was + (want - was) * Math.min(1, Math.max(0, ease));
       this.laneShown.set(rt.id, o);
@@ -673,9 +681,9 @@ export class Renderer {
       const [x1, y1] = a.bodyScreen(rt.to);
       const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy);
       if (len < 4) continue;
-      const bow = Math.min(40, len * 0.15);
+      const bow = Math.min(40, len * 0.15) * (1 + 0.55 * nth);
       const cx = (x0 + x1) / 2 - (dy / len) * bow, cy = (y0 + y1) / 2 + (dx / len) * bow;
-      g.strokeStyle = css(L.color.cargo, dimK * (L.lane.aMin + (L.lane.aMax - L.lane.aMin) * o));
+      g.strokeStyle = css(L.color.cargo, dimK * (used ? 1 : 0.5) * (L.lane.aMin * (used && nth + a.settings.rules.laneAlternatives > 0 ? 3 : 1) + (L.lane.aMax - L.lane.aMin) * o));
       g.lineWidth = L.lane.w + L.lane.wGain * o;
       g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo(cx, cy, x1, y1); g.stroke();
     }
@@ -693,18 +701,18 @@ export class Renderer {
     const a = this.app;
     const g = this.ctx;
     // The robot being aimed is the pilot: grabbing it takes over, which applies once time runs again.
-    const pilot = b.id === (a.aim ? a.aim.ship : a.game.pilot);
+    const pilot = b.id === (a.editing?.ship ?? a.game.pilot);
     if (pilot) this.fuelRing(b, x, y);
     const s = a.rules.ship(a.game, b.id);
     if (!s) return;
     // Not while you're aiming it (the take-over applies once time runs again).
-    if (a.aim?.ship !== b.id && a.rules.inTrouble(a.game, a.world, s)) {
+    if (a.editing?.ship !== b.id && a.rules.inTrouble(a.game, a.world, s)) {
       // In trouble: DANGER brackets breathing round it.
       const u = pulse(a.realTime, L.pulseHz, b.id);
       this.brackets(x, y, 12 + 2 * u, 5);
       this.stroke(L.color.danger, L.status, 0.6 + 0.4 * u);
     }
-    const cap = a.settings.rules.cargoCap;
+    const cap = a.rules.capOf(s);
     const f = cap > 0 ? Math.min(1, s.cargo / cap) : 0;
     if (f > 0.01) {
       const R = pilot ? L.fuel.px + 4 : 10;
@@ -778,7 +786,8 @@ export class Renderer {
   /** Heading for drawing a ship: thrust if burning/aiming, else velocity relative to frame. */
   private heading(b: Body): number {
     const a = this.app;
-    if (a.aim && a.aim.ship === b.id && (a.aim.dvx || a.aim.dvy)) return Math.atan2(a.aim.dvy, a.aim.dvx);
+    const ed = a.editing;
+    if (ed && ed.ship === b.id && (ed.dvx || ed.dvy)) return Math.atan2(ed.dvy, ed.dvx);
     const burn = a.world.burns.find((u) => u.ship === b.id);
     if (burn) return Math.atan2(burn.dy, burn.dx);
     if (b.attach) {
@@ -874,7 +883,7 @@ export class Renderer {
     }
     // Cargo pip.
     if (st && st.cargo > 0) {
-      const f = Math.min(1, st.cargo / a.settings.rules.cargoCap);
+      const f = Math.min(1, st.cargo / Math.max(1, a.rules.capOf(st)));
       g.fillStyle = css(GOLD, 0.9);
       g.fillRect(-bw * 0.42, bh * 0.5 - 2.5, bw * 0.84 * f, 2);
     }
@@ -1172,13 +1181,18 @@ export class Renderer {
     g.beginPath(); g.moveTo(x, y); g.lineTo(x + dx, y + dy);
     this.stroke(L.color.self, L.ambient, 1.2);
     g.setLineDash([]);
-    const dv = Math.hypot(am.dvx, am.dvy);
-    if (!(dv > 0)) return;
-    const ux = am.dvx / dv, uy = -am.dvy / dv;
-    const r0 = L.fuel.px * 0.5;
+    this.burnArrow(x, y, am.dvx, am.dvy, L.fuel.px * 0.5, this.robotColor(am.ship), L.act);
+  }
+
+  /** A burn as an arrow from (x, y), its length the burn's size. Returns where its head is. */
+  private burnArrow(x: number, y: number, dvx: number, dvy: number, r0: number, col: RGB, tier: Tier): [number, number] {
+    const a = this.app;
+    const g = this.ctx;
+    const dv = Math.hypot(dvx, dvy);
+    if (!(dv > 0)) return [x, y];
+    const ux = dvx / dv, uy = -dvy / dv;
     const len = r0 + 12 + (dv / a.t.maxDv) * 64;
     const hx = x + ux * len, hy = y + uy * len, hs = 7;
-    const col = this.robotColor(am.ship);
     g.lineCap = 'round';
     g.lineJoin = 'round';
     g.beginPath();
@@ -1186,9 +1200,102 @@ export class Renderer {
     g.moveTo(hx - ux * hs - uy * hs * 0.7, hy - uy * hs + ux * hs * 0.7);
     g.lineTo(hx, hy);
     g.lineTo(hx - ux * hs + uy * hs * 0.7, hy - uy * hs - ux * hs * 0.7);
-    this.stroke(col, L.act);
+    this.stroke(col, tier);
     g.lineCap = 'butt';
     g.lineJoin = 'miter';
+    return [hx + ux * 6, hy + uy * 6];
+  }
+
+  // ---- the draft editor's marks (draft.ts)
+
+  /** A number beside a mark (LabSettings.numbers). */
+  private number(x: number, y: number, v: number, c: RGB, align: CanvasTextAlign = 'center') {
+    const g = this.ctx;
+    g.font = `600 ${L.draft.text}px ui-sans-serif, system-ui, sans-serif`;
+    g.textAlign = align;
+    g.textBaseline = 'middle';
+    const s = v < 9.95 ? v.toFixed(1) : String(Math.round(v));
+    g.lineWidth = 3;
+    g.strokeStyle = 'rgba(4,6,12,0.85)';
+    g.strokeText(s, x, y);
+    g.fillStyle = css(c, 0.95);
+    g.fillText(s, x, y);
+    g.textAlign = 'left';
+    g.textBaseline = 'alphabetic';
+  }
+
+  /** The path without the later burn, faint: what sliding that burn runs along. */
+  private basePath(p: Prediction, ship: number) {
+    const g = this.ctx;
+    let end = Infinity;
+    for (const e of p.events) if ((e.type === 'docked' && e.ship === ship) || (e.type === 'collision' && e.body === ship)) end = Math.min(end, e.step);
+    const pts = this.app.pathScreen(p, ship, end);
+    g.beginPath();
+    for (let i = 0; i < pts.length; i += 2) if (i === 0) g.moveTo(pts[0], pts[1]); else g.lineTo(pts[i], pts[i + 1]);
+    g.strokeStyle = css(L.color.self, L.draft.baseA);
+    g.lineWidth = 1;
+    g.setLineDash([1, 5]);
+    g.stroke();
+    g.setLineDash([]);
+  }
+
+  /** What is left in the tank after the landing the path ends in, beside it: FUEL, or WARN with a notch under the reserve. */
+  private landing(p: Prediction | null, ship: number) {
+    const a = this.app, X = a.settings.lab;
+    if (!p || !X?.numbers) return;
+    const at = a.landingFuel();
+    const b = at ? a.world.body(at.body) : undefined;
+    if (!at || !b || a.fallsBack(ship, a.draft ? a.aimReadouts : a.coastReadouts)) return;
+    const pts = a.pathScreen(p, ship, at.step);
+    if (pts.length < 2) return;
+    const low = a.settings.rules.sortie && at.fuel < a.settings.rules.reserve;
+    const right = pts[pts.length - 2] < a.W - 60;
+    const x = Math.max(14, Math.min(a.W - 14, pts[pts.length - 2] + (right ? 18 : -18))), y = Math.max(14, Math.min(a.H - 14, pts[pts.length - 1] - 16));
+    this.number(x, y, at.fuel, low ? L.color.warn : L.color.fuel, right ? 'left' : 'right');
+    if (low) this.notch(x + (right ? 14 : -14), y + 13);
+  }
+
+  /** The reserve's mark: a small filled triangle. */
+  private notch(x: number, y: number) {
+    const g = this.ctx, n = L.draft.notch;
+    g.fillStyle = css(L.color.warn, 0.9);
+    g.beginPath(); g.moveTo(x - n, y - n * 0.8); g.lineTo(x + n, y - n * 0.8); g.lineTo(x, y + n); g.closePath(); g.fill();
+  }
+
+  /** The draft: the body meant to catch the robot (or the ones that could), both burns as arrows, and the later burn's handle on the path. */
+  private draftMarks() {
+    const a = this.app, g = this.ctx, d = a.draft!, D = L.draft;
+    for (const b of a.world.bodies) {
+      if (!a.canTarget(b.id) || (d.target >= 0 && b.id !== d.target)) continue;
+      const [x, y] = a.bodyScreen(b.id);
+      this.brackets(x, y, a.drawRadius(b) + D.targetGap, 5);
+      if (d.target >= 0) this.stroke(L.color.self, L.status, 1.2); else this.stroke(L.color.self, L.ambient, D.offerK);
+    }
+    const [x, y] = a.bodyScreen(d.ship);
+    const col = this.robotColor(d.ship);
+    const first = d.sel === 'burn' || !d.node;
+    const num = (at: [number, number], v: { x: number; y: number }) => {
+      const dv = Math.hypot(v.x, v.y);
+      if (a.settings.lab?.numbers && dv > 0) this.number(at[0] + (v.x / dv) * 14, at[1] - (v.y / dv) * 14, dv, col);
+    };
+    const h = this.burnArrow(x, y, d.burn.x, d.burn.y, L.fuel.px * 0.5, col, first ? L.act : L.status);
+    if (first) num(h, d.burn);
+    const n = d.node ? a.nodeScreen() : null;
+    if (!d.node || !n) return;
+    const bad = a.draftFlaw !== null;
+    const c = bad ? L.color.danger : col;
+    const k = this.burnArrow(n[0], n[1], d.node.x, d.node.y, D.node, c, first ? L.status : L.act);
+    if (!first) num(k, d.node);
+    g.beginPath(); g.arc(n[0], n[1], D.node, 0, Math.PI * 2);
+    g.fillStyle = css(first ? BLACK : c, first ? 0.7 : 0.9);
+    g.fill();
+    this.stroke(c, L.status, 1.3);
+    if (!first) { g.beginPath(); g.arc(n[0], n[1], D.nodeOn, 0, Math.PI * 2); this.stroke(c, L.ambient, 2.5); }
+    if (bad) {
+      const e = 4;
+      g.beginPath(); g.moveTo(n[0] - e, n[1] - e); g.lineTo(n[0] + e, n[1] + e); g.moveTo(n[0] + e, n[1] - e); g.lineTo(n[0] - e, n[1] + e);
+      this.stroke(L.color.danger, L.act);
+    }
   }
 
   /**
@@ -1204,10 +1311,17 @@ export class Renderer {
     if (!Number.isFinite(b.fuel) || !(tank > 0)) return;
     const R0 = L.fuel.px;
     const now = Math.max(0, Math.min(1, b.fuel / tank));
-    const aiming = a.aim && a.aim.ship === b.id;
-    const dv = aiming ? Math.hypot(a.aim!.dvx, a.aim!.dvy) : 0;
+    const ed = a.editing, aiming = !!ed && ed.ship === b.id;
+    const node = aiming ? a.draft?.node : null;
+    const dv = aiming ? Math.hypot(ed!.dvx, ed!.dvy) + (node ? Math.hypot(node.x, node.y) : 0) : 0;
     const over = dv > b.fuel + 1e-9;
-    const after = aiming ? Math.max(0, (b.fuel - dv) / tank) : now;
+    // A draft that lands: what the whole trip leaves, the landing paid. Otherwise what the burns leave.
+    const land = aiming && a.draft ? a.landingFuel() : null;
+    const after = aiming ? Math.max(0, (land ? land.fuel : b.fuel - dv) / tank) : now;
+    if (a.settings.rules.sortie && a.settings.rules.reserve > 0) {
+      const rr = R0 * Math.sqrt(Math.min(1, a.settings.rules.reserve / tank));
+      for (const s of [-1, 1]) this.notch(x + s * rr, y);
+    }
     const col = fuelColor(after, fuelAfter);
     // Full-scale ticks.
     g.beginPath();
@@ -1286,7 +1400,7 @@ export class Renderer {
     for (const k of w.massive) {
       const b = w.bodies[k];
       const rock = a.look(b.id).role === 'rock';
-      if (!b.base && !rock) continue;
+      if (!b.base && !rock && b.id !== (a.draft?.target ?? -1)) continue;
       const [x, y] = a.bodyScreen(b.id);
       const R = w.captureRadius(b) * a.zoom;
       if (R < a.drawRadius(b) + 3) continue;
@@ -1629,7 +1743,7 @@ export class Renderer {
       if (x + r < 0 || y + r < 0 || x - r > a.W || y - r > a.H) return;
       g.moveTo(x + r, y); g.arc(x, y, r, 0, Math.PI * 2);
     };
-    if (a.aim) {
+    if (a.editing) {
       // While aiming, every moving body: the whole present sky is the past of the shot.
       const w = a.world;
       for (const i of w.massive) { const b = w.bodies[i]; if (b.rail && !b.pinned) dim(b); }

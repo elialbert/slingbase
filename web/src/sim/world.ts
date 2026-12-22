@@ -862,8 +862,15 @@ export class World {
       if (hitB >= 0) {
         const bb = bs[hitB];
         const contact = sb.radius + bb.radius;
-        if (sb.target === bb.id && cfg.docking && Math.hypot(sb.vx - bb.vx, sb.vy - bb.vy) <= cfg.landSpeed) {
-          // Touching the target gently enough: land on it.
+        const touch = Math.hypot(sb.vx - bb.vx, sb.vy - bb.vy);
+        if (sb.target === bb.id && cfg.docking && touch <= cfg.landSpeed && (cfg.baseBrakeFree || sb.fuel >= touch)) {
+          // Touching the target gently enough: land on it. With paid landings the last speed is paid
+          // too (on top of any brake so far); a tank that can't is a crash.
+          if (!cfg.baseBrakeFree) {
+            const before = sb.dockState === 1 ? sb.brakeSpent : 0;
+            sb.brakeSpent = before + this.spend(sb, touch, events);
+            sb.dockState = 1;
+          }
           this.dock(s, hitB, hx, hy, contact, events);
           continue;
         }
@@ -1001,6 +1008,8 @@ export class World {
       }
       return false;
     }
+    /** The base's catcher does the braking: no fuel. */
+    const free = tb.base && cfg.baseBrakeFree;
     const closing = rx * vx + ry * vy < 0;
     if (!closing) {
       sb.dockState = 0;
@@ -1036,15 +1045,15 @@ export class World {
     if (excess > limit) {
       sb.dockState = 2;
       events.push({ step: this.step, type: 'dockFailed', ship: sb.id, body: tb.id, need: excess, reason: 'fast' });
-    } else if (!tb.base && sb.fuel < v) {
+    } else if (!free && sb.fuel < v) {
       sb.dockState = 2;
       events.push({ step: this.step, type: 'dockFailed', ship: sb.id, body: tb.id, need: v, reason: 'fuel' });
     } else {
       sb.dockState = 1;
       sb.brakeSpent = 0;
-      this.burns.push({ ship: sb.id, dx: -ux, dy: -uy, remaining: Infinity, accel, brake: tb.id, free: tb.base });
+      this.burns.push({ ship: sb.id, dx: -ux, dy: -uy, remaining: Infinity, accel, brake: tb.id, free });
       events.push({ step: this.step, type: 'burnStart', ship: sb.id });
-      events.push({ step: this.step, type: 'dockBraking', ship: sb.id, body: tb.id, caught: tb.base, excess, limit });
+      events.push({ step: this.step, type: 'dockBraking', ship: sb.id, body: tb.id, caught: free, excess, limit });
     }
     return false;
   }

@@ -3,7 +3,7 @@
 // relative to these, so an untouched arcade link stays bare.
 
 import { arcadeConfig, arcadeRules } from '../game/scenarios';
-import { defaultSettings, type ArcadeApp, type Settings } from './tuning';
+import { defaultSettings, type ArcadeApp, type LabSettings, type Settings } from './tuning';
 
 /** Arcade knobs (app side). Engine and rules knobs are arcadeConfig / arcadeRules in scenarios.ts. */
 export const ARCADE_APP: Readonly<ArcadeApp> = {
@@ -67,12 +67,18 @@ export const ARCADE_APP: Readonly<ArcadeApp> = {
   verdictSec: 6,
 };
 
+/** The arcade as it was before the route experiments: every experiment switch off. */
+export const LEGACY_LAB: Readonly<LabSettings> = {
+  preset: 'legacy', editor: 'release', nodes: 0, oneShip: false, retry: false, rewind: false, numbers: false, fastCoast: 0, lightWorth: 0,
+};
+
 export function arcadeSettings(): Settings {
   const s = defaultSettings();
   s.scenario = 'arcade';
   s.config = arcadeConfig(s.config);
   s.rules = arcadeRules(s.rules);
   s.arcade = { ...ARCADE_APP };
+  s.lab = { ...LEGACY_LAB };
   Object.assign(s.tuning, {
     aimTimeScale: 0.15, // time runs slow while aiming (0: it stops)
     maxDv: 30,

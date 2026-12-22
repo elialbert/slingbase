@@ -5,7 +5,7 @@
 import { defaultConfig, type Config } from '../sim/config';
 import { circular, elliptical, trueFromMean } from '../sim/kepler';
 import { AttachMode, Kind, makeMassive, makeRock, makeShip, World, type Body } from '../sim/world';
-import { newShipState, robotName, type GameState, type Market, type Puzzle, type Route, type Rules } from './rules';
+import { emptyExtras, FIRST_SHIP_ID, newShipState, robotName, type GameState, type Market, type Puzzle, type Route, type Rules } from './rules';
 
 export type Role = 'star' | 'planet' | 'moon' | 'ship' | 'rock';
 
@@ -44,10 +44,15 @@ export interface ScenarioParams {
   /** Dollars of ore sales to win "First haul". */
   goalEarn: number;
   goalTime: number;
+  /** The lab's two deposits: ore in each, and what a unit is worth when delivered (Deposit.grade). */
+  nearOre: number;
+  nearGrade: number;
+  richOre: number;
+  richGrade: number;
 }
 
 export function defaultParams(): ScenarioParams {
-  return { planetScale: 1, beltCount: 180, trojanCount: 24, startCash: 300, goalEarn: 600, goalTime: 0 };
+  return { planetScale: 1, beltCount: 180, trojanCount: 24, startCash: 300, goalEarn: 600, goalTime: 0, nearOre: 10, nearGrade: 1, richOre: 10, richGrade: 2 };
 }
 
 /** Mulberry32: a seeded PRNG for setup only. */
@@ -68,7 +73,7 @@ function withBases(bodies: Body[]) {
 }
 
 function emptyGame(): GameState {
-  return { cash: 0, earned: 0, delivered: 0, markets: [], deposits: [], ships: [], routes: [], nextRouteId: 1, nextShipId: 100, fuelBought: 0, goal: null, doneStep: -1, puzzle: null, visited: [], fuel0: 0, score: 0, pilot: -1, builds: [], notes: [] };
+  return { cash: 0, earned: 0, delivered: 0, markets: [], deposits: [], ships: [], routes: [], nextRouteId: 1, nextShipId: 100, fuelBought: 0, goal: null, doneStep: -1, puzzle: null, visited: [], fuel0: 0, score: 0, pilot: -1, builds: [], ...emptyExtras(), notes: [] };
 }
 
 /**
@@ -432,6 +437,63 @@ export function arcade(cfg: Config, rules: Rules): Built {
   return { world: new World([...w.bodies, ship], cfg), game, looks, extent: A.extent, startExtent: A.startExtent, focus: 1, hint: '', mode: 'arcade' };
 }
 
+// ------------------------------------------------------------------ the lab
+
+/**
+ * The lab (docs/web-gameplay-build-plan.md, stage 0): a compact arcade system for the route
+ * experiments. One robot, one home that refuels and banks, a planet in between whose pull bends
+ * routes, a near deposit and a richer one further out. Everything is on rails, so a layout and its
+ * phases are the same every run; scripts/route-probe.ts searches it.
+ */
+export const LAB = {
+  starMass: ARCADE.starMass,
+  starRadius: ARCADE.starRadius,
+  /** The only market: refuels, banks cargo, launches with a mass driver. */
+  home: { id: 3, r: 171, m: 5000, rad: 9, ang: 3.6 },
+  /** The assist body: gravity only. No base, no market. */
+  assist: { id: 4, r: 252, m: 3000, rad: 8, ang: 1.3 },
+  near: { id: 1000, r: 282, m: 0.05, rad: 3, ang: 0.5 },
+  rich: { id: 1001, r: 338, m: 0.05, rad: 4, ang: 2.0 },
+  extent: 390,
+  /** Framed at the start: everything, the rich deposit's orbit just inside a phone's width. */
+  startExtent: 356,
+} as const;
+
+export function lab(cfg: Config, p: ScenarioParams, rules: Rules): Built {
+  const A = LAB;
+  const look = (id: number) => ARCADE.planets.find((q) => q.id === id)!;
+  const bodies: Body[] = [makeMassive(1, 0, 0, 0, 0, A.starMass, A.starRadius, true)];
+  for (const q of [A.home, A.assist, A.near, A.rich]) {
+    const b = makeMassive(q.id, 0, 0, 0, 0, q.m, q.rad);
+    b.rail = { host: 1, r: q.r, w: Math.sqrt(A.starMass / (q.r * q.r * q.r)), phase: q.ang };
+    b.base = q.id === A.home.id;
+    bodies.push(b);
+  }
+  const looks = new Map<number, Look>([
+    [1, { name: 'Star', role: 'star', color: [1.0, 0.84, 0.56], trail: 0 }],
+    [A.home.id, { name: 'Tide', role: 'planet', color: [...look(3).color], trail: 3 }],
+    [A.assist.id, { name: 'Dune', role: 'planet', color: [...look(4).color], trail: 3 }],
+    [A.near.id, { name: 'Near rock', role: 'rock', color: [0.66, 0.62, 0.58], trail: 0 }],
+    [A.rich.id, { name: 'Rich rock', role: 'rock', color: [0.62, 0.66, 0.74], trail: 0 }],
+  ]);
+  const game = emptyGame();
+  game.markets = [{ body: A.home.id, price: 0 }];
+  game.deposits = [
+    { body: A.near.id, ore: p.nearOre, initial: p.nearOre, grade: p.nearGrade },
+    { body: A.rich.id, ore: p.richOre, initial: p.richOre, grade: p.richGrade },
+  ];
+  const w = new World(bodies, cfg);
+  const home = w.body(A.home.id)!;
+  const ang = 0.8, dist = home.radius * 1.6;
+  const ox = Math.cos(ang) * dist, oy = Math.sin(ang) * dist;
+  const ship = makeShip(FIRST_SHIP_ID, home.x + ox, home.y + oy, home.vx, home.vy, 0.2, rules.tank);
+  ship.attach = { host: home.id, mode: AttachMode.Dock, step: 0, ox, oy };
+  game.ships.push(newShipState(FIRST_SHIP_ID, robotName(0)));
+  game.nextShipId = FIRST_SHIP_ID + 1;
+  game.pilot = FIRST_SHIP_ID;
+  return { world: new World([...w.bodies, ship], cfg), game, looks, extent: A.extent, startExtent: A.startExtent, focus: 1, hint: '', mode: 'arcade' };
+}
+
 /**
  * Engine settings for arcade: no target needed, wide rings, gentle catches
  * and landings. Rocks (not bases) take arrivals up to dockSpeed 30 and brake
@@ -494,6 +556,8 @@ export function build(key: string, cfg: Config, p: ScenarioParams, rules: Rules)
       // arcadeConfig / arcadeRules): the world keeps this cfg, so the arcade panel's edits reach it
       // live and survive a restart.
       return arcade(cfg, rules);
+    case 'lab':
+      return lab(cfg, p, rules);
     case 'v2':
       return system2(cfg, p, rules, 'sandbox', '');
     case 'company':

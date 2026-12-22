@@ -4,7 +4,7 @@
 
 import { Game, primaryOf, type GameAction, type Route } from '../game/rules';
 import { build, type Built, type Look } from '../game/scenarios';
-import { Session } from '../game/session';
+import { Session, type Checkpoint } from '../game/session';
 import { type Prediction } from '../sim/predict';
 import { Forecast } from '../sim/forecast';
 import { railFutures } from '../sim/rails';
@@ -13,7 +13,8 @@ import { ForecastRunner } from './runner';
 import { AttachMode, Kind, type Body, type Input, type SimEvent } from '../sim/world';
 import { Trails } from './trails';
 import { thrustCurve, type Settings } from './tuning';
-import { findTethers, type Tether } from './tether';
+import { findTethers, missTo, type Tether } from './tether';
+import { burnDrag, dragBurn, draftFlaw, draftInputs, draftMoves, pickStep, type Burn, type Draft, type Flaw } from './draft';
 import { snapGen, type Snap } from './snap';
 import { findCrossings, findGhosts, makeRibbon, pathAt, ribbonHalfWidth, secFrom, verdictShows, type Crossing, type Ghost, type Ribbon } from './shift';
 import { ARCADE_LOOK } from './arcadelook';
@@ -133,6 +134,22 @@ export class App {
   /** Bodies not drawn or hit-tested (arcade: wrecks and abandoned robots). */
   hidden = new Set<number>();
   aim: Aim | null = null;
+  /** The plan being drawn up (LabSettings.editor 'draft'); while there is one the clock stands still. */
+  draft: Draft | null = null;
+  /** The draft shown is this version, whole, and can be flown as drawn: the only time it may be launched. */
+  draftReady = false;
+  draftFlaw: Flaw | null = null;
+  /** The draft's path without its later burn, to slide that burn along. */
+  draftBase: Prediction | null = null;
+  private draftBaseFollow = new Follower();
+  /** A run that failed (sortiewatch.ts): the clock stands still until a retry, a restart or a rewind. */
+  failed: 'crash' | 'stranded' | 'lost' | null = null;
+  /** Fast coast (LabSettings.fastCoast): on until the next burn, pass, dock or failure. */
+  fast = false;
+  /** Just before the last departure from home, for a retry. */
+  checkpoint: Checkpoint | null = null;
+  /** Bumped when a setting changes: forecasts made before are stale. */
+  settingsV = 0;
   aimPred: Prediction | null = null;
   aimReadouts: Readout[] = [];
   coastPred: Prediction | null = null;
@@ -183,7 +200,7 @@ export class App {
 
   /** Events from live steps this frame (for sound/toasts). */
   frameEvents: SimEvent[] = [];
-  listeners: { onEvents?: (ev: SimEvent[]) => void; onReset?: () => void; onToast?: (t: string, kind?: string) => void; onSnap?: () => void } = {};
+  listeners: { onEvents?: (ev: SimEvent[]) => void; onReset?: () => void; onToast?: (t: string, kind?: string) => void; onSnap?: () => void; onRetry?: () => void } = {};
   predMs = 0;
   frameMs = 0;
   /** Drawing's ms a frame (smoothed; the renderer sets it) and the rest of a tick besides previews. */
@@ -219,6 +236,9 @@ export class App {
     this.selected = -1;
     this.hidden.clear();
     this.aim = null;
+    this.draft = null; this.draftReady = false; this.draftFlaw = null; this.draftBase = null;
+    this.draftBaseFollow.clear();
+    this.failed = null; this.fast = false; this.checkpoint = null; this.rewinding = false;
     this.aimPred = null;
     this.coastPred = null;
     this.aimTethers = []; this.coastTethers = [];
@@ -244,6 +264,13 @@ export class App {
     }
     this.recordTrails();
     this.listeners.onReset?.();
+  }
+
+  /** What is being aimed, by either editor: the robot, and the burn a drag is changing. */
+  get editing(): { ship: number; dvx: number; dvy: number } | null {
+    if (this.aim) return this.aim;
+    const d = this.draft;
+    return d ? { ship: d.ship, dvx: d.burn.x, dvy: d.burn.y } : null;
   }
 
   fitView(extent: number) {
@@ -283,17 +310,22 @@ export class App {
       } else this.rewinding = false;
       this.alpha = 1;
       this.acc = 0;
+    } else if (this.draft || this.failed) {
+      this.alpha = 1;
+      this.acc = 0;
     } else if (!this.paused) {
-      const rate = this.speed * this.timeScale * (this.aim ? T.aimTimeScale : 1);
+      const rate = this.speed * this.timeScale * (this.aim ? T.aimTimeScale : 1) * (this.fast ? Math.max(1, this.settings.lab?.fastCoast ?? 1) : 1);
       this.acc += realDt * STEPS_PER_SEC * rate;
       let n = Math.floor(this.acc);
       if (n > T.maxStepsPerFrame) { n = T.maxStepsPerFrame; this.acc = n + 0.999; }
       this.acc -= n;
       const s0 = performance.now();
       for (let k = 0; k < n; k++) {
-        if (k === n - 1) this.capturePrev();
+        if (k === n - 1 || this.fast) this.capturePrev();
+        const from = this.frameEvents.length;
         this.session.advance(1, this.frameEvents);
         this.recordTrails();
+        if (this.fast && this.fastStops(from)) { this.fast = false; this.acc = 0; break; }
       }
       this.simMs = performance.now() - s0;
       this.simSteps = n;
@@ -303,7 +335,7 @@ export class App {
     }
     this.easeDocks(realDt);
     // The shift view eases in on aim start and out on release (a display fade; the sim doesn't see it).
-    const want = this.aim && this.settings.arcade?.shift ? 1 : 0;
+    const want = (this.aim || this.draft) && this.settings.arcade?.shift ? 1 : 0;
     const es = ARCADE_LOOK.shift.easeSec;
     this.shiftK = es > 0 ? Math.max(0, Math.min(1, this.shiftK + Math.sign(want - this.shiftK) * realDt / es)) : want;
     if (this.session.revision !== this.lastRevision) {
@@ -334,6 +366,19 @@ export class App {
     const T = this.t;
     if (!this.settings.arcade?.shift) return T.aimBudgetMs;
     return Math.min(T.aimBudgetMs, Math.max(AIM_MIN_MS, FRAME_MS * FRAME_SHARE - this.drawMs - this.restMs));
+  }
+
+  /** Whether the events since `from` hold something about the pilot worth slowing down for. */
+  private fastStops(from: number): boolean {
+    const me = this.game.pilot, left = this.world.body(me)?.departing ?? -1;
+    for (let k = from; k < this.frameEvents.length; k++) {
+      const e = this.frameEvents[k];
+      if (e.type === 'collision') { if (e.body === me) return true; continue; }
+      if (!('ship' in e) || e.ship !== me) continue;
+      if (e.type === 'encounterBegan') { if (e.body !== left) return true; }
+      else if (e.type === 'docked' || e.type === 'dockFailed' || e.type === 'burnStart' || e.type === 'launched' || e.type === 'outOfFuel') return true;
+    }
+    return false;
   }
 
   private capturePrev() {
@@ -611,6 +656,179 @@ export class App {
 
   // ---------------------------------------------------------------- aiming
 
+  // ---------------------------------------------------------------- drafts
+
+  /**
+   * Opens the draft editor on a ship and freezes the clock at this step. What is left of the course it
+   * is flying is taken up as the draft; the course itself stays until a launch replaces it.
+   */
+  startDraft(ship: number): boolean {
+    if (this.draft || this.failed || this.rewinding || !this.canAim(ship)) return false;
+    const b = this.world.body(ship)!, now = this.world.step;
+    this.fast = false;
+    this.skipShip = -1;
+    this.aim = null;
+    const d: Draft = {
+      ship, baseStep: now, revision: this.session.revision, version: 0, burn: { x: 0, y: 0 }, node: null, sel: 'burn',
+      // With autoDock the engine sets targets by itself; only a locked one was anybody's choice.
+      target: this.world.config.autoDock && !b.targetLock ? -1 : b.target,
+      wasPaused: this.paused, hadCourse: false, target0: -1,
+    };
+    const mine = new Set(this.session.futureInputs(ship));
+    for (const i of this.session.futureInputs()) {
+      if (mine.has(i) || i.kind === 'spawn' || i.kind === 'base' || i.ship !== ship) continue;
+      d.hadCourse = true;
+      if (i.kind === 'target') { d.target = i.target; continue; }
+      const v = i.kind === 'burn' ? { x: i.dx * i.dv, y: i.dy * i.dv } : i.kind === 'impulse' ? { x: i.dvx, y: i.dvy } : null;
+      if (!v) continue;
+      if (i.step <= now) d.burn = v;
+      else { d.node = { ...v, at: i.step - now }; d.sel = 'node'; }
+    }
+    d.target0 = d.target;
+    this.selected = ship;
+    this.draft = d;
+    this.acc = 0;
+    this.alpha = 1;
+    this.prev.clear();
+    this.draftReady = false;
+    return true;
+  }
+
+  /** Changes the draft; what is on screen for the version before can no longer be launched. */
+  editDraft(f: (d: Draft) => void) {
+    const d = this.draft;
+    if (!d) return;
+    f(d);
+    d.version++;
+    this.draftReady = false;
+  }
+
+  /** The burn a drag or a key edits. */
+  draftBurn(): Burn | null {
+    const d = this.draft;
+    return d ? (d.sel === 'node' && d.node ? d.node : d.burn) : null;
+  }
+
+  setDraftBurn(v: Burn) {
+    this.editDraft((d) => { const b = d.sel === 'node' && d.node ? d.node : d.burn; b.x = v.x; b.y = v.y; });
+  }
+
+  /** Bodies that can be chosen to catch the robot: anything with a ring but the one it sits on. */
+  canTarget(id: number): boolean {
+    const b = this.world.body(id), d = this.draft;
+    if (!b || !d || b.kind === Kind.Ship || b.pinned || !(b.radius > 0) || this.hidden.has(id)) return false;
+    return this.world.body(d.ship)?.attach?.host !== id;
+  }
+
+  /** Puts the later burn at `step` (moving it if there is one). It starts as no burn at all. */
+  setNode(step: number) {
+    if ((this.settings.lab?.nodes ?? 0) < 1) return;
+    this.editDraft((d) => {
+      const at = Math.max(1, Math.round(step) - d.baseStep);
+      if (d.node) d.node.at = at; else d.node = { x: 0, y: 0, at };
+      d.sel = 'node';
+    });
+  }
+
+  /** Leaves the editor, the course (if any) as it was. */
+  cancelDraft() { if (this.draft) this.closeDraft(); }
+
+  private closeDraft() {
+    this.paused = this.draft!.wasPaused;
+    this.draft = null;
+    this.draftReady = false;
+    this.draftFlaw = null;
+    this.draftBase = null;
+    this.draftBaseFollow.clear();
+    this.acc = 0;
+    this.prev.clear();
+  }
+
+  /**
+   * Commits the draft as one logged course and leaves the editor. Only ever what has been forecast and
+   * shown whole (draftReady): a launch pressed sooner does nothing. Leaving home for good
+   * takes a checkpoint first, before the course is in the log.
+   */
+  commitDraft(): boolean {
+    const d = this.draft;
+    if (!d || !this.draftReady) return false;
+    const now = this.world.step, b = this.world.body(d.ship);
+    if (this.checkpoint && this.checkpoint.step > now) this.checkpoint = null;
+    if (b?.attach && this.rules.market(this.game, b.attach.host) && !d.hadCourse) this.checkpoint = this.session.checkpoint();
+    this.session.commitAction({ kind: 'course', ship: d.ship, inputs: draftInputs(this.t, d) });
+    this.closeDraft();
+    return true;
+  }
+
+  /** Back to just before the last departure from home; false if there was none. */
+  retry(): boolean {
+    const c = this.checkpoint;
+    if (!c || c.step > this.world.step) return false;
+    if (this.draft) this.closeDraft();
+    this.session.restore(c);
+    this.failed = null; this.fast = false; this.rewinding = false; this.paused = false;
+    this.aim = null;
+    this.hidden.clear();
+    this.trails.truncate(this.world.step);
+    this.prev.clear(); this.docks.clear();
+    this.acc = 0; this.alpha = 1;
+    this.aimFollow.clear(); this.coastFollow.clear(); this.clearRibbon();
+    this.coastPred = null; this.coastReadouts = []; this.coastTethers = [];
+    this.selected = this.game.pilot;
+    this.listeners.onRetry?.();
+    return true;
+  }
+
+  /** Screen points of a path's samples as they are drawn, up to `end` (a step). */
+  pathScreen(p: Prediction, ship: number, end = Infinity): number[] {
+    const tr = p.tracks.get(ship), out: number[] = [];
+    if (!tr || p.steps.length < 2) return out;
+    const every = p.steps[1] - p.steps[0];
+    const at = (id: number, step: number): [number, number] | null => {
+      const t = p.tracks.get(id), k = Math.round((step - p.steps[0]) / every);
+      return t && k >= 0 && k < p.steps.length ? [t[2 * k], t[2 * k + 1]] : null;
+    };
+    for (let k = 0; k < p.steps.length && p.steps[k] <= end; k++) {
+      const [ox, oy] = this.originAt(p.steps[k], at);
+      out.push(...this.toScreen(tr[2 * k] - ox, tr[2 * k + 1] - oy));
+    }
+    return out;
+  }
+
+  /** Where the later burn sits on screen, or null (none, or the path doesn't reach it). */
+  nodeScreen(): [number, number] | null {
+    const d = this.draft, p = this.aimPred;
+    if (!d?.node || !p || p.steps.length < 2) return null;
+    const step = d.baseStep + d.node.at;
+    if (step > p.steps[p.steps.length - 1]) return null;
+    const w = pathAt(p, d.ship, step);
+    if (!w) return null;
+    const [ox, oy] = this.originAt(step, (id, s) => pathAt(p, id, s));
+    return this.toScreen(w[0] - ox, w[1] - oy);
+  }
+
+  /**
+   * The step on the draft's path under a screen point, for placing the later burn (`near` -1) or
+   * sliding it (`near`: the step it is at, so a crossing doesn't swap it to another lap).
+   */
+  pickOnPath(x: number, y: number, within: number, near = -1): number {
+    const d = this.draft, p = d?.node ? this.draftBase ?? this.aimPred : this.aimPred;
+    if (!d || !p) return -1;
+    let end = Infinity;
+    for (const e of p.events) if ((e.type === 'docked' && e.ship === d.ship) || (e.type === 'collision' && e.body === d.ship)) end = Math.min(end, e.step - 1);
+    const hit = pickStep(this.pathScreen(p, d.ship, end), p.steps, x, y, within, near, near >= 0 ? 2 : 0);
+    return hit ? Math.max(d.baseStep + 1, hit.step) : -1;
+  }
+
+  /** Fuel left where a whole path ends in a dock, or null. */
+  landingFuel(): { fuel: number; body: number; step: number } | null {
+    const p = this.draft ? (this.aimFollow.complete ? this.aimPred : null) : this.coastPred;
+    const ship = this.draft?.ship ?? this.selected;
+    const r = (this.draft ? this.aimReadouts : this.coastReadouts).find((q) => q.kind === 'dock');
+    const b = p && r ? p.final.body(ship) : undefined;
+    return b && r && Number.isFinite(b.fuel) ? { fuel: b.fuel, body: r.body, step: r.step } : null;
+  }
+
   leadSteps(): number {
     if (this.paused) return 0;
     const rate = this.speed * this.t.aimTimeScale;
@@ -799,12 +1017,17 @@ export class App {
     const every = Math.max(1, Math.round(T.sampleEvery));
     const t0 = performance.now();
     // Previews get a slice of each frame (a bigger one while aiming); a long one fills in over a few frames.
-    const budget = this.aim ? this.aimBudget() : T.predictBudgetMs;
+    const budget = this.aim || this.draft ? this.aimBudget() : T.predictBudgetMs;
     const until = t0 + budget;
     const more = () => performance.now() < until;
     let steps = 0;
+    // A session that jumped under the draft (rewind, restore) leaves it meaning nothing.
+    if (this.draft && (this.draft.revision !== this.session.revision || this.draft.baseStep !== this.world.step || !this.canAim(this.draft.ship))) this.closeDraft();
+    if (this.draft) {
+      steps += this.predictDraft(this.draft, more);
+      this.snapJob = null; this.snapDone = null;
     // Aim preview: rebuilt when the finger moves, or the world steps (time runs slow while aiming).
-    if (this.aim) {
+    } else if (this.aim) {
       const a = this.aim;
       const [fdx, fdy] = this.aimDv(a);
       this.holdSnap(a, fdx, fdy);
@@ -854,7 +1077,7 @@ export class App {
     // Coast preview of the selection: follows the world forward, a few steps a frame.
     const sel = this.selected;
     const b = sel >= 0 ? this.world.body(sel) : undefined;
-    if (b && !this.aim) {
+    if (b && !this.aim && !this.draft) {
       const horizon = this.horizonFor(sel);
       const tgt = this.targetOf(sel);
       const ship = b.kind === Kind.Ship;
@@ -862,7 +1085,7 @@ export class App {
       // override, or a target that isn't massive (so not tracked anyway), starts it over.
       const tb = tgt >= 0 ? this.world.body(tgt) : undefined;
       const tkey = tgt !== b.target || (tb && tb.kind !== Kind.Massive) ? tgt : 'e';
-      const key = `${sel}:${tkey}:${this.session.revision}:${this.session.log.length}:${every}:${T.stopAtDock}`;
+      const key = `${sel}:${tkey}:${this.session.revision}:${this.session.log.length}:${every}:${T.stopAtDock}:${this.settingsV}`;
       this.coastPred = this.coastFollow.update(this.world, key, horizon, () => {
         const extra = this.session.futureInputs().filter((i) => i.step >= this.world.step && i.kind !== 'spawn');
         if (ship && tgt !== b.target && tgt >= -1) extra.push({ kind: 'target', ship: sel, step: this.world.step, target: tgt });
@@ -883,7 +1106,7 @@ export class App {
         else if (this.coastFollow.complete && (from !== this.coastTetherFrom || this.realTime - this.coastTetherAt >= COAST_TETHER_SEC)) {
           this.coastTetherFrom = from;
           this.coastTetherAt = this.realTime;
-          this.coastTethers = this.tethersFor(this.coastPred, sel, this.coastReadouts, this.coastTethers, false);
+          this.coastTethers = this.tethersFor(this.coastPred, sel, this.coastReadouts, this.coastTethers, false, this.settings.lab?.editor === 'draft' && (b.targetLock || !this.world.config.autoDock) ? tgt : -1);
         }
       }
       // A selected robot in flight keeps the shift view's ribbon, ghosts and crossings (ArcadeApp.coastRibbon):
@@ -916,6 +1139,64 @@ export class App {
     this.predMs = this.predMs * 0.9 + this.predFrameMs * 0.1;
   }
 
+  /**
+   * The draft's forecast: every input the launch would commit, on a copy of the frozen world with
+   * what is pending there, a slice a frame. The path shown is always whole; `draftReady` is set only
+   * when it is this very version's.
+   */
+  private predictDraft(d: Draft, more: () => boolean): number {
+    const T = this.t, A = this.settings.arcade;
+    const world = this.world, ship = d.ship;
+    let horizon = this.horizonFor(ship, d.burn.x, d.burn.y);
+    if (d.node) horizon = Math.max(horizon, Math.min(d.node.at + Math.round(T.horizonSec * STEPS_PER_SEC), Math.round(Math.max(T.horizonSec, T.horizonMaxSec) * STEPS_PER_SEC)));
+    const base = `d:${ship}:${world.step}:${this.session.revision}:${this.session.log.length}:${this.settingsV}`;
+    const key = `${base}:${d.version}`;
+    const make = (extra: Input[], every: number, all = true) => {
+      const track = [ship];
+      if (d.target >= 0) track.push(d.target);
+      const home = this.homeOf(ship);
+      if (home >= 0 && home !== d.target) track.push(home);
+      const known = [...this.session.carried(), ...this.session.futureInputs(ship)].filter((i) => i.kind !== 'spawn');
+      return new Forecast(world, [...known, ...extra], every, track, all, ship);
+    };
+    const every = Math.max(1, Math.round(T.sampleEvery));
+    this.aimPred = this.aimFollow.update(world, key, horizon, () => make(draftInputs(T, d), every), more, true, true);
+    let steps = this.aimFollow.lastSteps;
+    const whole = this.aimFollow.complete && this.aimFollow.shownKey === key;
+    if (this.aimFollow.version !== this.aimVersion) {
+      this.aimVersion = this.aimFollow.version;
+      this.aimReadouts = this.aimPred ? this.readouts(this.aimPred, ship, d.target) : [];
+    }
+    if (this.aimFollow.complete && this.aimTetherV !== this.aimVersion) {
+      this.aimTetherV = this.aimVersion;
+      this.aimTethers = this.tethersFor(this.aimPred, ship, this.aimReadouts, this.aimTethers, true, d.target);
+    }
+    const burning = world.burns.some((u) => u.ship === ship && u.brake === undefined);
+    if (whole) this.draftFlaw = draftFlaw(d, this.aimPred!.events, burning, this.aimFollow.forecast!.head);
+    this.draftReady = whole && !this.draftFlaw && draftMoves(d, !!world.body(ship)?.attach);
+    if (d.node) {
+      const p = this.draftBaseFollow.update(world, `${base}:${d.burn.x}:${d.burn.y}:${d.target}`, horizon, () => make(draftInputs(T, d, false), every), more, true, true);
+      steps += this.draftBaseFollow.lastSteps;
+      this.draftBase = this.draftBaseFollow.complete ? p : null;
+    } else { this.draftBase = null; this.draftBaseFollow.clear(); }
+    this.shiftCoast = false;
+    if (A?.shift) {
+      this.shiftSteps = Math.min(horizon, Math.round(A.shiftMaxSec * STEPS_PER_SEC));
+      const b = this.draftBurn()!, fuel = world.body(ship)!.fuel, dv = Math.hypot(b.x, b.y);
+      let sides: [[number, number], [number, number]] | null = null;
+      if (dv > 0 && dv <= fuel && A.ribbonPx > 0) {
+        const g = burnDrag(T, b), len = Math.hypot(g.x, g.y), nx = (-g.y / len) * A.ribbonPx, ny = (g.x / len) * A.ribbonPx;
+        const l = dragBurn(T, { x: g.x + nx, y: g.y + ny }), r = dragBurn(T, { x: g.x - nx, y: g.y - ny });
+        sides = [[l.x, l.y], [r.x, r.y]];
+      }
+      const node = d.sel === 'node' && !!d.node;
+      steps += this.updateRibbon(ship, sides, this.aimReadouts, horizon, more, (x, y) => `${key}:${node}:${x}:${y}`,
+        (x, y) => [...this.session.carried(), ...draftInputs(T, node ? { ...d, node: { ...d.node!, x, y } } : { ...d, burn: { x, y } })], ship);
+      this.updateGhosts(ship, this.aimPred, this.aimReadouts, this.aimVersion);
+    } else this.clearRibbon();
+    return steps;
+  }
+
   private aimKey(ship: number, dvx: number, dvy: number): string {
     return `${ship}:${this.world.step}:${dvx}:${dvy}:${this.session.revision}:${this.session.log.length}`;
   }
@@ -938,8 +1219,18 @@ export class App {
    * Miss tethers on a path (tether.ts), or none: knobs off, or a dud (it falls back home). The
    * snap needs them even when they aren't drawn; then only the best one is kept.
    */
-  private tethersFor(p: Prediction | null, ship: number, readouts: Readout[], prev: Tether[], aim = true): Tether[] {
+  private tethersFor(p: Prediction | null, ship: number, readouts: Readout[], prev: Tether[], aim = true, target = -1): Tether[] {
     const A = this.settings.arcade;
+    // Meant for one body: only its miss is shown, however near the path passes others.
+    if (p && target >= 0 && A?.tether) {
+      let end = Infinity;
+      for (const r of readouts) {
+        if (r.kind === 'dock' && r.body === target) return [];
+        if (r.kind === 'dock' || r.kind === 'collision') end = Math.min(end, r.step);
+      }
+      const t = missTo(p, this.world, ship, target, this.homeOf(ship), LEAVE_SEC * STEPS_PER_SEC, end);
+      return t ? [t] : [];
+    }
     // Tether lines show while coasting; while aiming, only without the shift view (its ghosts replace them).
     const drawn = !!A?.tether && !(aim && A.shift);
     if (!p || !A || (!drawn && !(A.snap && aim)) || this.fallsBack(ship, readouts)) return [];
@@ -1016,7 +1307,7 @@ export class App {
   private coastSide: { key: string; f: Forecast[]; target: number; done: boolean } | null = null;
 
   /** The ribbon's side paths: followed like the aim path, coarser, in the worker if there is one. Returns main-thread steps. */
-  private updateRibbon(ship: number, sides: [[number, number], [number, number]] | null, readouts: Readout[], horizon: number, more: () => boolean, keyOf: (dvx: number, dvy: number) => string): number {
+  private updateRibbon(ship: number, sides: [[number, number], [number, number]] | null, readouts: Readout[], horizon: number, more: () => boolean, keyOf: (dvx: number, dvy: number) => string, inputsOf?: (dvx: number, dvy: number) => Input[], without = -1): number {
     if (!sides) { this.clearRibbon(); return 0; }
     const T = this.t;
     const every = Math.max(1, Math.round(T.sampleEvery)) * SIDE_EVERY;
@@ -1027,9 +1318,12 @@ export class App {
       const [dvx, dvy] = sides[i];
       const key = `${keyOf(dvx, dvy)}:${every}`;
       shown.push(fol[i].update(this.world, key, horizon, () => {
-        const extra = this.session.futureInputs().filter((x) => x.step >= this.world.step && x.kind !== 'spawn');
-        const c = this.makeCandidate(ship, dvx, dvy);
-        if (c) extra.push(c);
+        const extra = this.session.futureInputs(without).filter((x) => x.step >= this.world.step && x.kind !== 'spawn');
+        if (inputsOf) extra.push(...inputsOf(dvx, dvy));
+        else {
+          const c = this.makeCandidate(ship, dvx, dvy);
+          if (c) extra.push(c);
+        }
         return new Forecast(this.world, extra, every, [ship], false, T.stopAtDock ? ship : -1);
       }, more, false, true));
       steps += fol[i].lastSteps;
@@ -1099,7 +1393,7 @@ export class App {
   verdictOn(kind: 'crash' | 'dock' | 'warn' | 'dud' | 'fuel', step: number): boolean {
     const A = this.settings.arcade;
     if (!A) return true;
-    return verdictShows(kind, !!this.aim, A.verdicts, secFrom(this.world.step, step), A.verdictSec);
+    return verdictShows(kind, !!this.aim || !!this.draft, A.verdicts, secFrom(this.world.step, step), A.verdictSec);
   }
 
   /**

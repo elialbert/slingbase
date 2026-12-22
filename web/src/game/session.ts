@@ -4,6 +4,7 @@
 // them deterministically on replay.
 
 import type { Input, SimEvent, World } from '../sim/world';
+import { remaining, type CourseInput } from './course';
 import { cloneGame, Game, type GameAction, type GameState } from './rules';
 
 export type LogEntry =
@@ -15,6 +16,12 @@ interface Snapshot {
   world: World;
   game: GameState;
   carry: Input[];
+}
+
+/** A whole session at one moment, kept by the caller (Session.checkpoint): thinning the snapshots can't lose it. */
+export interface Checkpoint extends Snapshot {
+  log: LogEntry[];
+  seq: number;
 }
 
 export interface SessionPolicy {
@@ -117,11 +124,52 @@ export class Session {
     if (this.log.length !== before) this.revision++;
   }
 
-  /** Inputs logged for steps ≥ now (for previews after a rewind, and pending commits). */
-  futureInputs(): Input[] {
-    const out: Input[] = [];
-    for (const e of this.log) if (e.type === 'input' && e.step >= this.world.step) out.push(e.input);
-    return out;
+  /**
+   * Player inputs still to come (for previews): logged ones for steps ≥ now, and what is left of the
+   * players' courses, with courses logged but not yet applied standing in for the ones they replace.
+   * `without`: a ship whose course is left out (one being drawn up again).
+   */
+  futureInputs(without = -1): Input[] {
+    const out: Input[] = [], now = this.world.step;
+    let course: CourseInput[] = remaining(this.game.courses);
+    for (const e of this.log) {
+      if (e.step < now) continue;
+      if (e.type === 'input') out.push(e.input);
+      else if (e.action.kind === 'course' || e.action.kind === 'cancelCourse') {
+        const a = e.action;
+        course = course.filter((i) => i.ship !== a.ship || i.step < e.step);
+        if (a.kind === 'course') course.push(...a.inputs);
+      }
+    }
+    if (without >= 0) course = course.filter((i) => i.ship !== without);
+    // As the session flies them: at one step, logged inputs first, then courses.
+    return course.length ? [...out, ...course].sort((a, b) => a.step - b.step) : out;
+  }
+
+  /** Inputs the rules made for the very next step (refuelling): a preview that must match a commit made now starts with these. */
+  carried(): Input[] {
+    return this.carry.map((c) => ({ ...c, step: this.world.step }));
+  }
+
+  /** Everything needed to come back to this moment, however long the session runs on. */
+  checkpoint(): Checkpoint {
+    return {
+      step: this.world.step, world: this.world.clone(), game: cloneGame(this.game), carry: this.carry.map((c) => ({ ...c })),
+      log: this.log.filter((e) => e.step < this.world.step), seq: this.seq,
+    };
+  }
+
+  /** Goes back to a checkpoint of this session: nothing committed or done since is left. */
+  restore(c: Checkpoint) {
+    this.world = c.world.clone();
+    this.game = cloneGame(c.game);
+    this.carry = c.carry.map((x) => ({ ...x }));
+    this.log = c.log.slice();
+    this.seq = c.seq;
+    this.horizon = c.step;
+    this.snaps = this.snaps.filter((s) => s.step < c.step);
+    this.snaps.push({ step: c.step, world: this.world.clone(), game: cloneGame(this.game), carry: this.carry.map((x) => ({ ...x })) });
+    this.revision++;
   }
 
   /** Restores the state at `target` (clamped to history). */

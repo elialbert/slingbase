@@ -194,6 +194,21 @@ export const ARCADE_LOOK = {
     ghostRingA: 0.4,
     ghostDash: [3, 4] as [number, number],
   },
+  /** The draft editor (draft.ts): the later burn's handle, the body meant to catch you, and the numbers. */
+  draft: {
+    /** Handle radius, and its ring while it is the one being edited, px. */
+    node: 7,
+    nodeOn: 12,
+    /** Alpha of the path as it would be without the later burn. */
+    baseA: 0.3,
+    /** Gap from a chosen body's drawn edge to its brackets, px; and the same marks' strength on bodies not chosen yet. */
+    targetGap: 7,
+    offerK: 1.6,
+    /** Number size, px. */
+    text: 13,
+    /** Half-size of the reserve notches on the fuel gauge, px. */
+    notch: 3,
+  },
   /** Arcade: delivery lights around a planet at most (one per cargo load); at this many the planet is lit. */
   lightsMax: 12,
   build: {

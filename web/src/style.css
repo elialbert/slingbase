@@ -11,3 +11,23 @@ canvas#c { position: fixed; inset: 0; width: 100vw; height: 100vh; display: bloc
 @media (max-width: 700px) {
   #gui { top: 8px; right: 8px; left: 8px; width: auto !important; max-height: 60vh; }
 }
+
+/* The route experiments' buttons (controls.ts). The layer lets touches through to the canvas. */
+#controls { position: fixed; inset: 0; pointer-events: none; z-index: 3; }
+#controls .row { position: absolute; display: flex; gap: 10px; align-items: center; }
+#controls .top { top: calc(12px + env(safe-area-inset-top)); left: calc(12px + env(safe-area-inset-left)); }
+#controls .left { bottom: calc(18px + env(safe-area-inset-bottom)); left: calc(16px + env(safe-area-inset-left)); }
+#controls .right { bottom: calc(18px + env(safe-area-inset-bottom)); right: calc(16px + env(safe-area-inset-right)); }
+#controls button { pointer-events: auto; min-width: 52px; height: 52px; padding: 0; border-radius: 26px; border: 1px solid rgba(220, 235, 255, 0.28); background: rgba(10, 15, 28, 0.72); color: #dcebff; display: grid; place-items: center; touch-action: manipulation; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; cursor: pointer; }
+#controls button[hidden] { display: none; }
+#controls button:focus-visible { outline: 2px solid #dcebff; outline-offset: 3px; }
+#controls button svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#controls button svg .f { fill: currentColor; }
+#controls .launch { min-width: 68px; height: 68px; border-radius: 34px; border-width: 2px; border-color: #dcebff; }
+#controls .launch[aria-disabled='true'] { opacity: 0.35; border-style: dashed; cursor: default; }
+#controls .fast[aria-pressed='true'] { background: #dcebff; color: #0a0f1c; }
+#controls .again.call { min-width: 68px; height: 68px; border-radius: 34px; border: 2px solid #ffb347; color: #ffb347; }
+#controls .load { grid-auto-flow: column; gap: 9px; padding: 0 16px; font: 600 16px ui-sans-serif, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+#controls .load .fuel { color: #5cc7ff; }
+#controls .load .cargo { color: #ffc759; }
+#status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

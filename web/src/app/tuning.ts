@@ -110,6 +110,33 @@ export interface Settings {
   params: ScenarioParams;
   /** The page's app-side knobs (arcadetuning.ts). */
   arcade?: ArcadeApp;
+  /** The route experiments (experiments.ts). */
+  lab?: LabSettings;
+}
+
+/** The route experiments' names (docs/web-gameplay-build-plan.md, one per stage); `legacy` is the arcade as it was. */
+export type Experiment = 'legacy' | 'draft' | 'sortie' | 'node' | 'risk' | 'lanes';
+
+/** Route-experiment switches on the app side. Their engine and rules halves are in Config and Rules. */
+export interface LabSettings {
+  /** The named preset these settings started from. Links are written relative to it; it is never re-applied by itself. */
+  preset: Experiment;
+  /** release: a drag aims and letting go fires. draft: editing freezes the clock, letting go keeps the draft, a button launches. */
+  editor: 'release' | 'draft';
+  /** Future burns a draft may hold: 0 or 1. */
+  nodes: number;
+  /** One robot, never rebuilt: a failed run stops the clock and offers a retry or restart (sortiewatch.ts). */
+  oneShip: boolean;
+  /** Failed runs go back to just before the last departure from home. Off: the whole lab restarts. */
+  retry: boolean;
+  /** Development comparison: a hold-to-rewind button, whatever is in flight. */
+  rewind: boolean;
+  /** Draw numbers beside the fuel marks: what is left after landing, and the edited burn's size. */
+  numbers: boolean;
+  /** Fast coast button: this many times the clock rate until the next burn, pass, dock or failure. 0: no button. */
+  fastCoast: number;
+  /** Delivered worth per light around home. 0: one light per full cargo hold. */
+  lightWorth: number;
 }
 
 /** Arcade's app-side knobs; the defaults are ARCADE_APP in arcadetuning.ts. */
@@ -152,11 +179,12 @@ export function defaultSettings(): Settings {
 }
 
 /** The sections a Settings serialises, with their short URL keys. */
-const SECTIONS = [['tuning', 't'], ['config', 'c'], ['rules', 'r'], ['params', 'p'], ['arcade', 'a']] as const;
+const SECTIONS = [['tuning', 't'], ['config', 'c'], ['rules', 'r'], ['params', 'p'], ['arcade', 'a'], ['lab', 'x']] as const;
 
 /**
  * Only values that differ from `base` go into the URL (`base` is the page's own defaults: main's
  * or arcade's). The scenario is left out when it is the base's; nothing changed gives ''.
+ * An experiment's name goes in as `e`: `base` must then be that experiment's settings.
  */
 export function encodeSettings(s: Settings, base: Settings = defaultSettings()): string {
   const diff = (a: Record<string, unknown>, b: Record<string, unknown> | undefined) => {
@@ -165,6 +193,7 @@ export function encodeSettings(s: Settings, base: Settings = defaultSettings()):
     return o;
   };
   const out: Record<string, unknown> = {};
+  if (s.lab && s.lab.preset !== 'legacy') out.e = s.lab.preset;
   if (s.scenario !== base.scenario) out.s = s.scenario;
   for (const [sec, key] of SECTIONS) {
     const v = s[sec];
@@ -175,12 +204,16 @@ export function encodeSettings(s: Settings, base: Settings = defaultSettings()):
   return Object.keys(out).length ? encodeURIComponent(JSON.stringify(out)) : '';
 }
 
-/** The inverse of encodeSettings: `base` (default: main's defaults) with the URL's changes on top. */
-export function decodeSettings(q: string | null, base: () => Settings = defaultSettings): Settings {
-  const s = base();
+/**
+ * The inverse of encodeSettings: `base` (default: main's defaults) with the URL's changes on top.
+ * `base` gets the link's experiment name, if any, and decides what an unknown one means.
+ */
+export function decodeSettings(q: string | null, base: (experiment?: string) => Settings = () => defaultSettings()): Settings {
+  let s = base();
   if (!q) return s;
   try {
     const o = JSON.parse(decodeURIComponent(q));
+    if (typeof o.e === 'string') s = base(o.e);
     if (typeof o.s === 'string') s.scenario = o.s;
     for (const [sec, key] of SECTIONS) {
       const v = s[sec];

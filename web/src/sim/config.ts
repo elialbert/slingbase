@@ -49,8 +49,14 @@ export interface Config {
   launchEscape: boolean;
   /** At a base: fastest arrival (beyond the target's escape speed) its catcher can take, u/s. */
   baseDockSpeed: number;
-  /** At a base: the catcher's pull, u/s². It brakes the ship for free (no fuel). */
+  /** At a base: the catcher's pull, u/s². It brakes the ship for free (no fuel) while baseBrakeFree is on. */
   baseCatchAccel: number;
+  /**
+   * Whether a base's catcher brakes arrivals for free. Off: every landing is paid from the ship's
+   * tank, at a base as at a rock, and a gentle touchdown (landSpeed) pays its last speed too, so
+   * no arrival is free. Separate from `base` and launchEscape: a base can keep its launch driver.
+   */
+  baseBrakeFree: boolean;
 }
 
 export function defaultConfig(): Config {
@@ -75,5 +81,6 @@ export function defaultConfig(): Config {
     launchEscape: false,
     baseDockSpeed: 20,
     baseCatchAccel: 20,
+    baseBrakeFree: true,
   };
 }

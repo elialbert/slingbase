@@ -100,3 +100,25 @@ export function findTethers(p: Prediction, world: World, ship: number, o: Tether
   out.sort((a, b) => score(a) - score(b) || a.body - b.body);
   return out.slice(0, o.max);
 }
+
+/**
+ * How a path misses the body it is meant for: its closest approach to `target` after leaving `leave`,
+ * whatever else it passes nearer, so the aim always has something to steer by. Unlike findTethers a
+ * path still closing when it ends counts (the end is the nearest it gets). Null with no samples.
+ */
+export function missTo(p: Prediction, world: World, ship: number, target: number, leave: number, leaveSteps: number, end: number): Tether | null {
+  const tr = p.tracks.get(ship), tt = p.tracks.get(target), b = world.body(target);
+  if (!tr || !tt || !b) return null;
+  let best = Infinity, k = -1;
+  for (let i = 0; i < p.steps.length && p.steps[i] <= end; i++) {
+    if (target === leave && p.steps[i] - p.steps[0] < leaveSteps) continue;
+    const dx = tr[2 * i] - tt[2 * i], dy = tr[2 * i + 1] - tt[2 * i + 1], d2 = dx * dx + dy * dy;
+    if (d2 < best) { best = d2; k = i; }
+  }
+  if (k < 0) return null;
+  const cap = world.captureRadius(b), dist = Math.sqrt(best);
+  return {
+    body: target, step: p.steps[k], at: p.steps[k], rx: tr[2 * k] - tt[2 * k], ry: tr[2 * k + 1] - tt[2 * k + 1],
+    sx: tr[2 * k], sy: tr[2 * k + 1], bx: tt[2 * k], by: tt[2 * k + 1], dist, cap, ratio: dist / cap,
+  };
+}
