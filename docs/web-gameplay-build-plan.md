@@ -3,7 +3,9 @@
 > Implementation handoff, 2026-12-22. Web prototype only. Based on the review of
 > `web/prototype` at `5991756` **and its uncommitted changes**. This document
 > expands the investigation formerly in the git-excluded `.task-report.md`.
-> All stages below are proposed work, not a claim that they are implemented.
+> The text below is the plan as proposed. **All stages are built; phone check
+> pending**: results, changed seeds and open questions are in the
+> [play log](web-gameplay-play-log.md).
 
 ## 1. Purpose and authority
 

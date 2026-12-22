@@ -84,6 +84,17 @@ verdicts and their seconds), prediction, docking, fuel, lanes, view (including t
 ↺ restart. Changes go in the URL (`?p=`), relative to the game's defaults, so an untouched link
 stays bare and a changed one is a preset. **Presets** copies the link or JSON and resets to defaults.
 
+## Route experiments
+
+Six presets in the panel's **Experiments** folder, or `?x=draft|sortie|node|risk|lanes` in the address. The bare
+page is the arcade. What each is for, what was measured and what to look for on a phone:
+[play log](../docs/web-gameplay-play-log.md). The panel's **Try** folder has their switches.
+
+In all but the arcade the clock stops while you plan and nothing launches by itself. Drag on your robot or press
+the pencil; drag anywhere to change the burn; tap a body to choose what catches you; tap the path to add a later
+burn (presets 3 to 5) and drag its handle to slide it; press the arrow to launch.
+Keys: E plan, arrows burn (Shift: ×10), T target, N later burn, [ ] slide it, Delete remove it, Enter launch, Esc cancel, R retry.
+
 ## Performance
 
 See `../docs/performance-plan.md` for what was done and the numbers.
@@ -107,12 +118,18 @@ src/sim/       engine port of SlingCore: deterministic leapfrog, finite burns, d
   kepler.ts      circular and elliptical orbit setup
 src/game/
   rules.ts       logistics rules (Game.preStep/postStep): mining, markets and cash, routes, autopilot, puzzles
+  course.ts      a player's plan as one logged action: target, burn now, burn later
+  sortie.ts      what a trip from home to home used and banked
+  lanevariants.ts  which taught lanes are kept, and how much ore fits beside a loop's fuel
   session.ts     timeline: input log + snapshots → rewind, undo, replay (bit-identical)
   scenarios.ts   Phase 1 system, System v2, logistics levels, puzzles
 src/main.ts    the page: wires app, renderer, gestures, sound, panel
 src/app/       browser shell: canvas renderer, gestures, panel, WebAudio
   arcadeplay.ts  the player's robot: take-overs, crashes, write-offs, the last-robot rebuild
   arcadetuning.ts the game's default settings and ARCADE_APP knobs
+  experiments.ts the route experiments' presets
+  draft.ts       the draft editor's pure parts: drag ↔ burn, draft → inputs, what makes it unflyable, picking on the path
+  controls.ts    the experiments' buttons; sortiewatch.ts: their one robot, its failures and retries
   arcadelook.ts  indicator palette and loudness levels
   tether.ts      miss tethers: nearest misses on a predicted path, from its samples
   snap.ts        the aim's snap to a nearby catch: Newton steps on the burn, verified by a real forecast
@@ -121,7 +138,8 @@ src/app/       browser shell: canvas renderer, gestures, panel, WebAudio
   perfhud.ts     the perf overlay
 scripts/       headless tools: shot.mjs/drive.mjs (headless Chrome screenshots and UI scripts),
                loop.ts (plays the whole logistics loop), solve*.ts / puzzle.ts (transfer and medal search),
-               bench.ts (engine and planner costs), fps.mjs (throttled-Chrome frame rate)
+               bench.ts (engine and planner costs), fps.mjs (throttled-Chrome frame rate),
+               route-probe.ts (routes and their fuel in the lab), edit-check.mjs (drives the draft editor in Chrome)
 test/          vitest: engine contract, System v2, session determinism, full loop
 ```
 
