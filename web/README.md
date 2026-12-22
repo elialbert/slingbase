@@ -92,7 +92,10 @@ page is the arcade. What each is for, what was measured and what to look for on 
 
 In all but the arcade the clock stops while you plan and nothing launches by itself. Drag on your robot or press
 the pencil; drag anywhere to change the burn; tap a body to choose what catches you; tap the path to add a later
-burn (presets 3 to 5) and drag its handle to slide it; press the arrow to launch.
+burn (presets 3 to 5) and drag its handle to slide it; press the arrow to launch. While it can't be launched, a line on screen says why.
+Leaving home, the dashed arrow is what its launcher adds for nothing. Where a path lands, the number is the fuel left;
+under it, by a house, the least any trip so far took home from there (orange: more than you'd have).
+Tapping a fleet robot only looks at it, and planning for it changes nothing: a launch is what takes it over.
 Keys: E plan, arrows burn (Shift: ×10), T target, N later burn, [ ] slide it, Delete remove it, Enter launch, Esc cancel, R retry.
 
 ## Performance
@@ -139,7 +142,8 @@ src/app/       browser shell: canvas renderer, gestures, panel, WebAudio
 scripts/       headless tools: shot.mjs/drive.mjs (headless Chrome screenshots and UI scripts),
                loop.ts (plays the whole logistics loop), solve*.ts / puzzle.ts (transfer and medal search),
                bench.ts (engine and planner costs), fps.mjs (throttled-Chrome frame rate),
-               route-probe.ts (routes and their fuel in the lab), edit-check.mjs (drives the draft editor in Chrome)
+               route-probe.ts (routes and their fuel in the lab), edit-check.mjs (drives the draft editor in Chrome),
+               edit-monkey.mjs (random touches at it: is the player ever stuck?)
 test/          vitest: engine contract, System v2, session determinism, full loop
 ```
 

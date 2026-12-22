@@ -85,11 +85,15 @@ const editing = () => {
   sound.unlock(); sound.aim();
   if (!app.draft) return;
   aimed = app.draft.ship;
+  // Only looked at until the launch: a plan given up leaves a robot at its work.
   robots.deselected = false;
-  robots.takeOver(aimed);
+  robots.looking = aimed;
 };
 const launch = () => {
   const shown = app.aimReadouts;
+  if (!app.draft || !app.draftReady) return;
+  aimed = app.draft.ship;
+  robots.takeOver(aimed);
   if (!app.commitDraft()) return;
   sound.tick();
   alog.aimed(aimed, true, shown);

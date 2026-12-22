@@ -77,9 +77,9 @@ export function experimentSettings(name?: string): Settings {
   // Measured over 15 min on the rich loop: a robot allowed 6 Δv of launch nudge finds only loops it can't
   // afford; held to 3 the fleet brings home 394 worth (the near loop: 145).
   R.launchAdjust = 3;
-  // A loop's study is about 1.7 s of work on a desktop, four times that on a slow phone: 40 s at 7 ms a frame
-  // covers it twice over. Whatever is left when it is due is done in one go, a freeze.
-  R.loopLatency = 4800;
+  // Measured: 3,400 slices for the near loop and 20,000 for the rich one, 0.1 ms each on a desktop (1.5 at most):
+  // 7 and 42 s of play, and no step held up. Most are done ahead, in what each frame has to spare.
+  R.loopSlices = 4;
   s.tuning.planBudgetMs = 7;
   s.params.nearOre = 200;
   s.params.richOre = 200;

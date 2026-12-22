@@ -28,6 +28,8 @@ export interface Draft {
   /** Bumped by every change; a forecast belongs to one version. */
   version: number;
   burn: Burn;
+  /** Steps until a burn already running is over: the first burn starts then, not on top of it. */
+  wait: number;
   node: DraftNode | null;
   /** Which of the two a drag edits. */
   sel: 'burn' | 'node';
@@ -92,11 +94,21 @@ const burnInput = (t: Tuning, ship: number, step: number, b: Burn): CourseInput 
 /** The course a draft stands for: its target, then its burns. With `node` false, only up to the first burn. */
 export function draftInputs(t: Tuning, d: Draft, node = true): CourseInput[] {
   const out: CourseInput[] = [{ kind: 'target', ship: d.ship, step: d.baseStep, target: d.target, lock: d.target >= 0 }];
-  const b = burnInput(t, d.ship, d.baseStep, d.burn);
+  const b = burnInput(t, d.ship, d.baseStep + d.wait, d.burn);
   if (b) out.push(b);
   const n = node && d.node ? burnInput(t, d.ship, d.baseStep + d.node.at, d.node) : null;
   if (n) out.push(n);
   return out;
+}
+
+/** Whole steps a burn of `dv` takes, with one over so the next can't touch it. */
+export const burnSteps = (dv: number, accel: number): number => (dv > 0 ? Math.ceil((dv / accel) * 120 - 1e-9) + 1 : 0);
+
+/** Holds the later burn clear of the first: a first burn that grew into it pushes it on, by a moment at most. */
+export function keepApart(t: Tuning, d: Draft) {
+  if (!d.node) return;
+  const first = t.burnMode === 'impulse' ? 1 : burnSteps(Math.hypot(d.burn.x, d.burn.y), t.accel);
+  d.node.at = Math.max(1, d.wait + first, Math.round(d.node.at));
 }
 
 /** Whether launching would do anything. `docked`: the robot sits on a body, where a target alone changes nothing. */
@@ -119,8 +131,9 @@ export type Flaw =
  * base step. `head`: the last step forecast.
  */
 export function draftFlaw(d: Draft, events: readonly SimEvent[], burning: boolean, head: number): Flaw | null {
-  if (burning && Math.hypot(d.burn.x, d.burn.y) > 0) return 'busy';
-  if (!d.node) return null;
+  if (burning && d.wait <= 0 && Math.hypot(d.burn.x, d.burn.y) > 0) return 'busy';
+  // A later burn of nothing never fires, so nothing can be wrong with it.
+  if (!d.node || !(Math.hypot(d.node.x, d.node.y) > 0)) return null;
   const at = d.baseStep + d.node.at;
   if (d.node.at <= 0 || at >= head) return 'unreached';
   let on = burning;

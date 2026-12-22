@@ -14,7 +14,7 @@ import { AttachMode, Kind, type Body, type Input, type SimEvent } from '../sim/w
 import { Trails } from './trails';
 import { thrustCurve, type Settings } from './tuning';
 import { findTethers, missTo, type Tether } from './tether';
-import { burnDrag, dragBurn, draftFlaw, draftInputs, draftMoves, pickStep, type Burn, type Draft, type Flaw } from './draft';
+import { burnDrag, burnSteps, dragBurn, draftFlaw, draftInputs, draftMoves, keepApart, pickStep, type Burn, type Draft, type Flaw } from './draft';
 import { snapGen, type Snap } from './snap';
 import { findCrossings, findGhosts, makeRibbon, pathAt, ribbonHalfWidth, secFrom, verdictShows, type Crossing, type Ghost, type Ribbon } from './shift';
 import { ARCADE_LOOK } from './arcadelook';
@@ -138,6 +138,8 @@ export class App {
   draft: Draft | null = null;
   /** The draft shown is this version, whole, and can be flown as drawn: the only time it may be launched. */
   draftReady = false;
+  /** realTime of the draft's last change. */
+  draftAt = 0;
   draftFlaw: Flaw | null = null;
   /** The draft's path without its later burn, to slide that burn along. */
   draftBase: Prediction | null = null;
@@ -670,6 +672,7 @@ export class App {
     this.aim = null;
     const d: Draft = {
       ship, baseStep: now, revision: this.session.revision, version: 0, burn: { x: 0, y: 0 }, node: null, sel: 'burn',
+      wait: this.world.burns.reduce((n, u) => (u.ship === ship && u.brake === undefined ? Math.max(n, burnSteps(u.remaining, u.accel)) : n), 0),
       // With autoDock the engine sets targets by itself; only a locked one was anybody's choice.
       target: this.world.config.autoDock && !b.targetLock ? -1 : b.target,
       wasPaused: this.paused, hadCourse: false, target0: -1,
@@ -691,6 +694,8 @@ export class App {
     this.alpha = 1;
     this.prev.clear();
     this.draftReady = false;
+    this.draftAt = this.realTime;
+    this.sysAt = -1e9; // the planets' paths from this very step, not a moment later
     return true;
   }
 
@@ -705,8 +710,10 @@ export class App {
     const d = this.draft;
     if (!d) return;
     f(d);
+    keepApart(this.t, d);
     d.version++;
     this.draftReady = false;
+    this.draftAt = this.realTime;
   }
 
   /** The burn a drag or a key edits. */
@@ -801,12 +808,11 @@ export class App {
     return out;
   }
 
-  /** Where the later burn sits on screen, or null (none, or the path doesn't reach it). */
+  /** Where the later burn sits on screen, or null for none. One the path doesn't reach sits at its end, to be seen and dragged back. */
   nodeScreen(): [number, number] | null {
     const d = this.draft, p = this.aimPred;
     if (!d?.node || !p || p.steps.length < 2) return null;
-    const step = d.baseStep + d.node.at;
-    if (step > p.steps[p.steps.length - 1]) return null;
+    const step = Math.min(d.baseStep + d.node.at, p.steps[p.steps.length - 1]);
     const w = pathAt(p, d.ship, step);
     if (!w) return null;
     const [ox, oy] = this.originAt(step, (id, s) => pathAt(p, id, s));
@@ -824,6 +830,28 @@ export class App {
     for (const e of p.events) if ((e.type === 'docked' && e.ship === d.ship) || (e.type === 'collision' && e.body === d.ship)) end = Math.min(end, e.step - 1);
     const hit = pickStep(this.pathScreen(p, d.ship, end), p.steps, x, y, within, near, near >= 0 ? 2 : 0);
     return hit ? Math.max(d.baseStep + 1, hit.step) : -1;
+  }
+
+  /** What home's launcher adds, free, to the draft's first departure (Config.launchEscape), world Δv; 0 away from home. */
+  driverPush(): number {
+    const d = this.draft, c = this.world.config, s = d ? this.world.body(d.ship) : undefined;
+    const host = s?.attach ? this.world.body(s.attach.host) : undefined;
+    const v = d && Math.hypot(d.burn.x, d.burn.y) > 0 ? d.burn : d?.node;
+    const dv = v ? Math.min(Math.hypot(v.x, v.y), c.launchImpulse, s?.fuel ?? 0) : 0;
+    if (!s || !host?.base || !c.launchEscape || !(dv > 0)) return 0;
+    return Math.sqrt(dv * dv + (2 * c.G * host.mass) / Math.hypot(s.x - host.x, s.y - host.y)) - dv;
+  }
+
+  /** The least fuel any trip so far took home from `body`, its last stop; null when none has. Another moment may cost more or less. */
+  homeCost(body: number): number | null {
+    let best: number | null = null;
+    for (const t of this.game.sorties.done) {
+      const last = t.stops[t.stops.length - 1];
+      if (t.result !== 'home' || last?.body !== body) continue;
+      const cost = last.fuel - (t.fuel0 - t.fuel);
+      if (best === null || cost < best) best = cost;
+    }
+    return best;
   }
 
   /** Fuel left where a whole path ends in a dock, or null. */
@@ -1094,6 +1122,9 @@ export class App {
       const key = `${sel}:${tkey}:${this.session.revision}:${this.session.log.length}:${every}:${T.stopAtDock}:${this.settingsV}`;
       this.coastPred = this.coastFollow.update(this.world, key, horizon, () => {
         const extra = this.session.futureInputs().filter((i) => i.step >= this.world.step && i.kind !== 'spawn');
+        // Waiting at home to leave: it goes on refuelling until then.
+        const leaves = extra.reduce((n, i) => ((i.kind === 'burn' || i.kind === 'impulse') && i.ship === sel ? Math.min(n, i.step) : n), Infinity);
+        if (ship && b.attach && leaves < Infinity) extra.unshift(...this.session.refuels(sel, leaves));
         if (ship && tgt !== b.target && tgt >= -1) extra.push({ kind: 'target', ship: sel, step: this.world.step, target: tgt });
         const track = [sel];
         if (tgt >= 0) track.push(tgt);
@@ -1157,13 +1188,23 @@ export class App {
     if (d.node) horizon = Math.max(horizon, Math.min(d.node.at + Math.round(T.horizonSec * STEPS_PER_SEC), Math.round(Math.max(T.horizonSec, T.horizonMaxSec) * STEPS_PER_SEC)));
     const base = `d:${ship}:${world.step}:${this.session.revision}:${this.session.log.length}:${this.settingsV}`;
     const key = `${base}:${d.version}`;
+    // Known already: what is carried and logged, and at home the refuelling until it leaves.
+    const known = (): Input[] => {
+      if (this.draftFuel?.key !== base) this.draftFuel = { key: base, inputs: this.session.refuels(ship, world.step + Math.round(Math.max(T.horizonSec, T.horizonMaxSec) * STEPS_PER_SEC), ship !== this.game.pilot) };
+      const some = (v: Burn | null | undefined) => !!v && Math.hypot(v.x, v.y) > 0;
+      const leaves = some(d.burn) ? d.baseStep + d.wait : some(d.node) ? d.baseStep + d.node!.at : Infinity;
+      return [
+        ...this.session.carried().filter((i) => i.kind !== 'spawn' && !(i.kind === 'fuel' && i.ship === ship)),
+        ...this.draftFuel.inputs.filter((i) => i.step <= leaves),
+        ...this.session.futureInputs(ship).filter((i) => i.kind !== 'spawn'),
+      ];
+    };
     const make = (extra: Input[], every: number, all = true) => {
       const track = [ship];
       if (d.target >= 0) track.push(d.target);
       const home = this.homeOf(ship);
       if (home >= 0 && home !== d.target) track.push(home);
-      const known = [...this.session.carried(), ...this.session.futureInputs(ship)].filter((i) => i.kind !== 'spawn');
-      return new Forecast(world, [...known, ...extra], every, track, all, ship);
+      return new Forecast(world, [...known(), ...extra], every, track, all, ship);
     };
     const every = Math.max(1, Math.round(T.sampleEvery));
     this.aimPred = this.aimFollow.update(world, key, horizon, () => make(draftInputs(T, d), every), more, true, true);
@@ -1197,7 +1238,7 @@ export class App {
       }
       const node = d.sel === 'node' && !!d.node;
       steps += this.updateRibbon(ship, sides, this.aimReadouts, horizon, more, (x, y) => `${key}:${node}:${x}:${y}`,
-        (x, y) => [...this.session.carried(), ...draftInputs(T, node ? { ...d, node: { ...d.node!, x, y } } : { ...d, burn: { x, y } })], ship);
+        (x, y) => [...known(), ...draftInputs(T, node ? { ...d, node: { ...d.node!, x, y } } : { ...d, burn: { x, y } })], ship);
       this.updateGhosts(ship, this.aimPred, this.aimReadouts, this.aimVersion);
     } else this.clearRibbon();
     return steps;
@@ -1310,11 +1351,17 @@ export class App {
     this.ribbonV = `c:${key}`;
     return steps;
   }
+  private draftFuel: { key: string; inputs: Input[] } | null = null;
   private coastSide: { key: string; f: Forecast[]; target: number; done: boolean } | null = null;
 
   /** The ribbon's side paths: followed like the aim path, coarser, in the worker if there is one. Returns main-thread steps. */
   private updateRibbon(ship: number, sides: [[number, number], [number, number]] | null, readouts: Readout[], horizon: number, more: () => boolean, keyOf: (dvx: number, dvy: number) => string, inputsOf?: (dvx: number, dvy: number) => Input[], without = -1): number {
-    if (!sides) { this.clearRibbon(); return 0; }
+    // No burn, no side paths; the ghosts and orbit pieces are the path's own and stay (updateGhosts).
+    if (!sides) {
+      this.ribbonL.clear(); this.ribbonR.clear();
+      this.ribbon = null; this.ribbonV = '';
+      return 0;
+    }
     const T = this.t;
     const every = Math.max(1, Math.round(T.sampleEvery)) * SIDE_EVERY;
     const fol = [this.ribbonL, this.ribbonR];

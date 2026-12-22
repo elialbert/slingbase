@@ -9,7 +9,7 @@ import { AttachMode, Kind, makeShip, World, type Body, type Input, type SimEvent
 import { Forecast } from '../sim/forecast';
 import { cloneCourse, validCourse, type Course, type CourseInput } from './course';
 import { beginSortie, cloneSorties, endSortie, newSorties, type SortieState } from './sortie';
-import { mergeLanes, payloadFor } from './lanevariants';
+import { mergeLanes, payloadFor, settleLanes } from './lanevariants';
 
 export interface Rules {
   /** Ore mined per game second while docked at an ore body. */
@@ -91,8 +91,8 @@ export interface Rules {
   bayUnits: number;
   /** Bay units each Δv of fuel takes. */
   fuelSpace: number;
-  /** Steps between asking for a loop's trial flights and using their result; they are worked out in slices between (Game.work). */
-  loopLatency: number;
+  /** Slices of a loop's trial flights each step carries (Game.studyLoops), whatever the machine: a study takes as many steps as it has slices for, and none ever has more to do than this. */
+  loopSlices: number;
 }
 
 export function defaultRules(): Rules {
@@ -125,7 +125,7 @@ export function defaultRules(): Rules {
     fuelLoads: false,
     bayUnits: 30,
     fuelSpace: 0.5,
-    loopLatency: 1200,
+    loopSlices: 4,
   };
 }
 
@@ -174,23 +174,29 @@ export interface Route {
 
 /**
  * A loop (a lane out from home and one back) and its trial flights (Rules.fuelLoads): asked for at
- * one step, used `Rules.loopLatency` steps later, worked out in between like a PlanJob.
+ * one step and flown `Rules.loopSlices` slices a step from then on, so its result comes in at a step
+ * that depends only on how long the trials are, and no step ever has the whole of them to do.
  */
 export interface LoopPlan {
   out: number;
   back: number;
-  due: number;
+  /** The step it was asked for. */
+  at: number;
+  /** Names the work in progress, the same in every copy of the game: a rewind doesn't start it over. */
+  token: object;
   /** The world when asked for; never changed. Dropped once used. */
   world: World | null;
   /** The routes as they were then. */
   routes: [Route, Route];
   /** The deposit's worth per unit. */
   grade: number;
-  /** Set when the trials are worked out (maybe before `due`; not to be read until `usedAt`). */
+  /** Set when the result comes into use. */
   res: LoopResult | null;
   /** The step the result came into use; -1 before. */
   usedAt: number;
 }
+
+interface Study { gen: Generator<void, LoopResult>; n: number; res: LoopResult | null }
 
 export interface LoopResult {
   ok: boolean;
@@ -253,6 +259,8 @@ export interface ShipState {
    */
   skipWindow: boolean;
   skipAt: number;
+  /** Windows passed up in a row. */
+  skips: number;
   /** Why the last window was skipped ('' if it wasn't), for the robot's card. */
   lastSkip: string;
   /** The autopilot missed its catch and gave up; cleared once docked again. */
@@ -290,7 +298,7 @@ export interface PlanJob {
   route: Route;
   due: number;
   world: World;
-  /** fix: the most Δv to spend, and how far ahead to look from `due`. */
+  /** The most Δv to spend (scan: on the launch nudge); fix: and how far ahead to look from `due`. */
   budget: number;
   horizon: number;
   done: boolean;
@@ -469,7 +477,7 @@ export function cloneGame(g: GameState): GameState {
 export const FIRST_SHIP_ID = 100;
 
 export function newShipState(id: number, name: string): ShipState {
-  return { id, name, cargo: 0, orders: [], orderIdx: 0, auto: false, rec: null, trip: null, fly: null, prevPhaseErr: NaN, prevMiss: NaN, jobs: [], skipWindow: false, skipAt: 0, lastSkip: '', drifting: false, haul: 0, grazed: [], delivered: 0, trips: 0, dvUsed: 0, load: 0, cap: 0, loadAt: -1 };
+  return { id, name, cargo: 0, orders: [], orderIdx: 0, auto: false, rec: null, trip: null, fly: null, prevPhaseErr: NaN, prevMiss: NaN, jobs: [], skipWindow: false, skipAt: 0, skips: 0, lastSkip: '', drifting: false, haul: 0, grazed: [], delivered: 0, trips: 0, dvUsed: 0, load: 0, cap: 0, loadAt: -1 };
 }
 
 const ROBOT_NAMES = ['Ada', 'Bolt', 'Cog', 'Dot', 'Echo', 'Flux', 'Gizmo', 'Hex', 'Ion', 'Jolt', 'Kip', 'Lumen', 'Mote', 'Nib', 'Ohm', 'Pip', 'Quill', 'Rivet', 'Sprocket', 'Tock', 'Unit', 'Volt', 'Widget', 'Xeno', 'Yoke', 'Zap'];
@@ -738,6 +746,7 @@ export class Game {
         s.orderIdx = 0;
         s.lastSkip = '';
         s.skipWindow = false;
+        s.skips = 0;
         s.load = 0;
         // Taken mid-flight: drop the autopilot's locked target so the player's catches work as usual.
         if (w.body(s.id)?.targetLock) out.push({ kind: 'target', ship: s.id, step: w.step, target: -1 });
@@ -966,7 +975,7 @@ export class Game {
       // Ride to the route's launch pad (same spot relative to the host's prograde,
       // or inside a planet's system to the line out to the moon, as when taught).
       ridePad(w, b, route);
-      if (b.fuel < route.dv * 1.02 + 0.5) continue; // wait for fuel
+      if (b.fuel < this.fuelToLeave(g, route)) { this.otherWayHome(g, s, b, route); continue; } // wait for fuel
       const from = w.body(route.from), to = w.body(route.to);
       if (!from || !to) continue;
       const dest = this.deposit(g, route.to);
@@ -1015,7 +1024,7 @@ export class Game {
         const cadence = Number.isFinite(s.prevMiss) && s.prevMiss < 3 * R.launchMiss ? within(1, SCAN_EVERY) : within(6, SCAN_EVERY * 6);
         if ((w.step + L) % cadence === 0) {
           const last = s.jobs.length ? s.jobs[s.jobs.length - 1] : null;
-          if (!last || last.due < w.step + L) s.jobs.push(this.ask(w, s.id, route, 'scan', 0, 0, last, s.prevMiss));
+          if (!last || last.due < w.step + L) s.jobs.push(this.ask(w, s.id, route, 'scan', this.nudge(g, s, route), 0, last, s.prevMiss));
         }
         if (!s.jobs.length || s.jobs[0].due !== w.step) continue;
         const job = this.finish(s.jobs.shift()!);
@@ -1029,10 +1038,10 @@ export class Game {
         // burns already dock (a miss of 0 can't shrink, so would never turn).
         go = miss <= 0 || (Number.isFinite(prev) && miss > prev && prev < R.launchMiss);
         // (The plan assumed the previous miss; if that changed, nudge now.)
-        if (go && miss > 0) plan = job.planned && Object.is(job.prev, prev) ? job.plan : this.planLaunch(w, s.id, route);
+        if (go && miss > 0) plan = job.planned && Object.is(job.prev, prev) ? job.plan : this.planLaunch(w, s.id, route, job.budget);
         if (plan !== undefined) {
           if (!plan) { this.skip(g, w, s, route, 'too far off your route to nudge'); continue; }
-          if (b.fuel < route.dv * 1.02 + plan.adj + 0.5) { this.skip(g, w, s, route, 'not enough fuel for this window'); continue; }
+          if (b.fuel < this.fuelToLeave(g, route, plan.adj)) { this.skip(g, w, s, route, 'not enough fuel for this window'); continue; }
           legs = plan.legs;
           adj = plan.adj;
         }
@@ -1042,9 +1051,13 @@ export class Game {
       }
       s.prevPhaseErr = err;
       if (!go) continue;
+      // Leaving home on a load measured for the loop: not in a window whose landing would eat the way back.
+      const back = R.fuelLoads && this.market(g, route.from) ? g.routes.find((r) => r.id === s.orders[(s.orderIdx + 1) % s.orders.length]) : undefined;
+      if (back && back.from === route.to && !((this.flyLegs(w, s.id, route, legs).left ?? 0) >= back.dv * 1.02 + 0.5)) { this.skip(g, w, s, route, 'would not leave enough to get home'); continue; }
       s.prevMiss = NaN;
       s.jobs = [];
       s.lastSkip = '';
+      s.skips = 0;
       route.flown++;
       s.fly = { route: route.id, launch: w.step, leg: 0, fixes: 0, spent: 0, legs: legs.map((l) => ({ ...l })), adj };
       s.prevPhaseErr = NaN;
@@ -1055,6 +1068,40 @@ export class Game {
       out.push({ kind: 'target', ship: s.id, step: w.step, target: route.to, lock: true });
     }
     return out;
+  }
+
+  /**
+   * Fuel a robot must have to set off on a lane: what the taught trip took and a little over. Where it
+   * can't refuel and landings are paid for, waiting gains nothing: its burns must be covered, and the
+   * trial of the launch, flown on the fuel it has, says whether it lands.
+   */
+  private fuelToLeave(g: GameState, route: Route, adj = 0): number {
+    if (this.rules.fuelLoads && !this.market(g, route.from)) return route.legs.reduce((n, l) => n + Math.hypot(l.pro, l.rad), 0) + adj;
+    return route.dv * 1.02 + adj + 0.5;
+  }
+
+  /**
+   * The most Δv a launch may add to the taught burn. Out on a rock with its own fuel, more after each window
+   * passed up: the bodies' cycles repeat, so a robot that never tried harder could sit there for good.
+   */
+  private nudge(g: GameState, s: ShipState, route: Route): number {
+    const R = this.rules;
+    return R.fuelLoads && !this.market(g, route.from) ? R.launchAdjust * (1 + s.skips) : R.launchAdjust;
+  }
+
+  /** A robot out on a rock whose lane home won't do turns to another it can afford, if there is one: those robots have flown first, then the cheapest. */
+  private otherWayHome(g: GameState, s: ShipState, b: Body, route: Route) {
+    if (!this.rules.fuelLoads || this.market(g, route.from)) return;
+    let best: Route | null = null, bestV = -Infinity;
+    for (const r of g.routes) {
+      if (r === route || r.retired || r.from !== route.from || r.to !== route.to || b.fuel < this.fuelToLeave(g, r)) continue;
+      const v = (this.laneRate(g, r) ? 1e6 : 0) - r.dv;
+      if (v > bestV) { best = r; bestV = v; }
+    }
+    if (!best) return;
+    s.orders[s.orderIdx % s.orders.length] = best.id;
+    s.prevMiss = NaN;
+    s.jobs = [];
   }
 
   /** A new robot parked on `host` (a slot angle that depends only on the robot count). Returns its id. */
@@ -1082,12 +1129,17 @@ export class Game {
     if (this.rules.laneAlternatives > 0) {
       const group = g.routes.filter((r) => !r.retired && r.from === t.from && r.to === t.to && r.ref === t.ref);
       const id = g.nextRouteId;
-      const keep = mergeLanes(group, { id, dv: t.dv, flight: t.flight }, this.rules.laneAlternatives);
+      // Robots try a lane before it takes another's place (settle), and one they can't fly stands in nobody's way.
+      const tried = this.rules.fuelLoads;
+      const keep = mergeLanes(tried ? group.filter((r) => this.laneRate(g, r) !== 0) : group, { id, dv: t.dv, flight: t.flight }, this.rules.laneAlternatives);
       if (!keep.includes(id)) return;
       g.nextRouteId++;
       g.routes.push({ ...t, id, flown: 0, skipped: 0 });
-      for (const r of group) if (!keep.includes(r.id)) r.retired = true;
-      this.dropRetired(g);
+      if (tried) this.settle(g);
+      else {
+        for (const r of group) if (!keep.includes(r.id)) r.retired = true;
+        this.dropRetired(g);
+      }
       g.notes.push({ step, text: 'Lane learned', kind: 'route' });
       return;
     }
@@ -1136,6 +1188,7 @@ export class Game {
     s.prevMiss = NaN;
     s.prevPhaseErr = NaN;
     s.skipWindow = false;
+    s.skips = 0;
     s.lastSkip = '';
   }
 
@@ -1152,14 +1205,15 @@ export class Game {
     if (!b || b.attach?.mode === AttachMode.Crash) return false;
     // In flight: only a robot whose autopilot gave up (one you let go of mid-flight may still be caught).
     if (!b.attach) return s.drifting;
-    if (s.lastSkip) return true;
+    // (With measured loads a robot passes up a window or two as a matter of course.)
+    if (s.lastSkip) return !this.rules.fuelLoads || s.skips > 3;
     // At a planet: fine while it has a loop to fly; with lanes on, a robot with none there is stuck too.
     if (this.market(g, b.attach.host)) return this.rules.lanes && !s.auto && !(this.rules.fuelLoads && g.loops.some((l) => l.usedAt < 0));
     const route = s.auto ? g.routes.find((r) => r.id === s.orders[s.orderIdx % s.orders.length]) : undefined;
     if (!route || route.from !== b.attach.host) return true;
     const dep = this.deposit(g, b.attach.host);
     const loading = !!dep && dep.ore > 0 && s.cargo < this.capOf(s) - 1e-9;
-    return !loading && b.fuel < route.dv * 1.02 + 0.5;
+    return !loading && b.fuel < this.fuelToLeave(g, route);
   }
 
   /**
@@ -1178,7 +1232,7 @@ export class Game {
       if (!s.auto || s.orders.length === 0 || s.orders[s.orderIdx % s.orders.length] !== route.id) continue;
       const b = w.body(s.id);
       if (!b || b.attach?.mode !== AttachMode.Dock || b.attach.host !== route.from) continue;
-      if (s.skipWindow || !this.readyToLeave(g, w, s, b) || b.fuel < route.dv * 1.02 + 0.5) { best = Math.max(best, 0.08); continue; }
+      if (s.skipWindow || !this.readyToLeave(g, w, s, b) || b.fuel < this.fuelToLeave(g, route)) { best = Math.max(best, 0.08); continue; }
       const from = w.body(route.from), to = w.body(route.to);
       if (!from || !to) continue;
       const err = Math.abs(wrap(phaseOf(w, from, to, refBody(w, route)) - route.phase));
@@ -1229,7 +1283,7 @@ export class Game {
       if (job.after) { job.prev = this.finish(job.after).miss; job.after = null; }
       const prev = job.prev, R = this.rules;
       if (miss > 0 && Number.isFinite(prev) && miss > prev && prev < R.launchMiss) {
-        job.plan = yield* this.planLaunchGen(sw, ship, route);
+        job.plan = yield* this.planLaunchGen(sw, ship, route, job.budget);
         job.planned = true;
       }
     } else job.fix = yield* this.correctionGen(sw, ship, route.to, job.horizon, job.budget);
@@ -1270,20 +1324,39 @@ export class Game {
     }
     // Loop studies get what the robots' own plans leave.
     for (const l of g.loops) {
-      if (l.res || l.usedAt >= 0) continue;
-      left++;
-      let gen = this.studies.get(l);
-      while (now() < until) {
-        if (!gen) { gen = this.loopGen(l); this.studies.set(l, gen); }
-        if (gen.next().done) { this.studies.delete(l); left--; break; }
-      }
+      if (l.usedAt >= 0) continue;
+      const s = this.studyOf(l);
+      while (!s.res && now() < until) this.slice(s);
+      if (!s.res) left++;
     }
     return left;
   }
 
   // ---- loops and their loads (Rules.fuelLoads) ----
 
-  private studies = new WeakMap<LoopPlan, Generator<void, void>>();
+  /** Studies under way or done, by LoopPlan.token: slices flown so far, and the result. The trials depend only on what the plan holds, so this is a memo, not state. */
+  private studies = new WeakMap<object, Study>();
+
+  /** The most worth per second a loop with this lane brought home in its trials; 0 when none got home, null while none has been tried. */
+  private laneRate(g: GameState, r: Route): number | null {
+    let best: number | null = null;
+    for (const l of g.loops) if (l.usedAt >= 0 && (l.out === r.id || l.back === r.id)) best = Math.max(best ?? 0, l.res!.ok ? l.res!.rate : 0);
+    return best;
+  }
+
+  /** Retires the lanes a tried one has made needless (lanevariants.ts settleLanes). */
+  private settle(g: GameState) {
+    const seen = new Set<string>();
+    for (const a of g.routes) {
+      const key = `${a.from}:${a.to}:${a.ref}`;
+      if (a.retired || seen.has(key)) continue;
+      seen.add(key);
+      const group = g.routes.filter((r) => !r.retired && r.from === a.from && r.to === a.to && r.ref === a.ref);
+      const keep = settleLanes(group.map((r) => ({ id: r.id, dv: r.dv, flight: r.flight, rate: this.laneRate(g, r) })), this.rules.laneAlternatives);
+      for (const r of group) if (!keep.includes(r.id)) r.retired = true;
+    }
+    this.dropRetired(g);
+  }
 
   /** Retired lanes no robot flies, has orders for or is planning with are gone, and so are studies of any retired lane. */
   private dropRetired(g: GameState) {
@@ -1295,17 +1368,19 @@ export class Game {
 
   /** Takes in the study that is due and asks for the next: one at a time, the most promising loop first. */
   private studyLoops(g: GameState, w: World) {
+    const R = this.rules;
     for (const l of g.loops) {
       if (l.usedAt >= 0) continue;
-      if (l.due > w.step) return;
-      this.finishStudy(l);
+      const slices = (w.step - l.at) * R.loopSlices;
+      const r = this.study(l, slices);
+      if (!r) return;
+      l.res = r;
       l.usedAt = w.step;
       l.world = null;
-      const r = l.res!;
       g.notes.push({ step: w.step, text: `loop ${l.out}+${l.back}: ${r.ok ? `fuel ${r.fuel.toFixed(1)}, leaves with ${r.load}, carries ${r.cap}, ${r.secs.toFixed(0)} s, ${r.rate.toFixed(3)} worth/s (${r.flown}/${r.tried} trials)` : r.why}`, kind: 'info' });
     }
+    if (g.loops.some((l) => l.usedAt === w.step)) this.settle(g);
     let best: [Route, Route] | null = null, bestV = -1;
-    const R = this.rules;
     for (const a of g.routes) {
       const dep = this.deposit(g, a.to);
       if (a.retired || !dep || dep.ore <= 1e-9 || !this.market(g, a.from)) continue;
@@ -1318,15 +1393,26 @@ export class Game {
     }
     if (!best) return;
     const copy = (r: Route): Route => ({ ...r, legs: r.legs.map((l) => ({ ...l })), pad: r.pad ? { ...r.pad } : undefined });
-    g.loops.push({ out: best[0].id, back: best[1].id, due: w.step + R.loopLatency, world: w.reduced([best[0].to]), routes: [copy(best[0]), copy(best[1])], grade: this.deposit(g, best[0].to)!.grade ?? 1, res: null, usedAt: -1 });
+    g.loops.push({ out: best[0].id, back: best[1].id, at: w.step, token: {}, world: w.reduced([best[0].to]), routes: [copy(best[0]), copy(best[1])], grade: this.deposit(g, best[0].to)!.grade ?? 1, res: null, usedAt: -1 });
   }
 
-  private finishStudy(l: LoopPlan) {
-    if (l.res) return;
-    let gen = this.studies.get(l);
-    if (!gen) { gen = this.loopGen(l); this.studies.set(l, gen); }
-    drain(gen);
-    this.studies.delete(l);
+  /** Brings a study up to `slices` of work; its result once it is over within that many, else null. */
+  private study(l: LoopPlan, slices: number): LoopResult | null {
+    const s = this.studyOf(l);
+    while (!s.res && s.n < slices) this.slice(s);
+    return s.n <= slices ? s.res : null;
+  }
+
+  private studyOf(l: LoopPlan): Study {
+    let s = this.studies.get(l.token);
+    if (!s) { s = { gen: this.loopGen(l), n: 0, res: null }; this.studies.set(l.token, s); }
+    return s;
+  }
+
+  private slice(s: Study) {
+    const r = s.gen.next();
+    s.n++;
+    if (r.done) s.res = r.value;
   }
 
   /**
@@ -1335,7 +1421,7 @@ export class Game {
    * either side. The fuel and the hold depend on each other (a bigger hold loads longer, and leaves
    * at another moment), so it is flown again until a load covers what its own trials used.
    */
-  private *loopGen(l: LoopPlan): Generator<void, void> {
+  private *loopGen(l: LoopPlan): Generator<void, LoopResult> {
     const R = this.rules, fail = (why: string, tried = 0): LoopResult => ({ ok: false, flown: 0, tried, fuel: NaN, secs: NaN, load: 0, cap: 0, rate: 0, why });
     let load = R.tank, cap = R.cargoCap;
     for (let pass = 0; pass < STUDY_PASSES; pass++) {
@@ -1348,19 +1434,18 @@ export class Game {
         secs += t.secs;
         if (pass === 0) break; // a first estimate
       }
-      if (!flown) { l.res = fail('no trial got home', STUDY_PHASES.length); return; }
+      if (!flown) return fail('no trial got home', STUDY_PHASES.length);
       const need = fuel + R.reserve;
-      if (need > R.tank) { l.res = fail(`needs ${need.toFixed(1)} of a ${R.tank} tank`); return; }
+      if (need > R.tank) return fail(`needs ${need.toFixed(1)} of a ${R.tank} tank`);
       if (pass > 0 && need <= load + 1e-9) {
         secs /= flown;
-        l.res = { ok: true, flown, tried: STUDY_PHASES.length, fuel, secs, load, cap, rate: (cap * l.grade) / secs, why: '' };
-        return;
+        return { ok: true, flown, tried: STUDY_PHASES.length, fuel, secs, load, cap, rate: (cap * l.grade) / secs, why: '' };
       }
       load = Math.min(R.tank, Math.ceil(need));
       cap = payloadFor(R, load);
-      if (cap <= 0) { l.res = fail('no room for cargo beside its fuel'); return; }
+      if (cap <= 0) return fail('no room for cargo beside its fuel');
     }
-    l.res = fail('fuel and hold did not settle');
+    return fail('fuel and hold did not settle');
   }
 
   /** One trial loop, leaving `off` radians from the taught phase; null if the robot doesn't make it home. */
@@ -1460,6 +1545,7 @@ export class Game {
     s.prevMiss = NaN;
     s.prevPhaseErr = NaN;
     s.skipWindow = false;
+    s.skips = 0;
     s.lastSkip = '';
     s.jobs = [];
     this.dropRetired(g);
@@ -1468,11 +1554,13 @@ export class Game {
   private skip(g: GameState, w: World, s: ShipState, route: Route, why: string) {
     s.skipWindow = true;
     s.skipAt = w.step;
+    s.skips++;
     s.prevMiss = NaN;
     s.jobs = [];
     s.lastSkip = why;
     route.skipped++;
     g.notes.push({ step: w.step, text: `${s.name} skipped a window: ${why}`, kind: 'info' });
+    this.otherWayHome(g, s, w.body(s.id)!, route);
   }
 
   /**
@@ -1541,7 +1629,7 @@ export class Game {
    * Flies `legs` (a route's burns, each in the ship's local frame at its
    * time) from now on a reduced clone, aiming at the route's destination as a
    * robot does, so the clone's docking is the docking that would happen.
-   * Returns whether it docked; a launch score (miss distance at the closest
+   * Returns whether it docked, and then the fuel left; a launch score (miss distance at the closest
    * approach after the first 5 s, plus 4 × any arrival speed over what the
    * destination accepts: the engine's own limit, beyond the destination's
    * escape speed); and the signed closest approach (distance, + when
@@ -1550,11 +1638,11 @@ export class Game {
    * says little: near a planet the star's tidal pull bends the path more
    * than the planet's own gravity does.)
    */
-  private flyLegs(w: World, ship: number, route: Route, legs: Leg[]): { docked: boolean; score: number; miss: number } {
+  private flyLegs(w: World, ship: number, route: Route, legs: Leg[]): { docked: boolean; score: number; miss: number; left?: number } {
     return drain(this.flyLegsGen(w, ship, route, legs));
   }
 
-  private *flyLegsGen(w: World, ship: number, route: Route, legs: Leg[]): Generator<void, { docked: boolean; score: number; miss: number }> {
+  private *flyLegsGen(w: World, ship: number, route: Route, legs: Leg[]): Generator<void, { docked: boolean; score: number; miss: number; left?: number }> {
     const sw = w.reduced([ship, route.to]);
     const R = this.rules, cfg = sw.config;
     const t0 = sw.step;
@@ -1579,7 +1667,7 @@ export class Game {
       const a = sw.body(ship)!, t = sw.body(route.to)!;
       if (a.attach) {
         // Attached by a crash is no dock. (Where home catches for free the arcade still counts it, as it always has.)
-        if (a.attach.host === route.to && (a.attach.mode === AttachMode.Dock || cfg.baseBrakeFree)) return { docked: true, score: 0, miss: 0 };
+        if (a.attach.host === route.to && (a.attach.mode === AttachMode.Dock || cfg.baseBrakeFree)) return { docked: true, score: 0, miss: 0, left: a.fuel };
         break; // crashed, or never left the pad
       }
       const rx = a.x - t.x, ry = a.y - t.y, vx = a.vx - t.vx, vy = a.vy - t.vy;
@@ -1617,7 +1705,7 @@ export class Game {
    * Same limits as planLaunch: at most rules.launchAdjust of extra Δv, a few
    * steps; the best fit found is then flown in simulation, null if it doesn't dock.
    */
-  private *planRendezvousGen(w: World, ship: number, route: Route): Generator<void, { legs: Leg[]; adj: number } | null> {
+  private *planRendezvousGen(w: World, ship: number, route: Route, most: number): Generator<void, { legs: Leg[]; adj: number } | null> {
     const R = this.rules;
     const nudged = (p: number, r: number) => route.legs.map((l, i) => (i === 0 ? { ...l, pro: l.pro + p, rad: l.rad + r } : { ...l }));
     // Aim a little before the taught docking: that ended with the brake, after the closest approach.
@@ -1660,7 +1748,7 @@ export class Game {
       let moved = false;
       for (let h = 1; h >= 1 / 8; h /= 2) {
         const np = p + sp * h, nr = r + sr * h;
-        if (!(Math.hypot(np, nr) <= R.launchAdjust)) continue;
+        if (!(Math.hypot(np, nr) <= most)) continue;
         const next = yield* offAt(np, nr);
         if (Math.hypot(next[0], next[1]) < Math.hypot(off[0], off[1])) { p = np; r = nr; off = next; moved = true; break; }
       }
@@ -1678,14 +1766,13 @@ export class Game {
    * after a few steps or past rules.launchAdjust, so a robot keeps the route
    * it was taught or doesn't fly. Deterministic (simulation is). Null = no fit.
    */
-  planLaunch(w: World, ship: number, route: Route): { legs: Leg[]; adj: number } | null {
-    return drain(this.planLaunchGen(w, ship, route));
+  planLaunch(w: World, ship: number, route: Route, most = this.rules.launchAdjust): { legs: Leg[]; adj: number } | null {
+    return drain(this.planLaunchGen(w, ship, route, most));
   }
 
-  private *planLaunchGen(w: World, ship: number, route: Route): Generator<void, { legs: Leg[]; adj: number } | null> {
+  private *planLaunchGen(w: World, ship: number, route: Route, most = this.rules.launchAdjust): Generator<void, { legs: Leg[]; adj: number } | null> {
     if (!route.legs.length) return null;
-    if (this.isRockHop(w, route)) return yield* this.planRendezvousGen(w, ship, route);
-    const R = this.rules;
+    if (this.isRockHop(w, route)) return yield* this.planRendezvousGen(w, ship, route, most);
     const nudged = (p: number, r: number) => route.legs.map((l, i) => (i === 0 ? { ...l, pro: l.pro + p, rad: l.rad + r } : { ...l }));
     const self = this;
     const fly = (p: number, r: number) => self.flyLegsGen(w, ship, route, nudged(p, r));
@@ -1707,7 +1794,7 @@ export class Game {
       let moved = false;
       for (let h = 1; h >= 1 / 8; h /= 2) {
         const np = p + sp * h, nr = r + sr * h;
-        if (!(Math.hypot(np, nr) <= R.launchAdjust)) continue;
+        if (!(Math.hypot(np, nr) <= most)) continue;
         const next = yield* fly(np, nr);
         if (next.docked) return done(np, nr);
         if (Math.abs(next.miss) < Math.abs(cur.miss)) { p = np; r = nr; cur = next; moved = true; break; }
@@ -1744,7 +1831,7 @@ export class Game {
     } else {
       const dep = this.deposit(g, host);
       if (dep && dep.ore > 0 && s.cargo < this.capOf(s)) ready = Math.min(this.capOf(s) - s.cargo, dep.ore) / R.mineRate;
-      if (b.fuel < route.dv * 1.02 + 0.5) ready = Infinity;
+      if (b.fuel < this.fuelToLeave(g, route)) ready = Infinity;
     }
     const from = w.body(route.from), to = w.body(route.to);
     if (!from || !to) return null;
@@ -1794,7 +1881,7 @@ export class Game {
         const so = g.sorties.current;
         if (R.sortie && so && s.id === g.pilot) {
           if (home) endSortie(g.sorties, w.step, 'home', w.body(s.id)!.fuel, s.cargo, Math.max(s.cargo, s.haul));
-          else so.stops.push({ body: ev.body, step: w.step, ore: s.cargo });
+          else so.stops.push({ body: ev.body, step: w.step, ore: s.cargo, fuel: w.body(ev.ship)!.fuel });
         }
         // Home again: the hold and (for a robot on a loop) the load are worked out afresh.
         if (home) { s.cap = 0; if (s.id !== g.pilot) s.load = 0; }

@@ -11,6 +11,7 @@ export class SortieWatch {
   player: number;
   /** The player tapped empty space: no path or fuel path shown until they tap the robot. */
   deselected = false;
+  looking = -1;
   private stranded = 0;
   private lastT: number;
 
@@ -34,7 +35,8 @@ export class SortieWatch {
     const app = this.app, K = this.knobs, dt = app.realTime - this.lastT;
     this.lastT = app.realTime;
     const b = app.world.body(this.player);
-    if (!b) return;
+    // The clock stands still while a plan is drawn up: nothing new can have gone wrong.
+    if (!b || app.draft) return;
     const crashed = b.attach?.mode === AttachMode.Crash;
     if (app.failed) {
       // Rewound to before it went wrong.
@@ -42,7 +44,7 @@ export class SortieWatch {
       return;
     }
     if (crashed) { this.fail('crash'); return; }
-    if (!this.deselected && !app.draft && app.selected !== this.player) app.selected = this.player;
+    if (!this.deselected && app.selected !== this.player) app.selected = this.player;
     if (!b.attach && Math.hypot(b.x, b.y) > app.built.extent * K.lostExtents) { this.fail('lost'); return; }
     let stuck = false;
     if (b.fuel < K.emptyFuel) {
@@ -56,7 +58,7 @@ export class SortieWatch {
       }
     }
     if (!stuck) { this.stranded = 0; return; }
-    if (!app.draft && !app.paused) this.stranded += dt;
+    if (!app.paused) this.stranded += dt;
     if (this.stranded > K.strandedDelay) this.fail('stranded');
   }
 

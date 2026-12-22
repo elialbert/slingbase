@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeLanes, payloadFor, type Metrics } from '../src/game/lanevariants';
+import { mergeLanes, payloadFor, settleLanes, type Metrics } from '../src/game/lanevariants';
 import { AttachMode, type SimEvent } from '../src/sim/world';
 import { courseOf, flyLeg, HOME, labSession, NEAR, RICH, ROUTES, SEC, sig, type Leg } from './labroutes';
 
@@ -22,6 +22,19 @@ describe('which lanes are kept', () => {
     expect(mergeLanes(have, m(4, 11, 90), 3)).toEqual([1, 2, 3]);
     expect(mergeLanes(have, m(4, 16, 40), 3)).toEqual([1, 2, 4]);
     expect(mergeLanes(have, m(4, 8, 120), 3)).toEqual([1, 3, 4]);
+  });
+
+  it('where robots try lanes first, a better trip takes over only once they have flown it and brought home as much', () => {
+    const r = (id: number, dv: number, flight: number, rate: number | null) => ({ id, dv, flight, rate });
+    const old = r(1, 10, 100, 0.2);
+    expect(settleLanes([old, r(2, 8, 90, null)], 3)).toEqual([1, 2]);
+    expect(settleLanes([old, r(2, 8, 90, 0)], 3)).toEqual([1, 2]); // only a hand can fly it
+    expect(settleLanes([old, r(2, 8, 90, 0.1)], 3)).toEqual([1, 2]);
+    expect(settleLanes([old, r(2, 8, 90, 0.2)], 3)).toEqual([2]);
+    expect(settleLanes([old, r(2, 10, 100, 0.2)], 3)).toEqual([1]);
+    // Too many: first those no robot can fly, then the ones that lead in nothing; one still to be tried stays.
+    expect(settleLanes([old, r(2, 8, 90, 0), r(3, 12, 80, 0.1), r(4, 14, 60, null)], 3)).toEqual([1, 3, 4]);
+    expect(settleLanes([old, r(2, 11, 90, 0.1), r(3, 12, 80, 0.1), r(4, 14, 60, null)], 3)).toEqual([1, 3, 4]);
   });
 
   it('less fuel leaves room for more ore, up to the hold', () => {
@@ -108,8 +121,59 @@ describe('a small fleet on taught loops', () => {
     const now = s.game.ships.find((x) => x.id === bot.id)!;
     expect(JSON.stringify(now.fly!.legs)).toBe(legs);
     expect(now.fly!.route).toBe(lane.id);
-    expect(s.game.routes.find((r) => r.id === lane.id)!.retired).toBe(true);
+    expect(s.game.routes.find((r) => r.id === lane.id)!.retired).toBeFalsy(); // not before robots have tried the new one
     until(s, () => s.world.body(bot.id)!.attach?.host === NEAR, 120 * SEC);
+    until(s, () => !s.game.routes.some((r) => r.id === lane.id && !r.retired), 120 * SEC);
+    until(s, () => s.game.ships.some((x) => x.fly && s.game.routes.find((r) => r.id === x.fly!.route)?.dv === lane.dv - 0.5), 400 * SEC);
+  }, 60_000);
+
+  it('from the same moment, on the same rock, flying a better way home makes the same fleet carry and deliver more', () => {
+    // One robot beside the pilot in both, so that only the lane can differ.
+    const { s } = labSession('lanes', (q) => { q.rules.maxShips = 2; q.params.nearOre = 5000; });
+    teach(s, [ROUTES.near[0], { target: HOME, wait: 3, ang: 4.71238898038469, dv: 6, steps: 4163, fuel: 32.92 }]);
+    s.advance(3 * SEC);
+    const same = s.checkpoint(), better: Leg[] = [
+      { target: NEAR, wait: 0, ang: Math.PI, dv: 7.25, steps: 4093, fuel: 14.2162 },
+      { target: HOME, wait: 3, ang: 4.703662334124718, dv: 2, steps: 2125, fuel: 22.8357 },
+    ];
+    const fleet = () => s.game.ships.filter((x) => x.id !== s.game.pilot).reduce((n, x) => n + x.delivered, 0);
+    const from = (() => { teach(s, better); return s.step; })();
+    const run = (improve: boolean) => {
+      s.restore(same);
+      if (improve) teach(s, better);
+      s.advance(from - s.step);
+      expect(s.game.ships).toHaveLength(2);
+      const before = fleet();
+      // 45 minutes, and never at a standstill.
+      for (let k = 0; k < 3; k++) { const had = fleet(); s.advance(900 * SEC); expect(fleet()).toBeGreaterThan(had); }
+      return { worth: fleet() - before, cap: s.game.ships.find((x) => x.auto)!.cap, rocks: s.game.loops.map((l) => l.routes[0].to) };
+    };
+    const old = run(false), now = run(true);
+    expect(new Set([...old.rocks, ...now.rocks])).toEqual(new Set([NEAR]));
+    expect(now.cap).toBeGreaterThan(old.cap);
+    expect(now.worth).toBeGreaterThan(old.worth * 1.2);
+  }, 120_000);
+
+  it('a study comes in at the same step however much of it was done ahead, and never holds a step up with the rest', () => {
+    const run = (ahead: number) => {
+      const { s } = labSession('lanes');
+      teach(s, ROUTES.near);
+      const l = s.game.loops[0], studies = s.rules as unknown as { slice(x: unknown): void }, slice = studies.slice.bind(s.rules);
+      let n = 0, most = 0;
+      studies.slice = (x) => { n++; slice(x); };
+      for (let k = 0; k < 60 * SEC && l.usedAt < 0; k++) {
+        // A clock that reads a millisecond more at every look: `ahead` slices a step.
+        let t = 0;
+        if (ahead) s.rules.work(s.game, ahead, () => t++);
+        n = 0; s.advance(1); most = Math.max(most, n);
+      }
+      return { at: l.usedAt, res: l.res, most };
+    };
+    const none = run(0), lots = run(400);
+    expect(none.res!.ok).toBe(true);
+    expect(none.most).toBeLessThanOrEqual(4);
+    expect(lots.most).toBe(0);
+    expect([lots.at, lots.res]).toEqual([none.at, none.res]);
   }, 60_000);
 
   it('a replay is identical through teaching, studying, adopting and flying', () => {

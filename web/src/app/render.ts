@@ -1209,12 +1209,12 @@ export class Renderer {
   // ---- the draft editor's marks (draft.ts)
 
   /** A number beside a mark (LabSettings.numbers). */
-  private number(x: number, y: number, v: number, c: RGB, align: CanvasTextAlign = 'center') {
+  private number(x: number, y: number, v: number, c: RGB, align: CanvasTextAlign = 'center', sign = '') {
     const g = this.ctx;
     g.font = `600 ${L.draft.text}px ui-sans-serif, system-ui, sans-serif`;
     g.textAlign = align;
     g.textBaseline = 'middle';
-    const s = v < 9.95 ? v.toFixed(1) : String(Math.round(v));
+    const s = sign + (v < 9.95 ? v.toFixed(1) : String(Math.round(v)));
     g.lineWidth = 3;
     g.strokeStyle = 'rgba(4,6,12,0.85)';
     g.strokeText(s, x, y);
@@ -1246,13 +1246,20 @@ export class Renderer {
     const at = a.landingFuel();
     const b = at ? a.world.body(at.body) : undefined;
     if (!at || !b || a.fallsBack(ship, a.draft ? a.aimReadouts : a.coastReadouts)) return;
-    const pts = a.pathScreen(p, ship, at.step);
+    const pts = a.pathScreen(p, ship, at.step), g = this.ctx;
     if (pts.length < 2) return;
     const low = a.settings.rules.sortie && at.fuel < a.settings.rules.reserve;
     const right = pts[pts.length - 2] < a.W - 60;
     const x = Math.max(14, Math.min(a.W - 14, pts[pts.length - 2] + (right ? 18 : -18))), y = Math.max(14, Math.min(a.H - 14, pts[pts.length - 1] - 16));
     this.number(x, y, at.fuel, low ? L.color.warn : L.color.fuel, right ? 'left' : 'right');
     if (low) this.notch(x + (right ? 14 : -14), y + 13);
+    // Under it, by a little house: the least that has brought anyone home from there (App.homeCost).
+    const home = a.homeCost(at.body);
+    if (home === null) return;
+    const hy = y + 17, hx = x + (right ? 5 : -5), c = at.fuel < home ? L.color.warn : L.color.self;
+    g.beginPath(); g.moveTo(hx - 5, hy); g.lineTo(hx, hy - 5); g.lineTo(hx + 5, hy); g.moveTo(hx - 3.5, hy - 1); g.lineTo(hx - 3.5, hy + 4.5); g.lineTo(hx + 3.5, hy + 4.5); g.lineTo(hx + 3.5, hy - 1);
+    this.stroke(c, L.status, 1);
+    this.number(hx + (right ? 9 : -9), hy, home, c, right ? 'left' : 'right');
   }
 
   /** The reserve's mark: a small filled triangle. */
@@ -1278,6 +1285,15 @@ export class Renderer {
       const dv = Math.hypot(v.x, v.y);
       if (a.settings.lab?.numbers && dv > 0) this.number(at[0] + (v.x / dv) * 14, at[1] - (v.y / dv) * 14, dv, col);
     };
+    // Leaving home: what its launcher adds for nothing, dashed, under the burn that is paid for.
+    const push = a.driverPush(), way = Math.hypot(d.burn.x, d.burn.y) > 0 ? d.burn : d.node;
+    if (push > 0 && way) {
+      const k = 1 / Math.hypot(way.x, way.y);
+      g.setLineDash([2, 4]);
+      const end = this.burnArrow(x, y, way.x * k * push, way.y * k * push, L.fuel.px * 0.5, L.color.self, L.status);
+      g.setLineDash([]);
+      if (a.settings.lab?.numbers) this.number(end[0] + way.x * k * 14, end[1] - way.y * k * 14, push, L.color.self, 'center', '+');
+    }
     const h = this.burnArrow(x, y, d.burn.x, d.burn.y, L.fuel.px * 0.5, col, first ? L.act : L.status);
     if (first) num(h, d.burn);
     const n = d.node ? a.nodeScreen() : null;

@@ -3,6 +3,7 @@
 // is there only while it does something. The legacy arcade shows none.
 
 import type { App } from './app';
+import { draftMoves } from './draft';
 import { payloadFor } from '../game/lanevariants';
 
 export interface ControlHooks {
@@ -34,6 +35,7 @@ export class Controls {
   readonly status = document.createElement('div');
   private b = {} as Record<Name, HTMLButtonElement>;
   private last = '';
+  private icon = 'first';
 
   constructor(private app: App, hooks: ControlHooks, parent: HTMLElement = document.body) {
     this.el.id = 'controls';
@@ -47,7 +49,22 @@ export class Controls {
       b.setAttribute('aria-label', label);
       b.title = label;
       b.hidden = true;
-      if (click) b.addEventListener('click', click);
+      if (click) {
+        b.addEventListener('click', click);
+        // A finger's lift is the press, not the click after it: browsers make no click for a touch that
+        // follows a quick drag (they take it for stopping a scroll), nor with another finger on the screen.
+        let held = -1;
+        b.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse') held = e.pointerId; });
+        b.addEventListener('pointercancel', () => { held = -1; });
+        b.addEventListener('pointerup', (e) => {
+          if (e.pointerId !== held) return;
+          held = -1;
+          const r = b.getBoundingClientRect();
+          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) click();
+        });
+        // And no click after it: by then another button may be in this one's place.
+        b.addEventListener('touchend', (e) => { if (e.cancelable) e.preventDefault(); });
+      }
       rows[side].append(b);
       this.b[n] = b;
     };
@@ -70,7 +87,7 @@ export class Controls {
     r.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') hooks.rewind(true); });
     r.addEventListener('keyup', () => hooks.rewind(false));
     r.addEventListener('blur', () => hooks.rewind(false));
-    // Spoken, not seen: what a sighted player reads off the path's end.
+    // Spoken always; seen only when something keeps the launch off (`why`): the rest is read off the path.
     this.status.id = 'status';
     this.status.setAttribute('role', 'status');
     this.el.append(this.status);
@@ -83,7 +100,7 @@ export class Controls {
     const on = X?.editor === 'draft';
     const me = a.world.body(a.game.pilot), s = a.rules.ship(a.game, a.game.pilot);
     const atHome = !!me?.attach && !!a.rules.market(a.game, me.attach.host);
-    const loads = !!on && a.settings.rules.fuelLoads && atHome && !d && !!s;
+    const loads = !!on && a.settings.rules.fuelLoads && atHome && !d && !!s && (a.selected < 0 || a.selected === s.id);
     const goal = s ? a.rules.fuelGoal(s) : 0;
     const show: Record<Name, boolean> = {
       edit: !!on && !d && !a.failed && !a.rewinding && a.editable() >= 0,
@@ -93,7 +110,7 @@ export class Controls {
       rewind: !!X?.rewind && !d,
       load: loads,
     };
-    const state = `${Object.values(show).map(Number).join('')}|${a.draftReady}|${d?.sel}|${a.failed}|${a.fast}|${loads ? goal : ''}|${this.words()}`;
+    const state = `${Object.values(show).map(Number).join('')}|${a.draftReady}|${d?.sel}|${a.failed}|${a.fast}|${loads ? goal : ''}|${this.words()}|${!!this.why()}`;
     if (state === this.last) return;
     this.last = state;
     for (const n of Object.keys(show) as Name[]) this.b[n].hidden = !show[n];
@@ -101,7 +118,9 @@ export class Controls {
     this.b.launch.setAttribute('aria-disabled', String(!a.draftReady));
     this.b.fast.setAttribute('aria-pressed', String(a.fast));
     this.b.again.classList.toggle('call', !!a.failed);
-    this.b.which.innerHTML = d?.sel === 'node' ? ICON.later : ICON.first;
+    // Only when it changes: a button whose insides are replaced under a finger loses the press.
+    const which = d?.sel === 'node' ? 'later' : 'first';
+    if (this.icon !== which) { this.icon = which; this.b.which.innerHTML = ICON[which]; }
     this.b.which.setAttribute('aria-label', d?.sel === 'node' ? 'Editing the later burn; switch to the first' : 'Editing the first burn; switch to the later');
     if (loads) {
       const cap = payloadFor(a.settings.rules, goal);
@@ -109,6 +128,17 @@ export class Controls {
       this.b.load.setAttribute('aria-label', `Leaves home with ${Math.round(goal)} fuel and room for ${cap} ore. Press to change`);
     }
     this.status.textContent = this.words();
+    this.status.classList.toggle('seen', !!this.why());
+  }
+
+  /** What keeps the launch off, for the player to see; '' when it is on, or will be in a moment. */
+  private why(): string {
+    const a = this.app, d = a.draft;
+    if (!d || a.draftReady) return '';
+    if (a.draftFlaw === 'unreached') return 'The path ends before the later burn: move it, or remove it';
+    if (a.draftFlaw) return 'The two burns overlap: move the later one';
+    if (!draftMoves(d, !!a.world.body(d.ship)?.attach)) return d.target >= 0 ? 'Drag to set a burn' : 'Drag to set a burn, tap a body to land on';
+    return a.realTime - a.draftAt > 0.6 ? 'Working out the path…' : '';
   }
 
   private words(): string {
@@ -116,8 +146,7 @@ export class Controls {
     if (a.failed) return a.failed === 'crash' ? 'Crashed' : a.failed === 'lost' ? 'Lost' : 'Out of fuel';
     const d = a.draft;
     if (!d) return '';
-    if (a.draftFlaw) return a.draftFlaw === 'unreached' ? 'The path ends before the later burn' : 'Burns overlap';
-    if (!a.draftReady) return '';
+    if (!a.draftReady) return this.why();
     const land = a.landingFuel();
     if (land) return `Lands on ${a.look(land.body).name} with ${Math.round(land.fuel)} fuel left`;
     const bad = a.aimReadouts.find((r) => r.kind === 'collision' || r.kind === 'dockFail');

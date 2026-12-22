@@ -56,6 +56,8 @@ export class Gestures {
 
   private down(e: PointerEvent) {
     const [x, y] = this.local(e);
+    // The first finger down is the only one: any other here is one whose lift never arrived.
+    if (e.isPrimary && e.pointerType !== 'mouse' && this.ptrs.size) this.interrupt();
     this.el.setPointerCapture(e.pointerId);
     this.ptrs.set(e.pointerId, { id: e.pointerId, x, y, x0: x, y0: y, t0: performance.now() });
     const a = this.app;

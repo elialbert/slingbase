@@ -43,8 +43,8 @@ earlier or later misses it. Splitting a burn into two in a row (the control) hel
   40-44, so on 40 no robot could ever fly one.
 - **Lanes: a robot per 10 worth, launch nudge 3 Δv** (plan: none given; arcade: 6). With 6 the loop study only
   finds rich loops it can't afford.
-- **Lanes: a loop is studied for 40 s before robots take it.** The work is spread over frames; at 10 s a phone
-  four times slower than this desktop would have frozen for the rest of it.
+- **Lanes: a loop is studied before robots take it**: 7 s for the near loop, 42 s for the rich one. The work is
+  a fixed few slices a step, so no step is ever held up, whatever the phone.
 
 ## Found on the way
 
@@ -55,6 +55,28 @@ Two faults in the robots' autopilot, corrected only for the experiments so that 
 - In flight, robots look 2 s past the taught time and "correct" a slower arrival that was on its way in.
 
 If the arcade's robots are kept, both are worth correcting there too.
+
+## After the first play (2026-12-22)
+
+| Reported | Cause | Now |
+| --- | --- | --- |
+| stuck: can't cancel, can't launch | the browser sends no click for a tap right after a quick drag; a later burn of nothing, one touching the first, or a burn already running kept the launch off without a word | buttons act on the finger's lift; those plans launch; otherwise a line says why |
+| planet path flickers while editing | with the shift view on and no burn yet, the marks along the path were cleared and remade every few frames | steady |
+| later departure from home shows too little fuel | the preview knew only the next step's refuelling | all of it, exact |
+| opening and cancelling on a fleet robot takes it over | the take-over was logged on opening, and on a tap | only a launch takes over |
+| a 268 ms freeze when a study was due | whatever was left was done in one step | a fixed few slices a step |
+| a near-zero burn leaves home free | on purpose: home's launcher pays the climb, the burn picks the direction | kept, and drawn as a dashed arrow with its size |
+| the return problem shows too late | nothing said what coming home costs | the least any trip took home from there, by the landing |
+
+The fair fleet comparison asked for (same moment, same rock, one robot, 45 min; a taught loop against the same
+plus a better way home, flown by hand) first showed robots stopping for good after about 15 minutes. Fixed:
+
+- A robot leaves home only if the trial of that very launch lands with enough to come back.
+- A better lane replaces an older one only once robots have flown it in trials and earned as much. Some trips
+  only a hand can fly, and they used to push out lanes the robots flew well.
+- On a rock, a robot tries harder after each missed window, and turns to another lane home it can afford.
+
+Result: hold 11 → 15 ore, delivered 143 → 195 in 45 min.
 
 ## Performance
 

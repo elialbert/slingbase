@@ -115,7 +115,7 @@ async function experiments() {
   // It must be done before it is due, or the rest is worked off in one frame.
   await page.waitForFunction(() => { const a = window.app, l = a.game.loops[0]; if (l.res && !window.studied) window.studied = a.world.step; return l.usedAt >= 0; }, null, { timeout: 60000 });
   await measure('the study comes in', 1000);
-  console.log('   study done:', await page.evaluate(() => JSON.stringify(window.app.game.loops.map((l) => ({ ready: !!l.res, used: l.usedAt >= 0, now: window.app.world.step, due: l.due, doneAt: window.studied })))));
+  console.log('   study done:', await page.evaluate(() => JSON.stringify(window.app.game.loops.map((l) => ({ used: l.usedAt >= 0, now: window.app.world.step, askedAt: l.at, usedAt: l.usedAt })))));
   await page.waitForFunction(() => { const a = window.app; for (let n = 0; n < 600 && !a.game.ships.some((s) => s.fly && !a.world.body(s.id)?.attach); n++) a.session.advance(1); return a.game.ships.some((s) => s.fly); }, null, { timeout: 120000 });
   await measure('robots flying', 3000);
 }

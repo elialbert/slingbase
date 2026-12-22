@@ -10,7 +10,7 @@
 // adds a bounded set of one-node plans around the best one-burn ones.
 
 import { experimentSettings } from '../src/app/experiments';
-import { Game } from '../src/game/rules';
+import { cloneGame, Game } from '../src/game/rules';
 import { build, LAB } from '../src/game/scenarios';
 import { Session } from '../src/game/session';
 import { AttachMode, type Input, type SimEvent, type World } from '../src/sim/world';
@@ -66,7 +66,7 @@ export function fly(w0: World, p: Plan, target: number, accel: number): Flight {
 
 /** The world `sec` later, the ship docked (refuelling at home as the rules do). */
 function later(s: Session, sec: number): Session {
-  const c = new Session(s.world.clone(), structuredClone(s.game), s.rules);
+  const c = new Session(s.world.clone(), cloneGame(s.game), s.rules);
   c.advance(Math.round(sec * SEC));
   return c;
 }

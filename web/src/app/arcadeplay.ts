@@ -65,6 +65,9 @@ export class RobotWatch {
     if (knobs.tapFirst) { this.deselected = true; app.selected = -1; }
   }
 
+  /** Draft editor: a robot being looked at (tapped, or planned for): it goes on with its work until a launch takes it over. */
+  looking = -1;
+
   /** The robot that is, or is about to be, the pilot. */
   get pilot(): number { return this.pending?.ship ?? this.app.game.pilot; }
 
@@ -81,8 +84,13 @@ export class RobotWatch {
   /** A tap: on empty space (-1) puts the robot down (no disc, no path); on the robot picks it up again. */
   tapped(hit: number) {
     const app = this.app;
-    if (hit < 0) { this.deselected = true; app.selected = -1; }
-    else if (hit === this.player) this.deselected = false;
+    if (hit < 0) { this.deselected = true; this.looking = -1; app.selected = -1; }
+    else if (hit === this.player) { this.deselected = false; this.looking = -1; }
+    else if (app.settings.lab?.editor === 'draft') {
+      if (app.world.body(hit)?.kind !== Kind.Ship || !app.canAim(hit)) return;
+      this.deselected = false;
+      this.looking = app.selected = hit;
+    }
     else if (this.knobs.tapFirst && app.world.body(hit)?.kind === Kind.Ship && app.canAim(hit)) {
       // Tap first: a tap on another robot takes it over (a drag no longer does).
       this.deselected = false;
@@ -111,6 +119,8 @@ export class RobotWatch {
     const now = app.realTime, dt = now - this.lastT;
     this.lastT = now;
     this.sync();
+    // The clock stands still while a plan is drawn up, and so does everything here.
+    if (app.draft) return;
     for (const [id, at] of this.wrecks) if (now >= at) { this.wrecks.delete(id); this.retire(id); }
     // Waiting on a take-over or a replacement: the robot in hand may be about to change.
     if (this.pending || this.respawn) return;
@@ -124,7 +134,7 @@ export class RobotWatch {
     if (!b || app.hidden.has(this.player)) return;
     // An empty tank in flight brings the path back: the stranded check below reads it.
     if (this.deselected && !b.attach && b.fuel < K.emptyFuel) this.deselected = false;
-    if (app.selected !== this.player && !app.aim && !this.deselected) app.selected = this.player;
+    if (app.selected !== this.player && !app.aim && !this.deselected && (this.looking < 0 || app.selected !== this.looking)) app.selected = this.player;
     if (this.respawnAt >= 0) { this.stranded = 0; return; }
     let gone = false, stuck = false;
     if (b.attach) {
@@ -156,6 +166,7 @@ export class RobotWatch {
     // -1: the pilot was scrapped and its replacement hasn't come yet.
     if (pilot < 0 || pilot === this.player || !b) return;
     this.player = pilot;
+    this.looking = -1;
     app.selected = pilot;
     this.deselected = false;
     this.stranded = 0;

@@ -29,6 +29,32 @@ export function mergeLanes(have: readonly Metrics[], cand: Metrics, max: number)
   return keep.map((m) => m.id);
 }
 
+/**
+ * A lane of a group whose loops robots try out before flying them. `rate`: the best worth per second
+ * its trials brought home; 0: tried, and no robot got round; null: not tried yet.
+ */
+export interface Tried extends Metrics { rate: number | null }
+
+/**
+ * The lanes to keep of one from→to group, by id. A player's better trip doesn't replace a lane robots
+ * fly well until robots have flown it too, and brought home as much: some trips only a hand can fly.
+ * Over `max`: lanes no robot could fly go first, then those neither cheapest nor fastest, newest
+ * first; one not tried yet always stays to be tried.
+ */
+export function settleLanes(have: readonly Tried[], max: number): number[] {
+  const beaten = (r: Tried) => have.some((h) => h.id !== r.id && !!h.rate && noWorse(h, r) && h.rate >= (r.rate ?? 0) - METRIC_EPS && !(noWorse(r, h) && r.rate !== null && r.rate >= h.rate - METRIC_EPS && r.id < h.id));
+  let keep = have.filter((r) => !beaten(r)).sort((a, b) => a.id - b.id);
+  while (keep.length > max) {
+    const flown = keep.filter((r) => !!r.rate);
+    const least = (f: (m: Tried) => number) => flown.reduce((b, m) => (f(m) < f(b) ? m : b)).id;
+    const best = flown.length ? [least((r) => r.dv), least((r) => r.flight), least((r) => -r.rate!)] : [];
+    const out = keep.find((r) => r.rate === 0) ?? flown.filter((r) => !best.includes(r.id)).pop();
+    if (!out) break;
+    keep = keep.filter((r) => r !== out);
+  }
+  return keep.map((r) => r.id);
+}
+
 export interface LoadRules { bayUnits: number; fuelSpace: number; cargoCap: number }
 
 /** Ore that fits beside `fuel` Δv in the launch bay. */

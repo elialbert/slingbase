@@ -2,7 +2,8 @@
 // back, on one tank. It only records what happened (fuel, time, stops, worth
 // banked) for the page and the console; it changes no physics and no cargo.
 
-export interface SortieStop { body: number; step: number; ore: number }
+/** `fuel`: left in the tank once landed. */
+export interface SortieStop { body: number; step: number; ore: number; fuel: number }
 
 export interface Sortie {
   n: number;

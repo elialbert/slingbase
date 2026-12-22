@@ -151,6 +151,32 @@ export class Session {
     return this.carry.map((c) => ({ ...c, step: this.world.step }));
   }
 
+  /**
+   * The fuel inputs a ship gets from now to `until` (a burn's step): what is carried, and while it sits at a
+   * market all the refuelling to come, which a preview of a later departure needs. The rules themselves are run, on a copy holding just this ship. `taken`: it is a robot the player would take over.
+   */
+  refuels(ship: number, until: number, taken = false): Input[] {
+    const b = this.world.body(ship), out: Input[] = [];
+    if (!b?.attach || !this.rules.market(this.game, b.attach.host)) return this.carried().filter((i) => i.kind === 'fuel' && i.ship === ship);
+    const g = cloneGame(this.game), w = this.world.reduced([ship]), sink: SimEvent[] = [];
+    g.ships = g.ships.filter((s) => s.id === ship);
+    g.builds = []; g.courses = []; g.loops = [];
+    const rules = new Game({ ...this.rules.rules, lanes: false, buildEvery: 0 });
+    // What is logged for this very step, and the take-over a launch would make, come before it.
+    for (const e of this.log) if (e.step === w.step && e.type === 'action' && (e.action.kind === 'load' || e.action.kind === 'pilot')) rules.apply(g, w, e.action);
+    if (taken) rules.apply(g, w, { kind: 'pilot', ship });
+    let carry = this.carried();
+    for (let idle = 0; w.step <= until && idle < 2;) {
+      const mine = carry.filter((i) => i.kind === 'fuel' && i.ship === ship);
+      idle = mine.length ? 0 : idle + 1; // the tank is as full as it gets
+      for (const i of mine) { const c = { ...i, step: w.step }; out.push(c); w.schedule({ ...c }); }
+      sink.length = 0;
+      w.stepOnce(sink);
+      carry = rules.postStep(g, w, sink, 0);
+    }
+    return out;
+  }
+
   /** Everything needed to come back to this moment, however long the session runs on. */
   checkpoint(): Checkpoint {
     return {

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { App } from '../src/app/app';
-import { burnDrag, BurnDrag, dragBurn, draftFlaw, draftInputs, pickStep, type Draft } from '../src/app/draft';
+import { burnDrag, BurnDrag, burnSteps, dragBurn, draftFlaw, draftInputs, keepApart, pickStep, type Draft } from '../src/app/draft';
 import { experimentSettings } from '../src/app/experiments';
 import { SortieWatch } from '../src/app/sortiewatch';
 import type { SimEvent } from '../src/sim/world';
-import { HOME, NEAR, RICH, ROUTES, SEC, SHIP } from './labroutes';
+import { flyLeg, HOME, NEAR, RICH, ROUTES, SEC, SHIP } from './labroutes';
 
 const T = experimentSettings('risk').tuning;
 const len = (b: { x: number; y: number }) => Math.hypot(b.x, b.y);
@@ -45,7 +45,7 @@ describe('a drag as a burn', () => {
 });
 
 describe('what makes a draft flyable', () => {
-  const draft = (at: number, burn = { x: 5, y: 0 }): Draft => ({ ship: SHIP, baseStep: 1000, revision: 0, version: 0, burn, node: { x: 1, y: 0, at }, sel: 'node', target: NEAR, wasPaused: false, hadCourse: false, target0: -1 });
+  const draft = (at: number, burn = { x: 5, y: 0 }, wait = 0): Draft => ({ ship: SHIP, baseStep: 1000, revision: 0, version: 0, wait, burn, node: { x: 1, y: 0, at }, sel: 'node', target: NEAR, wasPaused: false, hadCourse: false, target0: -1 });
   const ev = (type: string, step: number, more = {}): SimEvent => ({ type, step, ship: SHIP, ...more }) as unknown as SimEvent;
 
   it('burns may not overlap, and the later one must come before the path ends', () => {
@@ -62,6 +62,22 @@ describe('what makes a draft flyable', () => {
     expect(draftFlaw(draft(100), [ev('burnEnd', 1010)], true, 9000)).toBe('busy');
     expect(draftFlaw(draft(100, { x: 0, y: 0 }), [ev('burnEnd', 1010)], true, 9000)).toBeNull();
     expect(draftFlaw(draft(5, { x: 0, y: 0 }), [ev('burnEnd', 1010)], true, 9000)).toBe('overlap');
+  });
+
+  it('a later burn of nothing has nothing wrong with it, wherever it is', () => {
+    const d = { ...draft(8000), node: { x: 0, y: 0, at: 8000 } };
+    expect(draftFlaw(d, [ev('docked', 1400)], false, 9000)).toBeNull();
+  });
+
+  it('a later burn is held clear of the first, however either is changed', () => {
+    const d = draft(3);
+    keepApart(T, d);
+    expect(d.node!.at).toBe(burnSteps(5, T.accel));
+    d.burn.x = 30; keepApart(T, d);
+    expect(d.node!.at).toBe(burnSteps(30, T.accel));
+    const w = draft(3, { x: 5, y: 0 }, 40);
+    keepApart(T, w);
+    expect(w.node!.at).toBe(40 + burnSteps(5, T.accel));
   });
 
   it('a burn of nothing is not in the course', () => {
@@ -176,6 +192,91 @@ describe('the draft editor', () => {
     p.app.commitDraft();
     p.app.session.advance(end - p.app.world.step);
     expect(p.app.world.body(SHIP)!.fuel).toBeCloseTo(pred, 6);
+  });
+
+  it.each([20, 40])('leaving home later, the plan counts all it refuels meanwhile, exactly (%s fuel at first)', (fuel) => {
+    const p = play();
+    p.app.session.advance(30);
+    p.app.world.body(SHIP)!.fuel = fuel; // as after a trip
+    p.app.session.advance(1);
+    p.app.startDraft(SHIP);
+    p.app.editDraft((d) => { d.target = RICH; });
+    p.app.setNode(p.app.world.step + 5 * SEC);
+    p.app.setDraftBurn({ x: 12, y: 16 });
+    p.until(() => p.app.draftReady);
+    const pred = p.app.aimPred!.final.body(SHIP)!.fuel, end = p.app.aimPred!.final.step;
+    expect(p.app.commitDraft()).toBe(true);
+    // The path shown after launching, too, and it is followed, not made again every frame.
+    p.until(() => p.app.coastFollow.complete && !!p.app.coastPred?.events.some((e) => e.type === 'launched' || e.type === 'burnStart'));
+    const made = p.app.coastFollow.restarts;
+    expect(p.app.coastPred!.final.body(SHIP)!.fuel).toBeCloseTo(pred, 6);
+    for (let k = 0; k < 60; k++) p.frame();
+    expect(p.app.coastFollow.restarts).toBe(made);
+    p.app.session.advance(end - p.app.world.step);
+    expect(p.app.world.body(SHIP)!.fuel).toBeCloseTo(pred, 6);
+  });
+
+  it('once a trip has come home from a rock, a landing there can be judged by what that took; before, nothing is claimed', () => {
+    const p = play();
+    expect(p.app.homeCost(NEAR)).toBeNull();
+    flyLeg(p.app.session, { ...ROUTES.near[0], wait: ROUTES.near[0].wait - p.app.world.step / SEC }, 2 * SEC);
+    const left = p.app.world.body(SHIP)!.fuel, back = flyLeg(p.app.session, ROUTES.near[1]);
+    expect(p.app.world.body(SHIP)!.attach!.host).toBe(HOME);
+    expect(back.fuel).toBeLessThan(left);
+    expect(p.app.homeCost(NEAR)).toBeCloseTo(ROUTES.near[1].fuel, 0);
+    expect(p.app.homeCost(RICH)).toBeNull();
+  });
+
+  it('opened while a burn is running, a new burn waits for it, and can be launched and flies as shown', () => {
+    const p = play();
+    // (Home's launcher gives the first of it at once: the burn to interrupt is one in flight.)
+    p.app.startDraft(SHIP); plan(p, { target: -1, ang: 1, dv: 3 }); p.until(() => p.app.draftReady); p.app.commitDraft();
+    for (let k = 0; k < 60; k++) p.frame();
+    p.app.startDraft(SHIP); plan(p, { target: -1, ang: 1, dv: 20 }); p.until(() => p.app.draftReady); p.app.commitDraft();
+    p.until(() => p.app.world.burns.some((u) => u.ship === SHIP));
+    p.app.startDraft(SHIP);
+    plan(p, { target: -1, ang: 2, dv: 6 });
+    p.until(() => p.app.draftReady);
+    const last = p.app.aimPred!.final, want = { ...last.body(SHIP)! };
+    expect(p.app.commitDraft()).toBe(true);
+    p.app.session.advance(last.step - p.app.world.step);
+    expect(Math.hypot(p.app.world.body(SHIP)!.x - want.x, p.app.world.body(SHIP)!.y - want.y)).toBeLessThan(1e-6);
+    expect(p.app.world.body(SHIP)!.fuel).toBeCloseTo(want.fuel, 6);
+  });
+
+  it('a touch on the path leaves a later burn of nothing: the plan can still be launched', () => {
+    const p = play(), l = ROUTES.near[0];
+    p.app.session.advance(l.wait * SEC - p.app.world.step);
+    p.app.startDraft(SHIP); plan(p, l);
+    for (const at of [1, 5, l.steps - 1, l.steps + 400]) {
+      p.app.setNode(p.app.world.step + at);
+      p.until(() => p.app.draftReady);
+    }
+  });
+
+  it('a later burn past the end of the path stays in sight there', () => {
+    const p = play(), l = ROUTES.near[0];
+    p.app.session.advance(l.wait * SEC - p.app.world.step);
+    p.app.startDraft(SHIP); plan(p, { ...l, node: { at: l.steps + 400, ang: 0, dv: 2 } });
+    p.until(() => p.app.draftFlaw === 'unreached');
+    const path = p.app.pathScreen(p.app.aimPred!, SHIP), [x, y] = p.app.nodeScreen()!;
+    expect(Math.hypot(x - path[path.length - 2], y - path[path.length - 1])).toBeLessThan(1);
+  });
+
+  it('nothing drawn along the path comes and goes while the clock stands still, burn or no burn', () => {
+    const p = play();
+    p.app.settings.arcade!.shift = true;
+    for (let k = 0; k < 300; k++) p.frame();
+    p.app.startDraft(SHIP);
+    for (const burn of [{ x: 0, y: 0 }, { x: 4, y: 3 }]) {
+      p.app.setDraftBurn(burn);
+      p.until(() => p.app.aimFollow.complete && p.app.aimFollow.shownKey.endsWith(`:${p.app.draft!.version}`));
+      for (let k = 0; k < 60; k++) p.frame();
+      const marks = () => JSON.stringify([p.app.aimCrossings, p.app.aimGhosts, p.app.aimTethers]);
+      const first = marks();
+      if (!burn.x) expect(p.app.aimCrossings.length + p.app.aimGhosts.length).toBeGreaterThan(0);
+      for (let k = 0; k < 120; k++) { p.frame(); expect(marks()).toBe(first); }
+    }
   });
 
   it('takes up a course in flight: the later burn can be changed or left, and cancelling keeps it', () => {

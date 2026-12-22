@@ -233,6 +233,80 @@ for (const [w, h] of [[390, 844], [844, 390]]) {
     assert.equal((await p.state()).log, 1);
     await p.page.close();
   });
+
+  await check(`${at}: a press right after a quick drag counts, and so does one with another finger on the screen`, async () => {
+    const p = await open(w, h, 'risk');
+    const at = async (label) => { const r = await p.page.getByRole('button', { name: label }).boundingBox(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+    const [x, y] = p.free;
+    const flick = async () => {
+      await p.touch('touchStart', [[x, y]]);
+      for (let k = 1; k <= 4; k++) await p.touch('touchMove', [[x - 12 * k, y - 14 * k]]);
+      await p.touch('touchEnd', []);
+    };
+    for (let k = 0; k < 4; k++) {
+      await p.click('Plan a burn');
+      await flick();
+      const c = await at('Discard the plan');
+      await p.touch('touchStart', [c]); await p.touch('touchEnd', []);
+      await p.until(() => !window.app.draft);
+    }
+    assert.equal((await p.state()).log, 0);
+    await p.click('Plan a burn');
+    const c = await at('Discard the plan');
+    await p.touch('touchStart', [[x, y]]); await p.touch('touchStart', [[x, y], c]); await p.touch('touchEnd', []);
+    await p.until(() => !window.app.draft);
+    await p.click('Plan a burn');
+    await flick();
+    await p.ready();
+    const l = await at('Launch');
+    await p.touch('touchStart', [l]); await p.touch('touchEnd', []);
+    await p.until(() => !window.app.draft);
+    // One press, one launch: no click arrives late to open the editor that took the button's place.
+    const from = (await p.state()).step;
+    await p.until((n) => window.app.world.step > n + 60, from);
+    const s = await p.state();
+    assert.equal(s.log, 1); assert.equal(s.draft, null);
+    await p.page.close();
+  });
+
+  await check(`${at}: while the launch is off the screen says why, and the open panel leaves the buttons in reach`, async () => {
+    const p = await open(w, h, 'risk');
+    const says = () => p.page.evaluate(() => { const e = document.getElementById('status'); return e.classList.contains('seen') ? e.textContent : ''; });
+    await p.click('Plan a burn');
+    await p.until(() => document.getElementById('status').classList.contains('seen'));
+    assert.match(await says(), /set a burn/);
+    await p.shot('why');
+    await p.page.keyboard.press('g');
+    for (const label of ['Discard the plan', 'Launch']) assert.ok(await p.page.getByRole('button', { name: label }).evaluate((b) => { const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }), label);
+    await p.page.keyboard.press('g');
+    await p.page.evaluate(() => { const a = window.app; a.setDraftBurn({ x: 6, y: 4 }); });
+    await p.ready();
+    await p.until(() => !document.getElementById('status').classList.contains('seen'));
+    await p.shot('driver');
+    await p.click('Discard the plan');
+    await p.page.close();
+  });
+
+  await check(`${at}: looking at a fleet robot, or giving up a plan for it, leaves it at its work; a launch takes it over`, async () => {
+    const p = await open(w, h, 'lanes');
+    await p.page.evaluate(() => window.app.action({ kind: 'build', market: 3 }));
+    await p.until(() => window.app.game.ships.length === 2 && window.app.world.body(window.app.game.ships[1].id));
+    const id = await p.page.evaluate(() => { const a = window.app, s = a.game.ships[1]; window.lab.robots.tapped(s.id); return s.id; });
+    const look = () => p.page.evaluate(() => { const a = window.app; return { log: a.session.log.length, pilot: a.game.pilot, selected: a.selected, planned: a.draft?.ship ?? -1 }; });
+    const was = await look();
+    assert.equal(was.selected, id); assert.equal(was.pilot, 100);
+    await p.click('Plan a burn');
+    assert.equal((await look()).planned, id);
+    await p.click('Discard the plan');
+    await p.until((n) => window.app.world.step > n + 30, (await p.state()).step);
+    assert.deepEqual(await look(), was);
+    await p.click('Plan a burn');
+    await p.page.evaluate(() => window.app.setDraftBurn({ x: 6, y: 4 }));
+    await p.ready();
+    await p.click('Launch');
+    await p.until((n) => window.app.game.pilot === n, id);
+    await p.page.close();
+  });
 }
 await browser.close();
 for (const e of errors) { failed++; console.log('PAGE ERROR', e); }
