@@ -925,7 +925,10 @@ export class Game {
             s.fly.fixes++;
             if (!w.burns.some((u) => u.ship === s.id)) {
               const budget = R.correctionBudget - s.fly.spent, L = R.planLatency;
-              s.jobs.push(this.ask(w, s.id, route, 'fix', budget, Math.max(240, route.flight - el - L + 240)));
+              // Look as far as the launch did when it found a dock (flyLegsGen), or a slower arrival that is
+              // on its way in reads as a miss and gets steered off. Only with fuel loads: the arcade flies as it did.
+              const flight = R.fuelLoads ? Math.round(route.flight * 1.6) : route.flight;
+              s.jobs.push(this.ask(w, s.id, route, 'fix', budget, Math.max(240, flight - el - L + 240)));
             }
           }
           const job = s.jobs.length && s.jobs[0].due <= w.step ? s.jobs.shift()! : null;
@@ -1575,7 +1578,8 @@ export class Game {
       if (sw.step < lo || sw.step % 4 !== 0) continue;
       const a = sw.body(ship)!, t = sw.body(route.to)!;
       if (a.attach) {
-        if (a.attach.host === route.to) return { docked: true, score: 0, miss: 0 };
+        // Attached by a crash is no dock. (Where home catches for free the arcade still counts it, as it always has.)
+        if (a.attach.host === route.to && (a.attach.mode === AttachMode.Dock || cfg.baseBrakeFree)) return { docked: true, score: 0, miss: 0 };
         break; // crashed, or never left the pad
       }
       const rx = a.x - t.x, ry = a.y - t.y, vx = a.vx - t.vx, vy = a.vy - t.vy;

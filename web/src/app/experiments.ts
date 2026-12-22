@@ -65,12 +65,18 @@ export function experimentSettings(name?: string): Settings {
   // Stage 5: the same geometry with a small fleet flying the best lanes.
   X.retry = false;
   X.oneShip = false;
-  X.lightWorth = 20;
   R.lanes = true;
-  R.buildEvery = 20;
+  R.buildEvery = 10;
   R.maxShips = 4;
   R.laneAlternatives = 3;
   R.fuelLoads = true;
+  // Robots steer for themselves and so spend more than a taught trip: measured rich loops need 40-44.
+  // The bay is sized to that: 10 ore beside a full tank, 15 beside the near loop's 39, 20 from 30 down.
+  R.tank = 50;
+  R.bayUnits = 35;
+  // Measured over 15 min on the rich loop: a robot allowed 6 Δv of launch nudge finds only loops it can't
+  // afford; held to 3 the fleet brings home 394 worth (the near loop: 100).
+  R.launchAdjust = 3;
   s.params.nearOre = 200;
   s.params.richOre = 200;
   return s;
