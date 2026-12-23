@@ -494,6 +494,65 @@ export function lab(cfg: Config, p: ScenarioParams, rules: Rules): Built {
   return { world: new World([...w.bodies, ship], cfg), game, looks, extent: A.extent, startExtent: A.startExtent, focus: 1, hint: '', mode: 'arcade' };
 }
 
+// ------------------------------------------------------------------ the works
+
+/**
+ * The works (preset 'trips'): one home, one planet in the way, and eight rocks to open, near and poor to
+ * far and rich, each with enough ore to keep a few robots busy for minutes. The planets are lighter than
+ * the lab's, so a small change of plan makes a small change of path.
+ */
+export const WORKS = {
+  home: { id: 3, r: 171, m: 1500, rad: 9, ang: 3.6 },
+  assist: { id: 4, r: 252, m: 1000, rad: 8, ang: 1.3 },
+  rocks: [
+    { r: 112, rad: 3, ang: 5.1, ore: 500, grade: 1 },
+    { r: 208, rad: 3, ang: 2.2, ore: 900, grade: 1 },
+    { r: 218, rad: 3, ang: 5.6, ore: 900, grade: 1 },
+    { r: 292, rad: 3.5, ang: 0.4, ore: 1200, grade: 2 },
+    { r: 304, rad: 3.5, ang: 3.4, ore: 1200, grade: 2 },
+    { r: 345, rad: 4, ang: 1.9, ore: 1600, grade: 3 },
+    { r: 358, rad: 4, ang: 4.7, ore: 1600, grade: 3 },
+    { r: 396, rad: 5, ang: 0.0, ore: 2000, grade: 5 },
+  ],
+  extent: 440,
+  startExtent: 412,
+} as const;
+
+export function works(cfg: Config, _p: ScenarioParams, rules: Rules): Built {
+  const A = WORKS, star = LAB.starMass;
+  const look = (id: number) => ARCADE.planets.find((q) => q.id === id)!;
+  const bodies: Body[] = [makeMassive(1, 0, 0, 0, 0, star, LAB.starRadius, true)];
+  const put = (id: number, r: number, m: number, rad: number, ang: number, base = false) => {
+    const b = makeMassive(id, 0, 0, 0, 0, m, rad);
+    b.rail = { host: 1, r, w: Math.sqrt(star / (r * r * r)), phase: ang };
+    b.base = base;
+    bodies.push(b);
+  };
+  put(A.home.id, A.home.r, A.home.m, A.home.rad, A.home.ang, true);
+  put(A.assist.id, A.assist.r, A.assist.m, A.assist.rad, A.assist.ang);
+  const looks = new Map<number, Look>([
+    [1, { name: 'Star', role: 'star', color: [1.0, 0.84, 0.56], trail: 0 }],
+    [A.home.id, { name: 'Tide', role: 'planet', color: [...look(3).color], trail: 3 }],
+    [A.assist.id, { name: 'Dune', role: 'planet', color: [...look(4).color], trail: 3 }],
+  ]);
+  const game = emptyGame();
+  game.markets = [{ body: A.home.id, price: 0 }];
+  A.rocks.forEach((q, i) => {
+    const id = 1000 + i;
+    put(id, q.r, 0.05, q.rad, q.ang);
+    looks.set(id, { name: `Rock ${i + 1}`, role: 'rock', color: [0.66 - 0.01 * q.grade, 0.62, 0.56 + 0.03 * q.grade], trail: 0 });
+    game.deposits.push({ body: id, ore: q.ore, initial: q.ore, grade: q.grade });
+  });
+  const w = new World(bodies, cfg), home = w.body(A.home.id)!;
+  const ang = 0.8, dist = home.radius * 1.6, ox = Math.cos(ang) * dist, oy = Math.sin(ang) * dist;
+  const ship = makeShip(FIRST_SHIP_ID, home.x + ox, home.y + oy, home.vx, home.vy, 0.2, rules.tank);
+  ship.attach = { host: home.id, mode: AttachMode.Dock, step: 0, ox, oy };
+  game.ships.push(newShipState(FIRST_SHIP_ID, robotName(0)));
+  game.nextShipId = FIRST_SHIP_ID + 1;
+  game.pilot = FIRST_SHIP_ID;
+  return { world: new World([...w.bodies, ship], cfg), game, looks, extent: A.extent, startExtent: A.startExtent, focus: 1, hint: '', mode: 'arcade' };
+}
+
 /**
  * Engine settings for arcade: no target needed, wide rings, gentle catches
  * and landings. Rocks (not bases) take arrivals up to dockSpeed 30 and brake
@@ -558,6 +617,8 @@ export function build(key: string, cfg: Config, p: ScenarioParams, rules: Rules)
       return arcade(cfg, rules);
     case 'lab':
       return lab(cfg, p, rules);
+    case 'works':
+      return works(cfg, p, rules);
     case 'v2':
       return system2(cfg, p, rules, 'sandbox', '');
     case 'company':

@@ -115,7 +115,7 @@ export interface Settings {
 }
 
 /** The route experiments' names (docs/web-gameplay-build-plan.md, one per stage); `legacy` is the arcade as it was. */
-export type Experiment = 'legacy' | 'draft' | 'sortie' | 'node' | 'risk' | 'lanes';
+export type Experiment = 'legacy' | 'draft' | 'sortie' | 'node' | 'risk' | 'lanes' | 'trips';
 
 /** Route-experiment switches on the app side. Their engine and rules halves are in Config and Rules. */
 export interface LabSettings {

@@ -4,6 +4,7 @@
 
 import type { App } from './app';
 import { draftMoves } from './draft';
+import { TripDesk } from './tripdesk';
 import { payloadFor } from '../game/lanevariants';
 
 export interface ControlHooks {
@@ -100,13 +101,14 @@ export class Controls {
     const on = X?.editor === 'draft';
     const me = a.world.body(a.game.pilot), s = a.rules.ship(a.game, a.game.pilot);
     const atHome = !!me?.attach && !!a.rules.market(a.game, me.attach.host);
-    const loads = !!on && a.settings.rules.fuelLoads && atHome && !d && !!s && (a.selected < 0 || a.selected === s.id);
+    const trips = TripDesk.on(a);
+    const loads = !!on && !trips && a.settings.rules.fuelLoads && atHome && !d && !!s && (a.selected < 0 || a.selected === s.id);
     const goal = s ? a.rules.fuelGoal(s) : 0;
     const show: Record<Name, boolean> = {
       edit: !!on && !d && !a.failed && !a.rewinding && a.editable() >= 0,
       launch: !!d, cancel: !!d, which: !!d?.node, drop: !!d?.node,
       again: !!X?.oneShip && !d && (!!a.failed || !atHome || a.game.deposits.every((q) => q.ore <= 1e-9)),
-      fast: !!on && (X?.fastCoast ?? 0) > 0 && !d && !a.failed && (!me?.attach || a.game.courses.some((c) => c.ship === me.id)),
+      fast: !!on && (X?.fastCoast ?? 0) > 0 && !d && !a.failed && (trips || !me?.attach || a.game.courses.some((c) => c.ship === me.id)),
       rewind: !!X?.rewind && !d,
       load: loads,
     };
@@ -129,12 +131,18 @@ export class Controls {
     }
     this.status.textContent = this.words();
     this.status.classList.toggle('seen', !!this.why());
+    this.status.classList.toggle('trips', trips && !!d && d.target >= 0);
   }
 
   /** What keeps the launch off, for the player to see; '' when it is on, or will be in a moment. */
   private why(): string {
     const a = this.app, d = a.draft;
     if (!d || a.draftReady) return '';
+    if (TripDesk.on(a)) {
+      const w = a.desk.why();
+      if (w || a.realTime - a.draftAt < 0.6) return w;
+      return a.aimFollow.complete ? 'Something is in the way: try another moment' : 'Working out the path…';
+    }
     if (a.draftFlaw === 'unreached') return 'The path ends before the later burn: move it, or remove it';
     if (a.draftFlaw) return 'The two burns overlap: move the later one';
     if (!draftMoves(d, !!a.world.body(d.ship)?.attach)) return d.target >= 0 ? 'Drag to set a burn' : 'Drag to set a burn, tap a body to land on';

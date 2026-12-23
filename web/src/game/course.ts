@@ -7,7 +7,7 @@
 import type { Input } from '../sim/world';
 
 /** What a course may contain: inputs for its own ship. */
-export type CourseInput = Extract<Input, { kind: 'target' | 'burn' | 'impulse' }>;
+export type CourseInput = Extract<Input, { kind: 'target' | 'burn' | 'impulse' | 'pad' }>;
 
 export interface Course {
   /** From GameState.nextCourseId: the same on every replay. */
@@ -17,6 +17,8 @@ export interface Course {
   inputs: CourseInput[];
   /** How many have been handed to the engine. */
   next: number;
+  /** A robot's own run (Rules.trips): not recorded as a trip of the player's. */
+  robot?: boolean;
 }
 
 /** Whether `inputs` can be flown as a course for `ship` from step `now`: its own, finite, in order, none in the past. */
@@ -26,6 +28,7 @@ export function validCourse(inputs: readonly CourseInput[], ship: number, now: n
     if (i.ship !== ship || !Number.isInteger(i.step) || i.step < last) return false;
     last = i.step;
     if (i.kind === 'burn' && !(Number.isFinite(i.dx) && Number.isFinite(i.dy) && Number.isFinite(i.dv) && i.dv > 0 && i.accel > 0)) return false;
+    if (i.kind === 'pad' && !Number.isFinite(i.ang)) return false;
     if (i.kind === 'impulse' && !(Number.isFinite(i.dvx) && Number.isFinite(i.dvy))) return false;
   }
   return true;

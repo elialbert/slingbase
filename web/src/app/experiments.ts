@@ -7,7 +7,7 @@
 import { arcadeSettings } from './arcadetuning';
 import type { Experiment, Settings } from './tuning';
 
-export const EXPERIMENTS: readonly Experiment[] = ['legacy', 'draft', 'sortie', 'node', 'risk', 'lanes'];
+export const EXPERIMENTS: readonly Experiment[] = ['legacy', 'draft', 'sortie', 'node', 'risk', 'lanes', 'trips'];
 
 /** What each preset is for, as the panel shows it. */
 export const EXPERIMENT_LABELS: Record<Experiment, string> = {
@@ -17,6 +17,7 @@ export const EXPERIMENT_LABELS: Record<Experiment, string> = {
   node: '3 one future burn',
   risk: '4 bank or continue',
   lanes: '5 better lanes, small fleet',
+  trips: '6 pick the trip, grow the fleet',
 };
 
 export const isExperiment = (x: unknown): x is Experiment => EXPERIMENTS.includes(x as Experiment);
@@ -45,6 +46,7 @@ export function experimentSettings(name?: string): Settings {
   s.tuning.horizonSec = 60;
   s.tuning.horizonMaxSec = 100;
   if (name === 'draft') return s;
+  if (name === 'trips') return trips(s);
 
   // Stage 2: one tank for the whole trip. Every landing is paid, and only a chosen body catches.
   R.tank = 40;
@@ -86,5 +88,23 @@ export function experimentSettings(name?: string): Settings {
   return s;
 }
 
+/**
+ * Trips by time: pick a rock and when to be there, and the game finds the burn (trips.ts). Every rock opened becomes a
+ * lane, and robots fly it their own way each time (fleet.ts). Fuel is what a hurry costs: launches are free up
+ * to a speed and home catches for nothing, so what is spent is the choice made, and it takes the ore's room.
+ */
+function trips(s: Settings): Settings {
+  const X = s.lab!, R = s.rules, C = s.config;
+  X.oneShip = false;
+  X.lightWorth = 500;
+  X.numbers = false; // they are in the trip's bar
+  s.scenario = 'works';
+  Object.assign(R, { trips: true, lanes: true, sortie: true, fuelLoads: true, grazeFuel: 0, tank: 40, reserve: 5, bayUnits: 60, fuelSpace: 1.6, cargoCap: 60, mineRate: 15, buildEvery: 30, buildGrow: 0.5, maxShips: 24, planLatency: 0 });
+  Object.assign(C, { autoDock: false, launchEscape: false, launchFree: 16, slowCatch: 0 });
+  s.tuning.horizonSec = s.tuning.horizonMaxSec = 110;
+  s.tuning.planBudgetMs = 7;
+  return s;
+}
+
 /** Scenarios the page can show; anything else in a link falls back to the preset's own. */
-export const PAGE_SCENARIOS = ['arcade', 'lab'];
+export const PAGE_SCENARIOS = ['arcade', 'lab', 'works'];

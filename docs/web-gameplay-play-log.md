@@ -78,6 +78,27 @@ plus a better way home, flown by hand) first showed robots stopping for good aft
 
 Result: hold 11 → 15 ore, delivered 143 → 195 in 45 min.
 
+## Pick the trip, not the burn (`?x=trips`)
+
+Asked for after play: dragging a burn pixel by pixel is hunting for a green marker, not a decision. Here the player
+picks a rock and slides the moment to be there; the game finds the departure and the burn. The bars show what each
+arrival carries: sooner costs fuel, and fuel takes room from ore. It is only launched if a way home is left.
+
+- **Robots** do the same: not the player's inputs again, but a trip of about the same length, found afresh each run and
+  flown in the engine, out and back, before they leave.
+- **Growth**: one robot for the first 30 worth sold, each next one dearer, up to 24. Rocks run dry, so new ones must be
+  opened. A rock's card has a − / ＋ for its share of the fleet.
+- **Lighter planets and a launcher** that gives the first 16 u/s for nothing: with home's old escape speed most
+  arrivals had no trip.
+
+Fleet run without a screen, 14 min (`scripts/fleet-run.ts`): two near rocks give 19 robots and are empty by minute 9;
+three richer ones give 23 robots by minute 5 and are empty by minute 11. No crash, no refused landing.
+
+`fps.mjs` with `?x=trips`: a fleet of 20 runs at 60 fps unslowed; slowed 4×, 49 fps (one 400 ms frame). Finding
+the first trip takes 0.7 s, and 3 s slowed 4×, with stutter (23 fps) while it looks.
+
+Not in it yet: stations at Lagrange points, and a reward for changing a trip at the last minute.
+
 ## Performance
 
 `RATE=4 node scripts/fps.mjs` (CPU slowed 4×, headless Chrome, 390×844): 60 fps, median 16.7 ms, p95 at most
@@ -95,3 +116,5 @@ Fill in under each as played.
 4. **risk**: is home-now or one-more a real choice? Does failing make you want to change the plan, or is it a
    chore to repeat?
 5. **lanes**: do you notice the fleet doing better after teaching a better loop?
+6. **trips**: is choosing when to arrive a real choice, or is the suggested trip always good enough? Is directing
+   the fleet fun once there are ten robots? Too fast, too slow?

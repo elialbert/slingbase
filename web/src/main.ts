@@ -14,6 +14,8 @@ import { EXPERIMENTS, experimentSettings, PAGE_SCENARIOS } from './app/experimen
 import { SortieWatch } from './app/sortiewatch';
 import { Controls } from './app/controls';
 import { BurnDrag } from './app/draft';
+import { TripBar } from './app/tripbar';
+import { TripDesk } from './app/tripdesk';
 import { RobotWatch } from './app/arcadeplay';
 import { arcadeLayout, Panel } from './app/panel';
 import { Kind } from './sim/world';
@@ -103,6 +105,9 @@ const again = () => { if (!(LAB.retry && app.retry())) restart(); };
 const edit = () => { const id = app.editable(); if (id >= 0 && app.startDraft(id)) editing(); };
 const controls = new Controls(app, { edit, launch, cancel, again, rewind: (on) => { if (!on || LAB.rewind) { app.cancelDraft(); app.rewinding = on; } } });
 
+/** Trips preset: the arrival slider, a rock's card, the fleet line. */
+const tripBar = new TripBar(app, (body) => { edit(); if (app.draft && app.canTarget(body)) app.editDraft((d) => { d.target = body; }); });
+
 /** Keys for the draft editor: arrows turn and size the burn, [ ] slide the later one, T goes through the targets. */
 function draftKey(k: string, e: KeyboardEvent): boolean {
   const d = app.draft;
@@ -111,6 +116,12 @@ function draftKey(k: string, e: KeyboardEvent): boolean {
     if (k === 'e' || k === 'E' || k === 'Enter') { edit(); return true; }
     if (k === 'r' || k === 'R') { if (LAB.oneShip) again(); return true; }
     return false;
+  }
+  if (TripDesk.on(app)) {
+    const by = e.shiftKey ? 5 : 0.5;
+    if (k === 'ArrowLeft' || k === 'ArrowRight') { app.desk.setArrival(app.desk.arrival + (k === 'ArrowRight' ? by : -by)); return true; }
+    if (k === 'l' || k === 'L') { app.desk.leaveNow = !app.desk.leaveNow; return true; }
+    if (!['Enter', 'Escape', 't', 'T'].includes(k)) return false;
   }
   const b = app.draftBurn()!, dv = Math.hypot(b.x, b.y), a = Math.atan2(b.y, b.x), big = e.shiftKey ? 10 : 1;
   const set = (v: number, ang: number) => { const m = Math.max(0, Math.min(app.t.maxDv, v)); app.setDraftBurn({ x: Math.cos(ang) * m, y: Math.sin(ang) * m }); };
@@ -125,7 +136,7 @@ function draftKey(k: string, e: KeyboardEvent): boolean {
     case '[': case ']': if (d.node) app.setNode(d.baseStep + d.node.at + (k === ']' ? 12 : -12) * big); return true;
     case 'Delete': case 'Backspace': app.editDraft((q) => { q.node = null; q.sel = 'burn'; }); return true;
     case 't': case 'T': {
-      const ids = [-1, ...app.world.bodies.filter((q) => app.canTarget(q.id)).map((q) => q.id)];
+      const ids = [...(TripDesk.on(app) ? [] : [-1]), ...app.world.bodies.filter((q) => app.canTarget(q.id)).map((q) => q.id)];
       const next = ids[(ids.indexOf(d.target) + 1) % ids.length];
       app.editDraft((q) => { q.target = next; });
       return true;
@@ -146,7 +157,7 @@ gestures = new Gestures(canvas, app, {
   onAimRelease: (ok) => { if (ok) sound.tick(); alog.aimed(aimed, ok, app.aimReadouts); },
   onTap: (hit) => {
     sound.unlock();
-    if (hit !== undefined && !app.draft) robots.tapped(hit);
+    if (hit !== undefined && !app.draft) { robots.tapped(hit); tripBar.tapped(hit); }
     else if (app.draft) sound.tick();
   },
   onKey: (k, e) => {
@@ -165,6 +176,7 @@ gestures.tapFirst = ARCADE_APP.tapFirst;
 app.listeners.onReset = () => {
   robots = newWatch();
   aimed = -1;
+  tripBar.tapped(-1);
   renderer.fx.length = 0;
 };
 
@@ -235,6 +247,7 @@ function frame(now: number) {
   app.game.notes.length = 0;
   robots.update();
   controls.update();
+  tripBar.update();
   sound.burning(app.world.burns.some((u) => !u.free && u.ship === app.game.pilot) && !app.aim ? 1 : 0);
   perf?.drawStart();
   renderer.draw();
@@ -246,6 +259,8 @@ function frame(now: number) {
 window.addEventListener('resize', () => renderer.resize());
 renderer.resize();
 app.fitView(app.built.startExtent);
+// The trips preset's slider takes the bottom of an upright screen, or the left of a wide one: the system sits clear of it.
+if (TripDesk.on(app)) app.pan(app.H > app.W ? 0 : Math.min(110, app.W * 0.12), app.H > app.W ? -app.H * 0.13 : 0);
 requestAnimationFrame(frame);
 
-Object.assign(window, { app, renderer, gestures, panel, controls, lab: { EXPERIMENTS, experimentSettings, BurnDrag, get robots() { return robots; } } });
+Object.assign(window, { app, renderer, gestures, panel, controls, tripBar, lab: { EXPERIMENTS, experimentSettings, BurnDrag, get robots() { return robots; } } });

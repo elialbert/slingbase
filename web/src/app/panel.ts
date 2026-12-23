@@ -134,7 +134,7 @@ export function arcadeLayout({ gui, s, live, restartOn, changed, restart, preset
 
   // Things to try inside an experiment. ↺ restarts.
   const tr = gui.addFolder('Try');
-  restartOn(tr, s, 'scenario', { 'small lab': 'lab', 'whole arcade': 'arcade' }).name('↺ system');
+  restartOn(tr, s, 'scenario', { 'small lab': 'lab', 'the works': 'works', 'whole arcade': 'arcade' }).name('↺ system');
   live(tr, X, 'editor', { 'draft, then launch': 'draft', 'let go to fire': 'release' }).name('burn editor');
   live(tr, X, 'nodes', { none: 0, one: 1 }).name('later burns');
   live(tr, s.tuning, 'thrustStyle', { 'pull back': 'slingshot', 'push forward': 'direct' }).name('drag to');
@@ -226,6 +226,7 @@ export function arcadeLayout({ gui, s, live, restartOn, changed, restart, preset
   const fu = gui.addFolder('Fuel');
   live(fu, s.rules, 'tank', 5, 200, 1).name('tank Δv');
   live(fu, s.rules, 'refuelRate', 1, 100, 1).name('refuel Δv/s');
+  live(fu, s.config, 'launchFree', 0, 40, 1).name('free launch speed (trips)');
   live(fu, s.rules, 'grazeFuel', 0, 60, 0.5).name('slingshot bonus Δv');
   live(fu, s.rules, 'grazeReach', 1, 12, 0.5).name('slingshot reach × radius');
   live(fu, s.config, 'closeEncounterFactor', 1, 16, 0.5).name('pass events out to × radius');
@@ -234,6 +235,7 @@ export function arcadeLayout({ gui, s, live, restartOn, changed, restart, preset
   const ln = gui.addFolder('Lanes');
   live(ln, s.rules, 'lanes').name('trips become lanes');
   live(ln, s.rules, 'buildEvery', 0, 200, 1).name('ore per new robot');
+  live(ln, s.rules, 'buildGrow', 0, 2, 0.1).name('each one dearer ×');
   live(ln, s.rules, 'maxShips', 1, 40, 1).name('max robots');
   live(ln, s.rules, 'buildTime', 0, 15, 0.5).name('new robot build s');
   live(ln, s.rules, 'mineRate', 0.5, 50, 0.5).name('mine rate /s');

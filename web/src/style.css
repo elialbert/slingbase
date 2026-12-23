@@ -39,3 +39,26 @@ canvas#c { position: fixed; inset: 0; width: 100vw; height: 100vh; display: bloc
 /* The buttons stay in reach under the open tuning panel. */
 #gui.arcade { max-height: calc(100vh - 118px); }
 @media (max-width: 700px) { #gui.arcade { max-height: min(60vh, calc(100vh - 118px)); } }
+
+/* The trips preset (tripbar.ts). */
+#trips { position: fixed; inset: 0; pointer-events: none; z-index: 2; font: 500 14px/1.35 ui-sans-serif, system-ui, sans-serif; color: #dcebff; font-variant-numeric: tabular-nums; }
+#trips [hidden], #trips[hidden] { display: none !important; }
+#trips .fleet { position: absolute; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); padding: 5px 14px; border-radius: 14px; background: rgba(10, 15, 28, 0.7); text-align: center; }
+#trips .bar, #trips .card { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(98px + env(safe-area-inset-bottom)); width: min(560px, calc(100vw - 24px)); padding: 10px 12px; border-radius: 16px; background: rgba(10, 15, 28, 0.84); border: 1px solid rgba(220, 235, 255, 0.16); pointer-events: auto; }
+#trips .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 36px; }
+#trips .head { font-size: 16px; font-weight: 600; }
+#trips canvas { display: block; width: 100%; height: 92px; touch-action: none; cursor: ew-resize; border-radius: 6px; }
+#trips canvas:focus-visible, #trips button:focus-visible { outline: 2px solid #dcebff; outline-offset: 2px; }
+#trips .facts { margin-top: 6px; min-height: 38px; }
+#trips button { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 22px; border: 1px solid rgba(220, 235, 255, 0.28); background: rgba(30, 42, 68, 0.8); color: inherit; font: 600 14px ui-sans-serif, system-ui, sans-serif; touch-action: manipulation; cursor: pointer; user-select: none; -webkit-user-select: none; }
+#trips .leave { min-height: 36px; font-weight: 500; }
+#trips .card { display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 24px); }
+#trips .card .text { white-space: pre-line; padding-right: 6px; }
+#trips .card .step { font-size: 20px; padding: 0; }
+#status.seen.trips { bottom: calc(290px + env(safe-area-inset-bottom)); }
+/* On its side: at the left, the system beside it. */
+@media (min-aspect-ratio: 1/1) {
+  #trips .bar, #trips .card { left: calc(14px + env(safe-area-inset-left)); transform: none; bottom: calc(84px + env(safe-area-inset-bottom)); width: 310px; }
+  #trips .card { width: max-content; max-width: 330px; }
+  #status.seen.trips { left: calc(84px + env(safe-area-inset-left)); transform: none; bottom: calc(24px + env(safe-area-inset-bottom)); max-width: 300px; }
+}

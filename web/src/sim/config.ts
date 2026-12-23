@@ -47,6 +47,9 @@ export interface Config {
    *  launch's Δv (and its fuel) is the speed the ship keeps once clear of the host. Heavy planets
    *  then cost no more to leave than light ones. */
   launchEscape: boolean;
+  /** A base's launcher gives this much speed (u/s) for nothing: a launch burn's Δv is then the speed it
+   *  leaves the pad with, and the tank pays only what is over this. Takes launchEscape's place. 0 = off. */
+  launchFree: number;
   /** At a base: fastest arrival (beyond the target's escape speed) its catcher can take, u/s. */
   baseDockSpeed: number;
   /** At a base: the catcher's pull, u/s². It brakes the ship for free (no fuel) while baseBrakeFree is on. */
@@ -79,6 +82,7 @@ export function defaultConfig(): Config {
     landSpeed: 1.5,
     launchImpulse: 1e9,
     launchEscape: false,
+    launchFree: 0,
     baseDockSpeed: 20,
     baseCatchAccel: 20,
     baseBrakeFree: true,

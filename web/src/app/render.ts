@@ -1,6 +1,7 @@
 // Canvas2D renderer. Everything is drawn in "view" coordinates: world
 // position minus the (blended) frame origin at the same step, then scaled.
 
+import { TripDesk } from './tripdesk';
 import { hill, elements } from '../sim/kepler';
 import { AttachMode, Kind, type Body } from '../sim/world';
 import type { Prediction } from '../sim/predict';
@@ -237,7 +238,7 @@ export class Renderer {
     if (vk > 0) this.shiftGhosts(vk);
     if (!this.arcade) this.selection();
     if (a.aim) this.aim();
-    if (a.draft) this.draftMarks();
+    if (a.draft) { this.draftMarks(); this.wayHome(); }
     this.effects();
     if (T.labels) this.labels();
   }
@@ -1269,6 +1270,17 @@ export class Renderer {
     g.beginPath(); g.moveTo(x - n, y - n * 0.8); g.lineTo(x + n, y - n * 0.8); g.lineTo(x, y + n); g.closePath(); g.fill();
   }
 
+  /** Trips by time: the way home the plan counts on, dashed; for a view that stands still about the star. */
+  private wayHome() {
+    const a = this.app, p = a.desk.homePath, g = this.ctx;
+    if (!TripDesk.on(a) || p.length < 4 || (a.frame >= 0 && !a.world.body(a.frame)?.pinned)) return;
+    g.beginPath();
+    for (let i = 0; i < p.length; i += 2) { const [x, y] = a.toScreen(p[i], p[i + 1]); if (i === 0) g.moveTo(x, y); else g.lineTo(x, y); }
+    g.setLineDash([2, 7]);
+    this.stroke(L.color.cargo, L.status, 0.6);
+    g.setLineDash([]);
+  }
+
   /** The draft: the body meant to catch the robot (or the ones that could), both burns as arrows, and the later burn's handle on the path. */
   private draftMarks() {
     const a = this.app, g = this.ctx, d = a.draft!, D = L.draft;
@@ -1330,7 +1342,7 @@ export class Renderer {
     const ed = a.editing, aiming = !!ed && ed.ship === b.id;
     const node = aiming ? a.draft?.node : null;
     const dv = aiming ? Math.hypot(ed!.dvx, ed!.dvy) + (node ? Math.hypot(node.x, node.y) : 0) : 0;
-    const over = dv > b.fuel + 1e-9;
+    const over = !TripDesk.on(a) && dv > b.fuel + 1e-9;
     // A draft that lands: what the whole trip leaves, the landing paid. Otherwise what the burns leave.
     const land = aiming && a.draft ? a.landingFuel() : null;
     const after = aiming ? Math.max(0, (land ? land.fuel : b.fuel - dv) / tank) : now;

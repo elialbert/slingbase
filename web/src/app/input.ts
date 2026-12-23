@@ -3,6 +3,7 @@
 // to follow. Two fingers: pinch-zoom and pan. Wheel: zoom at the cursor.
 
 import type { App } from './app';
+import { TripDesk } from './tripdesk';
 import { BurnDrag, type Burn } from './draft';
 import { Kind } from '../sim/world';
 
@@ -20,6 +21,8 @@ export interface InputHooks {
 
 /** A finger must move this many px before it is a drag, not a tap. */
 const TAP_PX = 6;
+/** Trips by time: seconds of arrival for each px of a drag. */
+const SEC_PX = 0.08;
 /** Draft editor: how near a tap must be to the path to put a burn there, to a body to choose it, and to the later burn's handle to hold it, px. */
 const PATH_PX = 24, BODY_PX = 26, HANDLE_PX = 24;
 
@@ -162,6 +165,8 @@ export class Gestures {
   // ---- the draft editor (docs/web-gameplay-build-plan.md, stage 1): letting go never launches
 
   private editDown(x: number, y: number) {
+    this.drag = null; this.undo = null;
+    if (TripDesk.on(this.app)) { this.mode = 'burn'; return; }
     const n = this.app.nodeScreen();
     this.mode = n && Math.hypot(n[0] - x, n[1] - y) <= HANDLE_PX ? 'slide' : 'burn';
     this.drag = null; this.undo = null;
@@ -169,6 +174,7 @@ export class Gestures {
 
   private editMove(p: Ptr, dx: number, dy: number) {
     const a = this.app;
+    if (TripDesk.on(a)) { this.tripMove(p, dx); return; }
     if (!this.undo) {
       if (Math.hypot(p.x - p.x0, p.y - p.y0) < TAP_PX) return;
       if (!a.draft) {
@@ -190,6 +196,18 @@ export class Gestures {
     } else if (this.drag) a.setDraftBurn(this.drag.move(dx, dy));
   }
 
+  /** Trips by time: a drag across the screen slides the arrival; one from the robot opens the plan. */
+  private tripMove(p: Ptr, dx: number) {
+    const a = this.app;
+    if (!this.undo) {
+      if (Math.hypot(p.x - p.x0, p.y - p.y0) < TAP_PX) return;
+      if (!a.draft) { if (!a.startDraft(a.selected)) { this.mode = 'pan'; return; } this.hooks.onEditStart?.(); }
+      this.undo = { burn: { x: 0, y: 0 }, at: a.desk.arrival };
+      return;
+    }
+    if (a.desk.arrival >= 0) a.desk.setArrival(a.desk.arrival + dx * SEC_PX);
+  }
+
   /** Handles first, then the robot and bodies, then the path; a tap on nothing changes nothing. */
   private editTap(x: number, y: number, handle: boolean) {
     const a = this.app, d = a.draft!;
@@ -203,6 +221,7 @@ export class Gestures {
       if (away < Math.max(a.drawRadius(b) + 8, BODY_PX) && away < best) { best = away; body = b.id; }
     }
     if (near(d.ship, BODY_PX) && best > 10) { a.editDraft((q) => { q.sel = 'burn'; }); return; }
+    if (TripDesk.on(a)) { if (body >= 0 && body !== d.target) { a.editDraft((q) => { q.target = body; }); this.hooks.onTap?.(body); } return; }
     if (body >= 0) { a.editDraft((q) => { q.target = q.target === body ? -1 : body; }); this.hooks.onTap?.(body); return; }
     if (path >= 0 && !d.node) a.setNode(path);
   }
@@ -210,7 +229,7 @@ export class Gestures {
   /** Puts back what an unfinished drag changed. */
   private revert() {
     const a = this.app, u = this.undo, slide = this.mode === 'slide';
-    if (u && a.draft) {
+    if (u && a.draft && TripDesk.on(a)) { if (u.at >= 0) a.desk.setArrival(u.at); } else if (u && a.draft) {
       if (slide && u.at >= 0) a.setNode(a.draft.baseStep + u.at);
       else if (!slide) a.setDraftBurn(u.burn);
     }

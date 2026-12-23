@@ -10,6 +10,8 @@ import { Forecast } from '../sim/forecast';
 import { cloneCourse, validCourse, type Course, type CourseInput } from './course';
 import { beginSortie, cloneSorties, endSortie, newSorties, type SortieState } from './sortie';
 import { mergeLanes, payloadFor, settleLanes } from './lanevariants';
+import { cloneRun, LEAD, planRun, type Run, type RunAsk, type RunPlan } from './fleet';
+import { tripInputs } from './trips';
 
 export interface Rules {
   /** Ore mined per game second while docked at an ore body. */
@@ -54,6 +56,8 @@ export interface Rules {
   lanes: boolean;
   /** Ore delivered at a market per robot it builds by itself (0: never). */
   buildEvery: number;
+  /** Each robot so built costs this fraction of buildEvery more than the one before (0: all the same). */
+  buildGrow: number;
   /** ...while fewer than this many robots are intact (builds under way count). */
   maxShips: number;
   /** Game seconds a new robot (a delivery's, or a bought one) takes to build before it is in the world (0: at once). */
@@ -93,6 +97,12 @@ export interface Rules {
   fuelSpace: number;
   /** Slices of a loop's trial flights each step carries (Game.studyLoops), whatever the machine: a study takes as many steps as it has slices for, and none ever has more to do than this. */
   loopSlices: number;
+  /**
+   * Trips by time (trips.ts, fleet.ts): a lane is how long its flights take, and robots plan every run of
+   * their own in that style, both ways, before leaving. With lanes and fuelLoads; the machinery that
+   * replays taught burns (launch windows, nudges, corrections, loop studies) is then not used.
+   */
+  trips: boolean;
 }
 
 export function defaultRules(): Rules {
@@ -111,6 +121,7 @@ export function defaultRules(): Rules {
     correctionBudget: 6,
     lanes: false,
     buildEvery: 0,
+    buildGrow: 0,
     maxShips: 12,
     buildTime: 0,
     launchAdjust: 6,
@@ -126,6 +137,7 @@ export function defaultRules(): Rules {
     bayUnits: 30,
     fuelSpace: 0.5,
     loopSlices: 4,
+    trips: false,
   };
 }
 
@@ -170,6 +182,10 @@ export interface Route {
    * again, but robots already on it finish on it; it goes once none is left.
    */
   retired?: boolean;
+  /** Rules.trips: how many parts of the fleet this lane gets, against the others (unset: 1; 0: none). */
+  share?: number;
+  /** Rules.trips: what robots on this lane brought home lately. */
+  runs?: { step: number; worth: number }[];
 }
 
 /**
@@ -283,6 +299,8 @@ export interface ShipState {
   load: number;
   cap: number;
   loadAt: number;
+  /** Rules.trips: the run it is on. */
+  run: Run | null;
 }
 
 /**
@@ -430,7 +448,9 @@ export type GameAction =
   | { kind: 'auto'; ship: number; on: boolean }
   | { kind: 'clearOrders'; ship: number }
   | { kind: 'addOrder'; ship: number; route: number }
-  | { kind: 'deleteRoute'; route: number };
+  | { kind: 'deleteRoute'; route: number }
+  /** Rules.trips: a lane's part of the fleet. */
+  | { kind: 'share'; route: number; share: number };
 
 export function cloneGame(g: GameState): GameState {
   return {
@@ -451,8 +471,9 @@ export function cloneGame(g: GameState): GameState {
       fly: s.fly ? { ...s.fly, legs: s.fly.legs.map((l) => ({ ...l })) } : null,
       // The input world is never changed, and results are never changed once set: shared.
       jobs: copyJobs(s.jobs),
+      run: s.run && cloneRun(s.run),
     })),
-    routes: g.routes.map((r) => ({ ...r, legs: r.legs.map((l) => ({ ...l })), pad: r.pad ? { ...r.pad } : undefined })),
+    routes: g.routes.map((r) => ({ ...r, legs: r.legs.map((l) => ({ ...l })), pad: r.pad ? { ...r.pad } : undefined, ...(r.runs && { runs: r.runs.slice() }) })),
     nextRouteId: g.nextRouteId,
     nextShipId: g.nextShipId,
     fuelBought: g.fuelBought,
@@ -477,7 +498,7 @@ export function cloneGame(g: GameState): GameState {
 export const FIRST_SHIP_ID = 100;
 
 export function newShipState(id: number, name: string): ShipState {
-  return { id, name, cargo: 0, orders: [], orderIdx: 0, auto: false, rec: null, trip: null, fly: null, prevPhaseErr: NaN, prevMiss: NaN, jobs: [], skipWindow: false, skipAt: 0, skips: 0, lastSkip: '', drifting: false, haul: 0, grazed: [], delivered: 0, trips: 0, dvUsed: 0, load: 0, cap: 0, loadAt: -1 };
+  return { id, name, cargo: 0, orders: [], orderIdx: 0, auto: false, rec: null, trip: null, fly: null, prevPhaseErr: NaN, prevMiss: NaN, jobs: [], skipWindow: false, skipAt: 0, skips: 0, lastSkip: '', drifting: false, haul: 0, grazed: [], delivered: 0, trips: 0, dvUsed: 0, load: 0, cap: 0, loadAt: -1, run: null };
 }
 
 const ROBOT_NAMES = ['Ada', 'Bolt', 'Cog', 'Dot', 'Echo', 'Flux', 'Gizmo', 'Hex', 'Ion', 'Jolt', 'Kip', 'Lumen', 'Mote', 'Nib', 'Ohm', 'Pip', 'Quill', 'Rivet', 'Sprocket', 'Tock', 'Unit', 'Volt', 'Widget', 'Xeno', 'Yoke', 'Zap'];
@@ -748,6 +769,7 @@ export class Game {
         s.skipWindow = false;
         s.skips = 0;
         s.load = 0;
+        if (s.run) { s.run = null; if (!w.body(s.id)?.attach) this.dropCourse(g, s.id); }
         // Taken mid-flight: drop the autopilot's locked target so the player's catches work as usual.
         if (w.body(s.id)?.targetLock) out.push({ kind: 'target', ship: s.id, step: w.step, target: -1 });
         break;
@@ -802,6 +824,11 @@ export class Game {
       case 'addOrder': {
         const s = this.ship(g, a.ship);
         if (s && g.routes.some((r) => r.id === a.route)) s.orders.push(a.route);
+        break;
+      }
+      case 'share': {
+        const route = g.routes.find((q) => q.id === a.route);
+        if (route) route.share = Math.max(0, Math.min(9, Math.round(a.share)));
         break;
       }
       case 'deleteRoute': {
@@ -887,7 +914,7 @@ export class Game {
         const i = { ...c.inputs[c.next++] };
         if (!w.body(i.ship)) continue;
         out.push(i);
-        this.onPlayerInput(g, w, i);
+        if (!c.robot) this.onPlayerInput(g, w, i);
       }
     }
     if (g.courses.some((c) => c.next >= c.inputs.length)) g.courses = g.courses.filter((c) => c.next < c.inputs.length);
@@ -910,6 +937,7 @@ export class Game {
     const out: Input[] = [];
     const R = this.rules;
     if (g.courses.length) this.flyCourses(g, w, out);
+    if (R.trips) { if (R.lanes) this.fleet(g, w, out); return out; }
     if (R.lanes && R.fuelLoads) this.studyLoops(g, w);
     for (const s of g.ships) {
       const b = w.body(s.id);
@@ -1201,6 +1229,7 @@ export class Game {
    */
   inTrouble(g: GameState, w: World, s: ShipState): boolean {
     if (s.id === g.pilot) return false;
+    if (this.rules.trips) return !!s.run && s.run.misses > 3;
     const b = w.body(s.id);
     if (!b || b.attach?.mode === AttachMode.Crash) return false;
     // In flight: only a robot whose autopilot gave up (one you let go of mid-flight may still be caught).
@@ -1225,6 +1254,10 @@ export class Game {
    */
   laneOdds(g: GameState, w: World, route: Route): number {
     const R = this.rules;
+    if (R.trips) {
+      const lane = g.routes.find((q) => q.from === route.to && q.to === route.from) ?? route;
+      return g.ships.some((s) => s.run && (s.run.lane === route.id || s.run.lane === lane.id)) ? 1 : 0;
+    }
     let best = 0;
     for (const s of g.ships) {
       if (s.id === g.pilot) continue;
@@ -1290,6 +1323,97 @@ export class Game {
     job.done = true;
   }
 
+  // ---- trips by time (Rules.trips, fleet.ts)
+
+  /** Plans under way or done, by what was asked. The answer depends on nothing else, so this is a memo, not state. */
+  private runs = new WeakMap<RunAsk, { gen: Generator<void, RunPlan | null>; res?: RunPlan | null }>();
+
+  private runOf(a: RunAsk) {
+    let q = this.runs.get(a);
+    if (!q) { q = { gen: planRun(a, this.rules) }; this.runs.set(a, q); }
+    return q;
+  }
+
+  /** The lane a robot at `home` should fly next: the one furthest behind its share of the fleet, of those with ore nobody has spoken for. */
+  private laneFor(g: GameState, s: ShipState, home: number): { lane: Route; ore: number } | null {
+    let best: { lane: Route; ore: number } | null = null, bestV = Infinity;
+    for (const lane of g.routes) {
+      const share = lane.share ?? 1, dep = lane.from === home && share > 0 ? this.deposit(g, lane.to) : undefined;
+      if (!dep) continue;
+      let n = 0, claimed = 0;
+      for (const o of g.ships) if (o !== s && o.run?.lane === lane.id) { n++; if (o.cap > 0) claimed += Math.max(0, o.cap - o.cargo); }
+      const ore = dep.ore - claimed;
+      if (ore < 1) continue;
+      const v = (n + 1) / share;
+      if (v < bestV) { best = { lane, ore }; bestV = v; }
+    }
+    return best;
+  }
+
+  /** Every robot but the pilot's: plans the next leg of its run when it is ready to go, and commits it as a course. `due`: what flies this step. */
+  private fleet(g: GameState, w: World, due: readonly Input[]) {
+    const R = this.rules;
+    for (const s of g.ships) {
+      const b = w.body(s.id);
+      if (s.id === g.pilot || !b?.attach || b.attach.mode !== AttachMode.Dock || g.courses.some((c) => c.ship === s.id)) continue;
+      if (due.some((i) => i.kind === 'burn' && i.ship === s.id)) continue; // leaving on this very step
+      const host = b.attach.host, home = !!this.market(g, host);
+      s.auto = true;
+      const run = (s.run ??= { lane: -1, ask: null, home: null, misses: 0, again: 0 });
+      if (run.ask) {
+        if (w.step < run.ask.due) continue;
+        const a = run.ask, q = this.runOf(a);
+        if (q.res === undefined) q.res = drain(q.gen);
+        run.ask = null;
+        this.runs.delete(a);
+        const p = q.res;
+        if (!p) {
+          run.misses++; run.again = w.step + 2 * 120;
+          if (home) { s.cap = 0; run.lane = -1; }
+          continue;
+        }
+        run.misses = 0;
+        run.home = p.home;
+        if (home) { s.load = p.load; s.cap = p.cap; }
+        g.courses.push({ id: g.nextCourseId++, ship: s.id, robot: true, inputs: tripInputs(s.id, p.trip, R.accel, true), next: 0 });
+        continue;
+      }
+      if (w.step < run.again) continue;
+      if (home) {
+        if (b.fuel < R.tank - 1e-9 || s.cargo > 1e-9) continue; // fills up first: how much of it to take is what the plan says
+        const pick = this.laneFor(g, s, host);
+        run.lane = pick?.lane.id ?? -1;
+        s.orders = pick ? [pick.lane.id] : [];
+        if (!pick) continue;
+        const { lane, ore } = pick, back = g.routes.find((q) => q.from === lane.to && q.to === host);
+        run.ask = { kind: 'out', ship: s.id, home: host, rock: lane.to, out: lane.flight, back: back?.flight ?? 0, grade: this.deposit(g, lane.to)!.grade ?? 1, ore, plan: null, far: run.misses > 0, due: w.step + LEAD.out, world: w.reduced([s.id]) };
+        s.cap = Math.min(R.cargoCap, ore); // spoken for at once, so two robots don't set out for the same last load
+      } else {
+        const dep = this.deposit(g, host);
+        if (dep && dep.ore > 1e-9 && s.cargo < this.capOf(s) - 1e-9) continue;
+        const to = g.markets[0]?.body;
+        if (to === undefined) continue;
+        const lane = g.routes.find((q) => q.id === run.lane), back = g.routes.find((q) => q.from === host && q.to === to);
+        run.ask = { kind: 'back', ship: s.id, home: to, rock: host, out: lane?.flight ?? 0, back: back?.flight ?? 0, grade: 1, ore: 0, plan: run.home, far: run.misses > 0, due: w.step + LEAD.back, world: w.reduced([s.id]) };
+      }
+    }
+  }
+
+  /** Robots that `worth` delivered at one market has paid for, all told. */
+  robotsFor(worth: number): number {
+    const { buildEvery: c, buildGrow: k } = this.rules;
+    if (!(k > 0)) return Math.floor(worth / c);
+    // n robots cost c·(n + k·n(n − 1)/2).
+    const b = 1 - k / 2;
+    return Math.floor((-b + Math.sqrt(b * b + (2 * k * worth) / c)) / k + 1e-9);
+  }
+
+  /** Worth a minute robots have brought home on a lane over the last two minutes (0 before any have). */
+  lanePace(route: Route, step: number): number {
+    const runs = (route.runs ?? []).filter((r) => r.step > step - 120 * 120);
+    return runs.reduce((n, r) => n + r.worth, 0) / 2;
+  }
+
   /** Works `job` out now if it isn't yet. */
   private finish(job: PlanJob): PlanJob {
     if (job.done) return job;
@@ -1321,6 +1445,13 @@ export class Game {
         if (gen.next().done) { this.gens.delete(job); left--; break; }
       }
       if (now() >= until) break;
+    }
+    // Runs being planned (Rules.trips), the soonest needed first.
+    const asks = g.ships.flatMap((s) => (s.run?.ask ? [s.run.ask] : [])).sort((a, b) => a.due - b.due || a.ship - b.ship);
+    for (const a of asks) {
+      const q = this.runOf(a);
+      while (q.res === undefined && now() < until) { const r = q.gen.next(); if (r.done) q.res = r.value; }
+      if (q.res === undefined) left++;
     }
     // Loop studies get what the robots' own plans leave.
     for (const l of g.loops) {
@@ -1884,7 +2015,7 @@ export class Game {
           else so.stops.push({ body: ev.body, step: w.step, ore: s.cargo, fuel: w.body(ev.ship)!.fuel });
         }
         // Home again: the hold and (for a robot on a loop) the load are worked out afresh.
-        if (home) { s.cap = 0; if (s.id !== g.pilot) s.load = 0; }
+        if (home) { s.cap = 0; if (s.id !== g.pilot || R.trips) s.load = 0; }
         s.dvUsed += ev.cost;
         if (s.fly) {
           s.fly = null;
@@ -1951,11 +2082,14 @@ export class Game {
             s.delivered += s.cargo;
             const before = mk.delivered ?? 0;
             mk.delivered = before + worth;
+            const lane = R.trips && s.run ? g.routes.find((q) => q.id === s.run!.lane) : undefined;
+            if (lane) (lane.runs ??= []).push({ step: w.step, worth });
+            if (lane && lane.runs!.length > 60) lane.runs!.shift();
             s.cargo = 0;
             s.haul = 0;
             g.notes.push({ step: w.step, text: `${s.name} sold ore for $${Math.round(pay)}`, kind: 'deliver' });
             // Deliveries build robots here (one per buildEvery ore), while there's room.
-            const builds = R.buildEvery > 0 ? Math.floor(mk.delivered / R.buildEvery) - Math.floor(before / R.buildEvery) : 0;
+            const builds = R.buildEvery > 0 ? this.robotsFor(mk.delivered) - this.robotsFor(before) : 0;
             if (builds > 0) {
               let intact = 0;
               for (const o of g.ships) { const ob = w.body(o.id); if (ob && ob.attach?.mode !== AttachMode.Crash) intact++; }

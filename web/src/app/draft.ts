@@ -41,6 +41,10 @@ export interface Draft {
   hadCourse: boolean;
   /** The target when it was opened. */
   target0: number;
+  /** Trips by time (tripdesk.ts): the docked robot rides round to face this way (world angle) before it goes. */
+  pad?: number;
+  /** ...and the fuel it leaves home with (0 or unset: as it is). */
+  load?: number;
 }
 
 // ---- a drag as a burn
@@ -95,6 +99,7 @@ const burnInput = (t: Tuning, ship: number, step: number, b: Burn): CourseInput 
 export function draftInputs(t: Tuning, d: Draft, node = true): CourseInput[] {
   const out: CourseInput[] = [{ kind: 'target', ship: d.ship, step: d.baseStep, target: d.target, lock: d.target >= 0 }];
   const b = burnInput(t, d.ship, d.baseStep + d.wait, d.burn);
+  if (b && d.pad !== undefined) out.push({ kind: 'pad', ship: d.ship, step: b.step, ang: d.pad });
   if (b) out.push(b);
   const n = node && d.node ? burnInput(t, d.ship, d.baseStep + d.node.at, d.node) : null;
   if (n) out.push(n);

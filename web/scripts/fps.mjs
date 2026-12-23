@@ -3,7 +3,7 @@
 //   node scripts/fps.mjs [url]        env RATE=4 (CPU slowdown), PROFILE=dir (write .cpuprofile per state)
 // States: aiming with the finger moving, the pilot flying (selected), zoomed out, and robots flying.
 // With an experiment that has the draft editor (?x=risk, ?x=lanes): editing, sliding the later burn, flying, and
-// (lanes) a loop being studied and robots flying.
+// (lanes) a loop being studied and robots flying. With ?x=trips: planning by arrival, and a fleet of 20.
 import { chromium } from 'playwright-core';
 import fs from 'fs';
 import path from 'path';
@@ -47,6 +47,37 @@ const measure = async (label, ms, during) => {
   results.push(row);
   console.log(`${label.padEnd(24)} ${String(row.fps).padStart(3)} fps  median ${row.median} ms  p95 ${row.p95}  max ${row.max}  pred ${row.predMs} ms / ${row.predSteps} steps  [ships ${row.ships} pilot ${row.pilot} sel ${row.selected}${row.aiming ? ' aiming' : ''}, path ${row.pathSamples} samples, restarts ${row.restarts}]`);
 };
+
+if (await page.evaluate(() => window.app.settings.rules.trips)) {
+  await trips();
+  console.log('JSON ' + JSON.stringify({ rate, results }));
+  await browser.close();
+  process.exit(0);
+}
+
+/** ?x=trips: planning by arrival, then a big fleet at work. */
+async function trips() {
+  const plan = (to) => page.evaluate((to) => { const a = window.app; a.load(); a.startDraft(a.game.pilot); a.editDraft((d) => { d.target = to; }); window.asked = performance.now(); }, to);
+  const took = async (what, f) => console.log(`   ${what}: ${Math.round(await (await page.waitForFunction(f)).jsonValue())} ms`);
+  await plan(1005);
+  await took('a trip to launch', () => window.app.draftReady && performance.now() - window.asked);
+  await took('every arrival worked out', () => window.app.desk.done && performance.now() - window.asked);
+  await plan(1003);
+  await measure('looking for trips', 2000);
+  await page.waitForFunction(() => window.app.desk.done);
+  await measure('sliding the arrival', 3000, () => page.evaluate(() => new Promise((r) => { const t0 = performance.now(), f = () => { const t = performance.now() - t0; window.app.desk.setArrival(40 + 25 * Math.sin(t / 400)); if (t < 3000) requestAnimationFrame(f); else r(); }; f(); })));
+  await page.keyboard.press('Escape');
+  // The player's part of opening two rocks, played as fast as it goes; then their fleet, grown.
+  for (const to of [1005, 1007]) for (const go of [to, 3]) {
+    await page.evaluate((go) => { const a = window.app; a.startDraft(a.game.pilot); a.editDraft((d) => { d.target = go; }); }, go);
+    await page.waitForFunction(() => window.app.draftReady);
+    await page.evaluate((go) => { const a = window.app; a.commitDraft(); a.session.advance(240); for (let n = 0; n < 14400 && a.world.body(a.game.pilot)?.attach?.host !== go; n++) a.session.advance(1); a.session.advance(720); }, go);
+  }
+  await page.waitForFunction(() => { const a = window.app; for (let n = 0; n < 1200 && a.game.ships.length < 20; n++) a.session.advance(1); return a.game.ships.length >= 20; }, null, { timeout: 120000 });
+  await measure('a fleet of 20', 4000);
+  await page.evaluate(() => { window.app.speedIdx = 4; });
+  await measure('a fleet of 20, 4x clock', 4000);
+}
 
 if (await page.evaluate(() => window.app.settings.lab?.editor === 'draft')) {
   await experiments();

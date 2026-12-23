@@ -98,6 +98,8 @@ export type Input =
   | { kind: 'spawn'; step: number; body: Body }
   /** Sets a ship's fuel (refuelling is a game rule; it goes through the engine so replay sees it). */
   | { kind: 'fuel'; ship: number; step: number; fuel: number }
+  /** A docked ship rides round its host to face `ang` (world angle), as far out as it was. Nothing in flight. */
+  | { kind: 'pad'; ship: number; step: number; ang: number }
   /** Builds (or removes) a base on any body. */
   | { kind: 'base'; body: number; step: number; on: boolean };
 
@@ -357,6 +359,7 @@ export class World {
         if (!spawned) throw new SimError(`unknown body ${input.ship}`);
       } else if (this.bodies[i].kind !== Kind.Ship) throw new SimError(`${input.ship} is not a ship`);
     }
+    if (input.kind === 'pad' && !Number.isFinite(input.ang)) throw new SimError('bad pad');
     if (input.kind === 'impulse' && !(Number.isFinite(input.dvx) && Number.isFinite(input.dvy))) throw new SimError('non-finite impulse');
     if (input.kind === 'burn' && !(Number.isFinite(input.dx) && Number.isFinite(input.dy) && Number.isFinite(input.dv) && input.accel > 0)) throw new SimError('bad burn');
     let at = this.pending.length;
@@ -439,6 +442,14 @@ export class World {
         s.fuel = inp.fuel;
         continue;
       }
+      if (inp.kind === 'pad') {
+        const at = s.attach, host = at ? this.body(at.host) : undefined;
+        if (!at || !host || at.mode !== AttachMode.Dock) continue;
+        const d = Math.hypot(at.ox, at.oy);
+        at.ox = Math.cos(inp.ang) * d; at.oy = Math.sin(inp.ang) * d;
+        s.x = host.x + at.ox; s.y = host.y + at.oy;
+        continue;
+      }
       if (s.attach && s.attach.mode === AttachMode.Crash) {
         events.push({ step: this.step, type: 'inputDiscarded', ship: s.id });
         continue;
@@ -459,7 +470,16 @@ export class World {
         // off a heavy planet), the rest burns at the cap.
         let rem = inp.dv;
         const host = s.attach ? this.body(s.attach.host) : undefined;
-        if (host && host.base && this.config.launchImpulse > 0) {
+        if (host && host.base && this.config.launchFree > 0) {
+          const free = Math.min(rem, this.config.launchFree);
+          const push = free + (rem > free ? this.spend(s, rem - free, events) : 0);
+          rem = 0;
+          if (push > 0) {
+            this.launchIfDocked(s, events, inp.dx, inp.dy);
+            s.vx = s.vx + inp.dx * push;
+            s.vy = s.vy + inp.dy * push;
+          }
+        } else if (host && host.base && this.config.launchImpulse > 0) {
           const first = Math.min(rem, this.config.launchImpulse);
           const got = this.spend(s, first, events);
           if (got > 0) {

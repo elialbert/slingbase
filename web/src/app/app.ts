@@ -14,6 +14,7 @@ import { AttachMode, Kind, type Body, type Input, type SimEvent } from '../sim/w
 import { Trails } from './trails';
 import { thrustCurve, type Settings } from './tuning';
 import { findTethers, missTo, type Tether } from './tether';
+import { TripDesk } from './tripdesk';
 import { burnDrag, burnSteps, dragBurn, draftFlaw, draftInputs, draftMoves, keepApart, pickStep, type Burn, type Draft, type Flaw } from './draft';
 import { snapGen, type Snap } from './snap';
 import { findCrossings, findGhosts, makeRibbon, pathAt, ribbonHalfWidth, secFrom, verdictShows, type Crossing, type Ghost, type Ribbon } from './shift';
@@ -141,6 +142,8 @@ export class App {
   /** realTime of the draft's last change. */
   draftAt = 0;
   draftFlaw: Flaw | null = null;
+  /** Trips by time (Rules.trips): finds the draft's burn from its target and arrival. */
+  readonly desk = new TripDesk(this);
   /** The draft's path without its later burn, to slide that burn along. */
   draftBase: Prediction | null = null;
   private draftBaseFollow = new Follower();
@@ -687,6 +690,13 @@ export class App {
       if (i.step <= now) d.burn = v;
       else { d.node = { ...v, at: i.step - now }; d.sel = 'node'; }
     }
+    if (TripDesk.on(this)) {
+      // The desk draws up the burns; a robot on a rock most likely wants to go home.
+      d.burn = { x: 0, y: 0 }; d.node = null; d.sel = 'burn';
+      const home = this.game.markets[0]?.body ?? -1;
+      if (b.attach) d.target = b.attach.host !== home ? home : -1;
+      this.desk.touched = false; this.desk.leaveNow = false; this.desk.arr = -1;
+    }
     d.target0 = d.target;
     this.selected = ship;
     this.draft = d;
@@ -768,6 +778,7 @@ export class App {
     const now = this.world.step, b = this.world.body(d.ship);
     if (this.checkpoint && this.checkpoint.step > now) this.checkpoint = null;
     if (b?.attach && this.rules.market(this.game, b.attach.host) && !d.hadCourse) this.checkpoint = this.session.checkpoint();
+    if (d.load) this.session.commitAction({ kind: 'load', ship: d.ship, load: d.load });
     this.session.commitAction({ kind: 'course', ship: d.ship, inputs: draftInputs(this.t, d) });
     this.closeDraft();
     return true;
@@ -1182,6 +1193,8 @@ export class App {
    * when it is this very version's.
    */
   private predictDraft(d: Draft, more: () => boolean): number {
+    const desk = TripDesk.on(this) ? this.desk : null;
+    if (desk) { const until = performance.now() + this.aimBudget() * 0.5; desk.work(() => performance.now() < until); }
     const T = this.t, A = this.settings.arcade;
     const world = this.world, ship = d.ship;
     let horizon = this.horizonFor(ship, d.burn.x, d.burn.y);
@@ -1204,7 +1217,9 @@ export class App {
       if (d.target >= 0) track.push(d.target);
       const home = this.homeOf(ship);
       if (home >= 0 && home !== d.target) track.push(home);
-      return new Forecast(world, [...known(), ...extra], every, track, all, ship);
+      // Pumped out (or in) to its load before it goes.
+      const load: Input[] = d.load ? [{ kind: 'fuel', ship, step: d.baseStep + d.wait, fuel: d.load }] : [];
+      return new Forecast(world, [...known(), ...load, ...extra], every, track, all, ship);
     };
     const every = Math.max(1, Math.round(T.sampleEvery));
     this.aimPred = this.aimFollow.update(world, key, horizon, () => make(draftInputs(T, d), every), more, true, true);
@@ -1221,6 +1236,8 @@ export class App {
     const burning = world.burns.some((u) => u.ship === ship && u.brake === undefined);
     if (whole) this.draftFlaw = draftFlaw(d, this.aimPred!.events, burning, this.aimFollow.forecast!.head);
     this.draftReady = whole && !this.draftFlaw && draftMoves(d, !!world.body(ship)?.attach);
+    // A trip is launched only as one that gets there, and home again.
+    if (desk && this.draftReady) this.draftReady = !desk.why() && this.aimReadouts.some((r) => r.kind === 'dock' && r.body === d.target);
     if (d.node) {
       const p = this.draftBaseFollow.update(world, `${base}:${d.burn.x}:${d.burn.y}:${d.target}`, horizon, () => make(draftInputs(T, d, false), every), more, true, true);
       steps += this.draftBaseFollow.lastSteps;

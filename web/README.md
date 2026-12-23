@@ -86,7 +86,7 @@ stays bare and a changed one is a preset. **Presets** copies the link or JSON an
 
 ## Route experiments
 
-Six presets in the panel's **Experiments** folder, or `?x=draft|sortie|node|risk|lanes` in the address. The bare
+Seven presets in the panel's **Experiments** folder, or `?x=draft|sortie|node|risk|lanes|trips` in the address. The bare
 page is the arcade. What each is for, what was measured and what to look for on a phone:
 [play log](../docs/web-gameplay-play-log.md). The panel's **Try** folder has their switches.
 
@@ -123,6 +123,8 @@ src/game/
   rules.ts       logistics rules (Game.preStep/postStep): mining, markets and cash, routes, autopilot, puzzles
   course.ts      a player's plan as one logged action: target, burn now, burn later
   sortie.ts      what a trip from home to home used and banked
+  trips.ts         the burn for being somewhere at a given moment, checked against the engine (rules.trips)
+  fleet.ts         robots' runs under rules.trips: a trip like the player's, found afresh each time
   lanevariants.ts  which taught lanes are kept, and how much ore fits beside a loop's fuel
   session.ts     timeline: input log + snapshots → rewind, undo, replay (bit-identical)
   scenarios.ts   Phase 1 system, System v2, logistics levels, puzzles
@@ -143,7 +145,8 @@ scripts/       headless tools: shot.mjs/drive.mjs (headless Chrome screenshots a
                loop.ts (plays the whole logistics loop), solve*.ts / puzzle.ts (transfer and medal search),
                bench.ts (engine and planner costs), fps.mjs (throttled-Chrome frame rate),
                route-probe.ts (routes and their fuel in the lab), edit-check.mjs (drives the draft editor in Chrome),
-               edit-monkey.mjs (random touches at it: is the player ever stuck?)
+               edit-monkey.mjs (random touches at it: is the player ever stuck? PRESETS=trips for that one),
+               trips-check.mjs (plays ?x=trips in Chrome), fleet-run.ts (its fleet without a screen, minute by minute)
 test/          vitest: engine contract, System v2, session determinism, full loop
 ```
 
