@@ -1,10 +1,10 @@
 ---
 id: 0029
 title: The endgame in the scene: the builder, its chip and road, panels growing into rings
-owner:
+owner: slingbase-0029 worker (opus) (coordinator t18f)
 depends-on: 0028
 model: opus
-branch:
+branch: task/0029-endgame-scene
 ---
 
 # 0029: The endgame, drawn and played
