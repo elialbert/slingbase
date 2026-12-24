@@ -97,6 +97,10 @@ public struct Probe: Equatable, Sendable {
     public func reach(_ c: CyclerConfig) -> Double {
         c.skimRadius * (heavy ? Cycler.heavyReach : 1) * (isAttuned(c) ? c.attuneReach : 1)
     }
+    /// Does its hold take ore of this grade now? (A full one only trades up.) A seed takes none.
+    public func takes(grade: Double, _ c: CyclerConfig) -> Bool {
+        seed == nil && Hold(cargo: cargo, worth: worth, capacity: hold(c)).takes(grade: grade)
+    }
     /// Thrust of its nudges, u/s².
     public var acceleration: Double { heavy ? Cycler.heavyAccel : Cycler.nudgeAccel }
 }
