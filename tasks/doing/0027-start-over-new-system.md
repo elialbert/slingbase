@@ -1,10 +1,10 @@
 ---
 id: 0027
 title: Start over: a way to restart, and every new game has its own solar system
-owner:
+owner: slingbase-0027 worker (opus) (coordinator t18f)
 depends-on: 0026
 model: opus
-branch:
+branch: task/0027-start-over-new-system
 ---
 
 # 0027: Start over, in a new system
