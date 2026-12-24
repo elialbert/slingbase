@@ -287,7 +287,8 @@ final class CyclerScene: SKScene, CyclerHands {
     func callOff() {
         pill.cancel()
         game.cancelPull()
-        game.restorePick(touch.before)
+        // (a finger on the pill picked nothing by landing; a seed it unfolded is gone, and its station is in hand)
+        if !touch.onPill { game.restorePick(touch.before) }
     }
 
     func tap(at point: Vec2) -> Bool {
