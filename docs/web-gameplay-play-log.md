@@ -99,6 +99,32 @@ the first trip takes 0.7 s, and 3 s slowed 4×, with stutter (23 fps) while it l
 
 Not in it yet: stations at Lagrange points, and a reward for changing a trip at the last minute.
 
+## Two toys: cyclers, and flying it (`?x=cycler`, `?x=breathe`)
+
+Built from [toy-cycler-skimming.md](toy-cycler-skimming.md) and [toy-orbit-breathing.md](toy-orbit-breathing.md).
+Changed from the specs, each for a measured reason (`scripts/cycler-probe.ts`, `scripts/breathe-probe.ts`; five game minutes a flight):
+
+| Spec | Found | Built |
+| --- | --- | --- |
+| planets of 4,500 to 18,000 | cycler: 98 in 100 launches lost in 5 min, almost nothing brought home. breathe: a ship left alone lasts about 30 s | Tide 1 (a net, not a well), Dune 2,000, Atlas 6,000, Ember 500. Cycler: 6 in 10 random launches still fly after 5 min, 10 of 12 aimed ones. Breathe: most last all 5 min |
+| planets solid at their drawn size | on a flat plane every loop home runs into Tide | only the core is solid; you pass over the rest |
+| belt outside Tide only | throws inward met no ore | a second, small belt at 112 to 130 |
+| launch up to 22 | the system is left at 16.8; 5 already reaches Dune | up to 14 |
+| preview 75 s, aura 42, first slot at 150 | a 3:2 loop comes home at 77 s | 90 s, 50, 70 |
+| motes 24 to 36 a stream, in long arcs, 1.6 s flow | riding along met one every 6 s, so only crashing through backwards made a flow | arcs of 120 units, 2.2 s |
+| thrust 22 u/s² | two thirds of a second of it leaves the system | 14 |
+| inputs through `Session`, scenarios in `scenarios.ts` | both are built round docking, lanes and drafts | a small session of their own, same contract |
+| rocks of mass 0.05 | a probe would crash into what it should brush past | rocks ride closed-form tracks and pull on nothing |
+| double tap a probe: follow it, and also retire it | one gesture, two meanings | double tap follows, holding still 1.3 s retires |
+| a pull starts on the probe; a tap shows its road for 6 s | played on a phone: hard to pick, hard to control. Small moving targets, a thumb over what it steers, and a picture stretched past the visible screen (100vh) | picking lasts; a pull anywhere steers what is picked; the probe nearest the finger always wins, from further off and allowing for a late thumb (a row of probes along the bottom was tried and taken out: touching the probe itself has to work); the canvas is the visible size |
+
+Not built: comet clusters (rocks regrow instead), shepherding asteroids, the fly-then-lock hybrid.
+
+A comfort for tuning by hand: aiming pays about double (112 worth in 5 min against about 65 for a random throw).
+
+Frame rate (`RATE=4 node scripts/fps.mjs "http://localhost:5173/?x=…"`, 390×844 at 2×, CPU slowed 4×): 60 fps, p95 at
+most 16.8 ms, with 10 probes and the finger moving, and thrusting beside Dune. A real phone is not measured.
+
 ## Performance
 
 `RATE=4 node scripts/fps.mjs` (CPU slowed 4×, headless Chrome, 390×844): 60 fps, median 16.7 ms, p95 at most
@@ -118,3 +144,7 @@ Fill in under each as played.
 5. **lanes**: do you notice the fleet doing better after teaching a better loop?
 6. **trips**: is choosing when to arrive a real choice, or is the suggested trip always good enough? Is directing
    the fleet fun once there are ten robots? Too fast, too slow?
+7. **cycler**: the five questions in its spec, §6. Also: is a weightless Tide missed? Is the pull the right way round
+   (`slingshotDrag`)?
+8. **breathe**: the five in its spec, §6. Also: joystick or osmos? Is 14 too strong for a short push? Does the camera
+   moving by itself help or get in the way?

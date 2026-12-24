@@ -98,6 +98,25 @@ under it, by a house, the least any trip so far took home from there (orange: mo
 Tapping a fleet robot only looks at it, and planning for it changes nothing: a launch is what takes it over.
 Keys: E plan, arrows burn (Shift: ×10), T target, N later burn, [ ] slide it, Delete remove it, Enter launch, Esc cancel, R retry.
 
+## The two toys
+
+Pages of their own, with none of the arcade's rules: `?x=cycler` ([spec](../docs/toy-cycler-skimming.md)) and
+`?x=breathe` ([spec](../docs/toy-orbit-breathing.md)). What was changed from the specs and what to ask on the phone:
+[play log](../docs/web-gameplay-play-log.md). Nothing on screen says what to do; this is all there is:
+
+| | cycler | breathe |
+| --- | --- | --- |
+| one finger | pull back from the blue planet: fling a probe; from a probe: bend its orbit; elsewhere: the same for whatever is picked, or pan with nothing picked | drag anywhere: thrust that way |
+| call it off | back to where the pull began, or a second finger | lift |
+| hold still | on a probe, 1.3 s: let it go | (osmos: thrust away from the finger) |
+| tap | a probe or home: pick it (its road stays up); empty space: pick nothing | |
+| double tap | follow a planet or probe; empty space: back to the star | the same, and the camera frames itself again |
+| two fingers | pinch, pan | pinch, pan |
+| three fingers, or G | tuning panel (M: sound) | the same (O: joystick / osmos) |
+
+Changed knobs go in the address (`&t=`). `node scripts/toys-check.mjs` plays both in Chrome;
+`npx tsx scripts/cycler-probe.ts` and `breathe-probe.ts` fly hundreds of launches without a screen, for tuning masses.
+
 ## Performance
 
 See `../docs/performance-plan.md` for what was done and the numbers.
@@ -128,7 +147,8 @@ src/game/
   lanevariants.ts  which taught lanes are kept, and how much ore fits beside a loop's fuel
   session.ts     timeline: input log + snapshots → rewind, undo, replay (bit-identical)
   scenarios.ts   Phase 1 system, System v2, logistics levels, puzzles
-src/main.ts    the page: wires app, renderer, gestures, sound, panel
+src/boot.ts    picks the page: a toy, or main.ts
+src/main.ts    the arcade's page: wires app, renderer, gestures, sound, panel
 src/app/       browser shell: canvas renderer, gestures, panel, WebAudio
   arcadeplay.ts  the player's robot: take-overs, crashes, write-offs, the last-robot rebuild
   arcadetuning.ts the game's default settings and ARCADE_APP knobs
@@ -141,6 +161,13 @@ src/app/       browser shell: canvas renderer, gestures, panel, WebAudio
   shift.ts       the shift view's pure parts: time→colour ramp, closed-form rail positions, ribbon, ghosts, verdict gating
   follow.ts      keeps a preview following the world; runner.ts + forecastworker.ts fill new ones in a worker
   perfhud.ts     the perf overlay
+The toys:
+  sim/osculating.ts    the orbit a body is on right now, closed form
+  game/toysystem.ts    planets on rails, closed-form tracks, and a small session: logged inputs → bit-identical replay
+  game/cycler.ts, game/breathe.ts            their rules, above World.step
+  app/toyshell.ts      canvas, camera, fingers, clock, panel; toyaim.ts: thumb → push
+  app/cyclertoy.ts, app/breathetoy.ts        what a touch means; cyclerrender.ts, breatherender.ts: the pictures
+  app/particles.ts, app/toydraw.ts, app/toysound.ts    sparks and glow, sky and planets and trails, sound
 scripts/       headless tools: shot.mjs/drive.mjs (headless Chrome screenshots and UI scripts),
                loop.ts (plays the whole logistics loop), solve*.ts / puzzle.ts (transfer and medal search),
                bench.ts (engine and planner costs), fps.mjs (throttled-Chrome frame rate),

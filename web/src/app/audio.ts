@@ -62,7 +62,7 @@ export class Sound {
     this.burnGain.gain.setTargetAtTime(Math.min(0.35, level * 0.25), this.ctx.currentTime, 0.04);
   }
 
-  private tone(freq: number, dur: number, type: OscillatorType = 'sine', vol = 0.2, delay = 0, slide = 0) {
+  protected tone(freq: number, dur: number, type: OscillatorType = 'sine', vol = 0.2, delay = 0, slide = 0) {
     const ctx = this.ctx;
     if (!ctx || !this.master) return;
     const t = ctx.currentTime + delay;
@@ -78,7 +78,7 @@ export class Sound {
     o.start(t); o.stop(t + dur + 0.05);
   }
 
-  private hiss(dur: number, f0: number, f1: number, vol = 0.3, delay = 0) {
+  protected hiss(dur: number, f0: number, f1: number, vol = 0.3, delay = 0) {
     const ctx = this.ctx;
     if (!ctx || !this.master || !this.noise) return;
     const t = ctx.currentTime + delay;
@@ -110,6 +110,6 @@ export class Sound {
   beep(n: number) { this.tone(600 + n * 40, 0.06, 'sine', 0.05); }
 }
 
-function buzz(p: number | number[]) {
+export function buzz(p: number | number[]) {
   try { navigator.vibrate?.(p); } catch { /* not supported */ }
 }

@@ -132,6 +132,9 @@ export function arcadeLayout({ gui, s, live, restartOn, changed, restart, preset
     mark();
   }
 
+  // The two toys are pages of their own (boot.ts).
+  for (const [x, label] of [['cycler', 'toy: cyclers that never stop'], ['breathe', 'toy: fly it, orbit breathing']]) ex.add({ go: () => { location.search = `?x=${x}`; } }, 'go').name(label);
+
   // Things to try inside an experiment. ↺ restarts.
   const tr = gui.addFolder('Try');
   restartOn(tr, s, 'scenario', { 'small lab': 'lab', 'the works': 'works', 'whole arcade': 'arcade' }).name('↺ system');

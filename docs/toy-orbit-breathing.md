@@ -10,6 +10,8 @@
 > "developing genuine physical intuition"), §4 ("resemble manipulating a
 > physical object rather than issuing a command through a menu"), and §13
 > ("Make the toy before making the game").
+>
+> **Built** as `?x=breathe`. Where it differs from this page, and why: [play log](web-gameplay-play-log.md#two-toys-cyclers-and-flying-it-xcycler-xbreathe).
 
 ---
 

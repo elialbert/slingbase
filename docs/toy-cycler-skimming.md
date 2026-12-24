@@ -8,6 +8,8 @@
 > pleasure of a continuously operating physical simulation"), §5 ("the simulation
 > itself is the artwork"), §6 ("looking into an aquarium or watching an elaborate
 > mechanical clock"), and §13 ("Make the toy before making the game").
+>
+> **Built** as `?x=cycler`. Where it differs from this page, and why: [play log](web-gameplay-play-log.md#two-toys-cyclers-and-flying-it-xcycler-xbreathe).
 
 ---
 
