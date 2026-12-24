@@ -21,6 +21,12 @@ final class CyclerScene: SKScene, CyclerHands {
     let game: CyclerGame
     /// Every event of the game, once, as it is lit. For sound and touch.
     var onEvent: ((CyclerEvent) -> Void)?
+    /// Once a frame, with its real seconds (clamped), after it is drawn; and
+    /// as fingers land. For sound and touch.
+    var onFrame: ((Double) -> Void)?
+    var onTouch: (() -> Void)?
+    /// A finger is on one of the pill's buttons.
+    var isOnPillButton: Bool { pill.press?.button != nil }
 
     private(set) var frameCamera = FrameCamera(frame: Cycler.star, camera: Camera(scale: 1))
     /// Zoom limits, points per world unit.
@@ -271,7 +277,10 @@ final class CyclerScene: SKScene, CyclerHands {
         }
     }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { each(touches) { fingers.down($0, at: $1, time: $2) } }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        onTouch?()
+        each(touches) { fingers.down($0, at: $1, time: $2) }
+    }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { each(touches) { id, at, _ in fingers.move(id, to: at) } }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { each(touches) { fingers.up($0, at: $1, time: $2) } }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { each(touches) { fingers.up($0, at: $1, time: $2, cancelled: true) } }
@@ -430,6 +439,7 @@ final class CyclerScene: SKScene, CyclerHands {
         frameCamera.advance(to: game.time)
         project()
         draw(played: played)
+        onFrame?(real)
 
         #if DEBUG
         demo.frame(self)
