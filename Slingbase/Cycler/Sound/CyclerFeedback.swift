@@ -110,6 +110,8 @@ final class CyclerFeedback {
 
         // A second or third pass home lighting up on the road.
         if game.aim?.serial != aim { (aim, beads) = (game.aim?.serial, 0) }
+        // (no road asked for, as in the dead zone: what comes next is new again)
+        if game.aim?.want == nil { beads = 0 }
         guard let shown = game.aim?.shown, shown.serial != road else { return }
         road = shown.serial
         let count = shown.crashes ? 0 : shown.reading.returns.count

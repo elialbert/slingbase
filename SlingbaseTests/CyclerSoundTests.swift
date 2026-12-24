@@ -106,6 +106,33 @@ struct CyclerSoundTests {
         #expect(cues.count { if case .fling = $0 { true } else { false } } == 1)
     }
 
+    /// A road with passes home lights its beads again each time it comes back after going away.
+    @Test func theResonanceSoundsAgainWhenTheRoadComesBack() async throws {
+        var p = CyclerPlayer()
+        let feedback = CyclerFeedback(speaker: CyclerSpeaker(), haptics: CyclerHaptics(), sound: Heard().sound())
+        feedback.attach(to: p.scene)
+        var rang = 0
+        feedback.onCue = { if case .resonance = $0 { rang += 1 } }
+        p.scene.onTouch?()
+        p.frames(20)
+        // (a throw that comes home five times)
+        let pull = Vec2(30.6, 25.7)
+        try await p.aim(pull)
+        p.frames(1, every: 0)
+        #expect(rang == 1)
+
+        // Back to where the pull began: no road. Then the same pull again.
+        let finger = try #require(p.game.aim?.finger)
+        p.move(finger - pull)
+        p.frames(1, every: 0)
+        #expect(p.game.aim?.shown == nil)
+        p.move(finger)
+        let game = p.game
+        try await p.wait("no road again") { game.aim?.shown != nil }
+        p.frames(1, every: 0)
+        #expect(rang == 2)
+    }
+
     @Test func nothingSoundsBeforeTheFirstTouch() {
         var p = CyclerPlayer()
         let heard = Heard()

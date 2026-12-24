@@ -75,9 +75,12 @@ final class CyclerSynth: Sendable {
         }
     }
 
+    #if DEBUG
+    /// Tests only: nothing in the app may make the render thread wait for `bank`.
     /// Voices sounding or waiting to.
     var activeVoices: Int { bank.withLock { $0.active } }
     var padLevel: Double { bank.withLock { $0.padGain } }
+    #endif
 }
 
 /// A two-pole filter that stays true however its cutoff moves (Simper's SVF).
@@ -193,11 +196,12 @@ private struct VoiceBank {
     static let master = 0.5
     /// The ambient bed: three low saws (Hz, level) through a low-pass that drifts.
     private static let bedLevel = 0.05, bedFadeSeconds = 1.5
-    /// The pad's four voices: D major high up (Hz, how fast each wavers).
-    private static let padHz = [587.33, 880, 1479.98, 1174.66], padWaver = [0.13, 0.19, 0.11, 0.07]
     static let padEaseSeconds = 0.8
 
     var voices = [Voice](repeating: Voice(), count: CyclerSynth.voices)
+    /// The pad's four voices: D major high up (Hz, how fast each wavers). Held here, not
+    /// as statics, which would be made on the render thread when first read.
+    private let padHz = [587.33, 880, 1479.98, 1174.66], padWaver = [0.13, 0.19, 0.11, 0.07]
     var padTarget = 0.0
     private(set) var padGain = 0.0
     private var seed: UInt32 = 0x9E37_79B9
@@ -257,8 +261,8 @@ private struct VoiceBank {
                 for k in 0..<4 {
                     let n = Double(k), depth = 0.3 / (1 + n)
                     pad += sin(2 * .pi * padPhase[k]) * (0.5 / (1 + n) + depth * sin(2 * .pi * waverPhase[k]))
-                    padPhase[k] = (padPhase[k] + Self.padHz[k] * (1 + 0.002 * (n - 1.5)) / rate).truncatingRemainder(dividingBy: 1)
-                    waverPhase[k] = (waverPhase[k] + Self.padWaver[k] / rate).truncatingRemainder(dividingBy: 1)
+                    padPhase[k] = (padPhase[k] + padHz[k] * (1 + 0.002 * (n - 1.5)) / rate).truncatingRemainder(dividingBy: 1)
+                    waverPhase[k] = (waverPhase[k] + padWaver[k] / rate).truncatingRemainder(dividingBy: 1)
                 }
                 mix += pad * padGain
             }
