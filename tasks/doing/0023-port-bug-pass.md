@@ -1,10 +1,10 @@
 ---
 id: 0023
 title: Cycler port bug pass: read the port, find the bugs, fix them
-owner:
+owner: slingbase-0023 worker (opus) (coordinator t18f)
 depends-on: 0022
 model: opus
-branch:
+branch: task/0023-port-bug-pass
 ---
 
 # 0023: Cycler port bug pass
