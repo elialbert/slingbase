@@ -103,7 +103,8 @@ export class Panel {
   saveUrl() {
     const q = encodeSettings(this.app.settings, this.defaults(this.app.settings.lab?.preset));
     const keep = location.search.slice(1).split('&').filter((x) => x && !/^[psx](=|$)/.test(x));
-    if (q) keep.push(`p=${q}`);
+    // The bare page is the cycler game (boot.ts): this one says which it is.
+    keep.push(q ? `p=${q}` : 'x=arcade');
     history.replaceState(null, '', `${location.pathname}${keep.length ? `?${keep.join('&')}` : ''}${location.hash}`);
   }
 
@@ -132,8 +133,8 @@ export function arcadeLayout({ gui, s, live, restartOn, changed, restart, preset
     mark();
   }
 
-  // The two toys are pages of their own (boot.ts).
-  for (const [x, label] of [['cycler', 'toy: cyclers that never stop'], ['breathe', 'toy: fly it, orbit breathing']]) ex.add({ go: () => { location.search = `?x=${x}`; } }, 'go').name(label);
+  // The game itself is a page of its own (boot.ts).
+  ex.add({ go: () => { location.search = ''; } }, 'go').name('→ cycler (the game)');
 
   // Things to try inside an experiment. ↺ restarts.
   const tr = gui.addFolder('Try');

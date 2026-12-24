@@ -63,7 +63,7 @@ export class CyclerToy {
       if (id < 0) { const r = this.session.state.rocks[-id - 1]; if (!r) return false; trackAt(r, this.now, this.dt, out); return true; }
       return this.place(id, out);
     });
-    shell.panel('cycler', 'Cycler tuning', this.cfg, cyclerConfig(), {
+    shell.panel('Cycler tuning', this.cfg, cyclerConfig(), {
       Skimming: [['skimRadius', 8, 50, 1], ['skimRate', 2, 60, 1], ['skimPace', 15, 120, 1], ['cargoCap', 10, 120, 5], ['renewal', ['slow-regen', 'finite']], ['regenRate', 0, 2, 0.05]],
       Home: [['deliveryRadius', 20, 90, 1], ['beamRate', 5, 120, 5], ['rechargeRate', 2, 60, 1], ['slotGoal', 20, 400, 10], ['slotGrow', 1, 2, 0.05], ['startProbes', 1, 10, 1], ['maxProbes', 3, 16, 1]],
       Throwing: [['slingshotDrag'], ['maxLaunchDv', 6, 24, 0.5], ['maxNudgeDv', 2, 20, 0.5], ['probeTank', 5, 60, 1], ['slingshotCharge', 0, 12, 1], ['previewSec', 30, 150, 5]],

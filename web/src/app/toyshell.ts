@@ -1,5 +1,5 @@
-// The page around a toy: canvas and pixel ratio, camera, fingers, clock and the tuning panel. The toys
-// (cyclertoy.ts, breathetoy.ts) say what a touch means and what to draw.
+// The page around a toy: canvas and pixel ratio, camera, fingers, clock and the tuning panel. The
+// toy (cyclertoy.ts) says what a touch means and what to draw.
 
 import GUI from 'lil-gui';
 import { trackAt } from '../game/toysystem';
@@ -258,10 +258,10 @@ export class ToyShell {
   togglePanel() { if (this.gui._hidden) { this.gui.show(); this.gui.open(); } else this.gui.hide(); }
 
   /**
-   * The hidden tuning panel (G, or three fingers): every knob live, kept in the address as `?x=…&t=…` when it
+   * The hidden tuning panel (G, or three fingers): every knob live, kept in the address as `?t=…` when it
    * differs from the default.
    */
-  panel<C extends object>(name: string, title: string, cfg: C, defaults: C, folders: Record<string, Knob<C>[]>, restart: () => void) {
+  panel<C extends object>(title: string, cfg: C, defaults: C, folders: Record<string, Knob<C>[]>, restart: () => void) {
     const gui = (this.gui = new GUI({ title, width: 320 }));
     gui.domElement.id = 'gui';
     gui.domElement.classList.add('arcade');
@@ -269,9 +269,9 @@ export class ToyShell {
       const diff: Partial<C> = {};
       for (const k in defaults) if (cfg[k] !== defaults[k]) diff[k] = cfg[k];
       const q = new URLSearchParams(location.search);
-      q.set('x', name);
+      q.delete('x');
       if (Object.keys(diff).length) q.set('t', JSON.stringify(diff)); else q.delete('t');
-      history.replaceState(null, '', `?${q}`);
+      history.replaceState(null, '', `${location.pathname}${q.size ? `?${q}` : ''}`);
     };
     for (const [folder, knobs] of Object.entries(folders)) {
       const f = gui.addFolder(folder);
@@ -283,9 +283,7 @@ export class ToyShell {
     }
     gui.add({ restart }, 'restart').name('↺ restart');
     gui.add({ go: () => { Object.assign(cfg, defaults); save(); gui.controllersRecursive().forEach((c) => c.updateDisplay()); } }, 'go').name('defaults');
-    const other = name === 'cycler' ? 'breathe' : 'cycler';
-    gui.add({ go: () => { location.search = `?x=${other}`; } }, 'go').name(`→ ${other}`);
-    gui.add({ go: () => { location.search = ''; } }, 'go').name('→ arcade');
+    gui.add({ go: () => { location.search = '?x=arcade'; } }, 'go').name('→ old arcade');
     gui.hide();
   }
 }
