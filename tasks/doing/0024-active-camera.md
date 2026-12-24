@@ -1,10 +1,10 @@
 ---
 id: 0024
 title: Active camera: the view follows the paths, so the hand is free
-owner:
+owner: slingbase-0024 worker (opus) (coordinator t18f)
 depends-on: 0022
 model: opus
-branch:
+branch: task/0024-active-camera
 ---
 
 # 0024: Active camera
