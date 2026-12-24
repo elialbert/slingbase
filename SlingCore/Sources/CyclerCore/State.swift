@@ -245,6 +245,9 @@ public struct CyclerState: Equatable, Sendable {
     /// Is there a planet left for the builder?
     public var hasPlanetToConvert: Bool { system.slingers.contains { rings[$0.id] == nil } }
 
+    /// Is it time for home's own ring? When every other planet's is closed.
+    var isHomeDue: Bool { rings.count == system.planets.count - 1 && rings.allSatisfy { $0.isClosed } }
+
     /// Is the builder at Tide now? From stage 6 there is one, as long as there is a planet left for it.
     public var isBuilderReady: Bool {
         stage >= Cycler.builderStage && builderBack == nil && !probes.contains { $0.isBuilder } && hasPlanetToConvert

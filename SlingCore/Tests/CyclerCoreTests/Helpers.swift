@@ -107,6 +107,8 @@ extension CyclerEvent {
         // (not the web's)
         case .builderReady: "builder"
         case .convert: "convert"
+        case .ringClosed: "ring"
+        case .homeRing: "home"
         }
     }
 }

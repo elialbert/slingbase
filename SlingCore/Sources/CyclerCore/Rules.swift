@@ -189,12 +189,12 @@ enum CyclerRules {
         s.probes[i].worth = hold.worth
     }
 
-    /// Home, or a relay station: beam and recharge while passing.
+    /// Home, a relay station or a panel: beam and recharge while passing.
     private static func visit(
         _ s: inout CyclerState, probe i: Int, body: Body, aura: Double, world: World, tell: Bool, events: inout [CyclerEvent]
     ) {
         let c = s.config, step = world.step, dt = world.config.dt
-        guard let haven = haven(at: body.position, system: s.system, stations: s.stations, aura: aura, born: s.probes[i].born, step: step, config: c, dt: dt)?.haven else {
+        guard let haven = haven(at: body.position, system: s.system, stations: s.stations, rings: s.rings, aura: aura, born: s.probes[i].born, step: step, config: c, dt: dt)?.haven else {
             // Out the other side: a pass that brought something counts toward attuning.
             if s.probes[i].gave > 0 {
                 if s.probes[i].gave >= 1 {
@@ -220,21 +220,26 @@ enum CyclerRules {
             if tell || s.probes[i].cargo == 0 {
                 events.append(.deliver(probe: s.probes[i].id, amount: amount, worth: worth, at: haven))
             }
+            grow(&s, by: worth, step: step, events: &events)
         }
         refuel(&s.probes[i], by: c.rechargeRate * dt, c)
     }
 
     /// Where a probe at `position` can hand over at `step`, if anywhere, and how
     /// far that is: Tide's aura (not just after its launch), else a relay's reach
-    /// (of two, the one unfolded last). `readPath` asks the same of a path.
+    /// (of two, the one unfolded last), else a panel (of which no two are in reach of
+    /// each other: their planets' tracks are far apart). `readPath` asks the same of a path.
     static func haven(
-        at position: Vec2, system: CyclerSystem, stations: [Station], aura: Double, born: Int, step: Int, config c: CyclerConfig, dt: Double
+        at position: Vec2, system: CyclerSystem, stations: [Station], rings: Rings, aura: Double, born: Int, step: Int, config c: CyclerConfig, dt: Double
     ) -> (haven: Haven, distance: Double)? {
         let home = (position - system.home.rail.state(atStep: step, dt: dt).position).length
         if home < aura { return Double(step - born) * dt > Cycler.launchGrace ? (.tide, home) : nil }
         for station in stations.reversed() where station.kind == .relay {
             let d = (position - station.orbit.position(atStep: Double(step), dt: dt)).length
             if d < c.relayRadius { return (.relay(station.id), d) }
+        }
+        for ring in rings {
+            if let d = ring.distance(to: position, atStep: Double(step), dt: dt) { return (.panel(ring.planet), d) }
         }
         return nil
     }
@@ -267,6 +272,27 @@ enum CyclerRules {
         s.rings.append(Ring(hub, born: step))
         if s.hasPlanetToConvert { s.builderBack = step + steps(Cycler.builderCooldown, dt) }
         events.append(.convert(probe: id, planet: planet, position: position))
+    }
+
+    /// Whatever is handed over, wherever, grows the oldest open ring as well (it is spent on
+    /// nothing: all that worth does, it does besides). What is over when that closes goes to the
+    /// next. When every other planet's is closed, Tide's own begins.
+    private static func grow(_ s: inout CyclerState, by worth: Double, step: Int, events: inout [CyclerEvent]) {
+        var more = worth / Cycler.ringCost
+        while more > 0, let k = s.rings.firstIndex(where: { !$0.isClosed }) {
+            let length = s.rings[k].length, built = s.rings[k].built + more
+            guard built >= length else {
+                s.rings[k].built = built
+                return
+            }
+            s.rings[k].built = length
+            more = built - length
+            events.append(.ringClosed(s.rings[k].planet))
+            if s.isHomeDue {
+                s.rings.append(Ring(s.system.home, born: step))
+                events.append(.homeRing)
+            }
+        }
     }
 
     private static func lightSlots(_ s: inout CyclerState, events: inout [CyclerEvent]) {

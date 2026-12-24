@@ -66,6 +66,8 @@ public enum SkimSource: Equatable, Sendable {
 public enum Haven: Equatable, Sendable {
     case tide
     case relay(StationID)
+    /// What is built of the ring this planet is the hub of (`CyclerState.rings`).
+    case panel(BodyID)
 }
 
 public enum LossReason: Equatable, Sendable {
@@ -101,4 +103,8 @@ public enum CyclerEvent: Equatable, Sendable {
     case builderReady
     /// The builder has touched `planet` and is gone. `position`: where it was.
     case convert(probe: BodyID, planet: BodyID, position: Vec2)
+    /// This planet's ring is all the way round.
+    case ringClosed(BodyID)
+    /// Every other ring is closed, and Tide's own has begun.
+    case homeRing
 }

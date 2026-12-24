@@ -20,7 +20,7 @@ public struct PathReading: Equatable, Sendable {
     public internal(set) var rich: [Bool]
     /// The planet whose slingshot zone each sample is in, if any.
     public internal(set) var sling: [BodyID?]
-    /// Each pass through Tide's aura or a relay's reach, at its nearest.
+    /// Each pass through Tide's aura, a relay's reach or by a panel, at its nearest.
     public internal(set) var returns: [Pass<Haven>] = []
     /// Each gate it threads, at the sample nearest the gate's middle.
     public internal(set) var gates: [Pass<StationID>] = []
@@ -161,7 +161,7 @@ private struct PathReader {
     }
 
     private mutating func comeHome(_ i: Int, _ step: Int, _ position: Vec2, span: Double) {
-        guard let at = CyclerRules.haven(at: position, system: state.system, stations: state.stations, aura: aura, born: probe.born, step: step, config: config, dt: dt) else {
+        guard let at = CyclerRules.haven(at: position, system: state.system, stations: state.stations, rings: state.rings, aura: aura, born: probe.born, step: step, config: config, dt: dt) else {
             endVisit()
             return
         }

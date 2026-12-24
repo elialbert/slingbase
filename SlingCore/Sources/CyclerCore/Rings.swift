@@ -29,6 +29,19 @@ public struct Ring: Equatable, Sendable {
     public var isClosed: Bool { built >= length }
     /// How far the arc reaches to either side of its hub, as an angle: π when it is closed.
     public var halfAngle: Double { isClosed ? .pi : built / (2 * track.radius) }
+
+    /// The angle of its hub from the star at `step` (fractions allowed, for drawing): the middle of the arc.
+    public func hubAngle(atStep step: Double, dt: Double) -> Double { track.phase + track.angularSpeed * (step * dt) }
+
+    /// How far from its track `position` is, if a probe there can hand over to the panel at `step`:
+    /// within `Cycler.panelReach`, and beside what is built.
+    public func distance(to position: Vec2, atStep step: Double, dt: Double) -> Double? {
+        let off = abs(position.length - track.radius)
+        guard off < Cycler.panelReach else { return nil }
+        if isClosed { return off }
+        let along = (atan2(position.y, position.x) - hubAngle(atStep: step, dt: dt)).remainder(dividingBy: 2 * .pi)
+        return abs(along) <= halfAngle ? off : nil
+    }
 }
 
 /// The rings there are, in the order they were begun. (In place, and not in an array: a copy of

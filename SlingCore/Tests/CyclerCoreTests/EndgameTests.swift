@@ -213,6 +213,160 @@ struct EndgameTests {
         #expect(!before.isEmpty && slings(&converted) == before)
     }
 
+    // MARK: Panels
+
+    /// A game at stage 6 with planets converted, the first `closed` of their rings closed.
+    static func ringed(_ system: CyclerSystem = .classic, closed: Int = 0, open: Int = 1) -> CyclerSession {
+        var s = late(system)
+        for (k, planet) in system.slingers.prefix(closed + open).enumerated() {
+            s.state.rings.append(Ring(planet, born: 0))
+            if k < closed { s.state.rings[k].built = s.state.rings[k].length }
+        }
+        return s
+    }
+
+    /// Ore beamed home for `seconds`: a full probe set down beside Tide, going as it goes. (`flown` at Tide's own pace.)
+    static func deliver(_ s: inout CyclerSession, worth: Double, seconds: Double = 1.5) throws {
+        let tide = s.world.body(Cycler.tide)!
+        let id = try s.put(tide.position * 1.12, tide.velocity * 1.05, cargo: 40, worth: worth)
+        s.advance(steps: Int(seconds * 120))
+        try #require(s.state.probe(id)?.cargo == 0)
+        try s.commit(.retire(id))
+        s.advance(steps: 1)
+    }
+
+    @Test func aRingIsAnArcOfItsPlanetsTrackThatTurnsWithIt() throws {
+        let atlas = CyclerSystem.classic.planets[2]
+        var ring = Ring(atlas, born: 7)
+        #expect(ring.planet == atlas.id && ring.born == 7 && ring.built == 40 && !ring.isClosed && abs(ring.length - 2 * .pi * 390) < 1e-9)
+        ring.built = 400
+        for step in [0, 777, 1_000_003] {
+            let hub = atlas.rail.state(atStep: step, dt: dt).position, angle = atan2(hub.y, hub.x)
+            #expect((ring.track.position(atStep: Double(step), dt: dt) - hub).length < 1e-6)
+            func off(_ along: Double, _ out: Double) -> Double? { ring.distance(to: Vec2(angle: angle + along / 390, length: 390 + out), atStep: Double(step), dt: dt) }
+            #expect(try abs(#require(off(0, 0))) < 1e-6 && abs(#require(off(199, 11)) - 11) < 1e-6 && abs(#require(off(-199, -11.9)) - 11.9) < 1e-6)
+            #expect(off(201, 0) == nil && off(-201, 0) == nil && off(0, 12.1) == nil && off(0, -12.1) == nil && off(1200, 0) == nil)
+        }
+        // Closed, there is no gap in it anywhere, nor on the far side.
+        ring.built = ring.length
+        #expect(ring.isClosed && ring.halfAngle == .pi)
+        for k in 0..<1000 { #expect(ring.distance(to: Vec2(angle: Double(k) * 0.01, length: 389), atStep: 5, dt: dt) != nil) }
+    }
+
+    @Test func oreGrowsTheOldestRingAndCarriesOver() throws {
+        // Before there is one, nothing.
+        var s = Self.late()
+        try Self.deliver(&s, worth: 90)
+        #expect(s.state.rings.isEmpty && abs(s.state.total - 90) < 1e-9)
+        // Then a unit for every three of worth, and all else that worth does as before.
+        s = Self.ringed(open: 2)
+        try Self.deliver(&s, worth: 90)
+        #expect(abs(s.state.rings[0].built - 40 - 90 / Cycler.ringCost) < 1e-9 && s.state.rings[1].built == 40)
+        var plain = Self.late()
+        try Self.deliver(&plain, worth: 90)
+        #expect(s.state.total == plain.state.total && s.state.banked == plain.state.banked && s.state.goal == plain.state.goal
+            && s.state.slots == plain.state.slots && s.state.flow == plain.state.flow && s.world == plain.world)
+        // What closes the first is not lost to the second.
+        s.state.rings[0].built = s.state.rings[0].length - 10
+        _ = s.takeEvents()
+        try Self.deliver(&s, worth: 90)
+        #expect(s.state.rings[0].isClosed && s.state.rings[0].built == s.state.rings[0].length)
+        #expect(abs(s.state.rings[1].built - 40 - (90 / Cycler.ringCost - 10)) < 1e-9)
+        #expect(s.takeEvents().filter { if case .ringClosed = $0 { true } else { false } } == [.ringClosed(BodyID(3))])
+        #expect(s.state.rings.count == 2)
+    }
+
+    /// A probe that goes round just inside a track, slowly overtaking the planet and its arc.
+    func along(_ s: inout CyclerSession, _ planet: CyclerSystem.Planet, _ angle: Double, load: Load = .light, cargo: Double = 0) throws -> BodyID {
+        let at = planet.rail.state(atStep: s.step, dt: dt).position
+        return try s.put(radius: planet.orbitRadius - 4, angle: atan2(at.y, at.x) + angle, load: load, cargo: cargo)
+    }
+
+    @Test func builtPanelTakesOreAndRechargesAndWhatIsNotBuiltDoesNot() throws {
+        let dune = CyclerSystem.classic.planets[1]
+        for (built, isTaken) in [(1000.0, true), (300, false)] {
+            var s = Self.ringed()
+            s.state.rings[0].built = built
+            // 1.2 rad ahead of its hub: 318 units along, where 500 are built or 150.
+            let id = try along(&s, dune, 1.2, cargo: 40)
+            s.edit(id) { $0.fuel = 3 }
+            s.advance(steps: 60)
+            let probe = try #require(s.state.probe(id)), delivered = s.takeEvents().filter { if case .deliver = $0 { true } else { false } }
+            guard isTaken else {
+                #expect(probe.cargo == 40 && probe.fuel == 3 && delivered.isEmpty && s.state.total == 0 && s.state.rings[0].built == built)
+                continue
+            }
+            // Half a second of it, at the rates of Tide and a relay.
+            #expect(abs(probe.cargo - 17.5) < 1e-9 && abs(probe.fuel - 12) < 1e-9 && abs(s.state.total - 22.5) < 1e-9 && abs(probe.brought - 22.5) < 1e-9)
+            #expect(delivered.count == 5 && delivered.allSatisfy { if case .deliver(id, _, _, .panel(dune.id)) = $0 { true } else { false } })
+            #expect(abs(s.state.rings[0].built - built - 22.5 / Cycler.ringCost) < 1e-9)
+            // A seed and the builder recharge there too, as they do at a relay.
+            for load in [Load.seed(.gate), .builder] {
+                let other = try along(&s, dune, 1, load: load)
+                s.edit(other) { $0.fuel = 3 }
+                s.advance(steps: 60)
+                #expect(abs(try #require(s.state.probe(other)).fuel - 12) < 1e-9)
+            }
+        }
+    }
+
+    @Test func handingOverAtPanelsAttunes() throws {
+        var s = Self.ringed(closed: 2, open: 0)
+        // Across Dune's ring, out and in again.
+        let id = try s.put(Vec2(angle: 2.5, length: 240), Vec2(angle: 2.5, length: 25) + Vec2(angle: 2.5 + .pi / 2, length: 32))
+        for _ in 0..<30_000 where !(s.state.probe(id)?.isAttuned(s.state.config) ?? true) {
+            s.edit(id) { if $0.cargo < 1 { ($0.cargo, $0.worth) = (20, 20) } }
+            s.stepOnce()
+        }
+        let events = s.takeEvents(), havens = events.compactMap { event -> Haven? in if case let .deliver(_, _, _, haven) = event { haven } else { nil } }
+        #expect(events.contains(.attune(probe: id)) && havens.contains(.panel(BodyID(3))))
+    }
+
+    /// The preview's path is the flight's through a panel, and it says where that takes the ore.
+    @Test func thePreviewIsTheFlightThroughAPanel() throws {
+        var s = Self.ringed()
+        s.state.rings[0].built = 1200
+        let id = try s.put(Vec2(angle: 1.4, length: 235), Vec2(angle: 1.4, length: 25) + Vec2(angle: 1.4 + .pi / 2, length: 30), cargo: 40)
+        var ahead = try #require(s.predictor(probe: id))
+        let road = try ahead.run(seconds: 12), read = s.state.readPath(road)
+        let pass = try #require(read.returns.first)
+        #expect(pass.place == .panel(BodyID(3)) && abs(road.positions[pass.sample].length - 265) < 12)
+        #expect(road.end == nil && road.converts == nil && read.converts == nil)
+        s.advance(steps: 1)
+        expectFlown(road, by: &s)
+        #expect(s.takeEvents().contains { if case .deliver(id, _, _, .panel(BodyID(3))) = $0 { true } else { false } })
+        // Where it isn't built, none.
+        s = Self.ringed()
+        #expect(s.state.readPath(road).returns.allSatisfy { $0.place != .panel(BodyID(3)) })
+    }
+
+    // MARK: Home last
+
+    @Test func homesRingBeginsWhenEveryOtherIsClosedAndGrowsToo() throws {
+        var s = Self.ringed(open: 1)
+        s.state.rings[0].built = s.state.rings[0].length - 1
+        try Self.deliver(&s, worth: 90)
+        // One planet is still to be converted: ore has nowhere to go until it is.
+        #expect(s.state.rings.count == 1 && s.state.rings[0].isClosed && s.state.isBuilderReady)
+        try Self.deliver(&s, worth: 90)
+        #expect(s.state.rings.count == 1 && s.state.rings[0].built == s.state.rings[0].length)
+        s.state.rings.append(Ring(s.state.system.planets[2], born: s.step))
+        s.state.rings[1].built = s.state.rings[1].length - 10
+        _ = s.takeEvents()
+        try Self.deliver(&s, worth: 90)
+        #expect(s.state.rings.map(\.planet.rawValue) == [3, 4, 2])
+        let home = s.state.rings[2]
+        #expect(abs(home.built - 40 - (90 / Cycler.ringCost - 10)) < 1e-9 && home.track.radius == 165 && !s.state.isBuilderReady)
+        let told = s.takeEvents().filter { event in [.ringClosed(BodyID(4)), .homeRing].contains(event) }
+        #expect(told == [.ringClosed(BodyID(4)), .homeRing])
+        // It takes ore where Tide's aura doesn't reach.
+        s.state.rings[2].built = 600
+        let id = try along(&s, s.state.system.home, 1, cargo: 10)
+        s.advance(steps: 60)
+        #expect(s.state.probe(id)?.cargo == 0)
+        #expect(s.takeEvents().contains { if case .deliver(id, _, _, .panel(Cycler.tide)) = $0 { true } else { false } })
+    }
+
     // MARK: The preview
 
     @Test func thePreviewIsTheFlightThroughAConversion() throws {

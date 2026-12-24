@@ -106,6 +106,10 @@ public enum Cycler {
     public static let builderCooldown = 10.0
     /// A panel begins as this much of its track, with the planet in the middle.
     public static let firstArc = 40.0
+    /// Worth handed over that grows the oldest open ring by a unit of length.
+    public static let ringCost = 3.0
+    /// A panel takes ore, and recharges, this far to either side of its track.
+    public static let panelReach = 12.0
 
     // MARK: Rocks
 
