@@ -81,6 +81,8 @@ final class CyclerGame {
 
     /// Every event of the session, once, in order, after the steps of the frame it happened in.
     var onEvent: ((CyclerEvent) -> Void)?
+    /// What a finger let go of, once it is logged. For sound and touch.
+    var onCommit: ((CyclerAction) -> Void)?
 
     /// One for every probe and seed there can be; one without an owner is free.
     let wakes: [WakeLog]
@@ -510,6 +512,7 @@ final class CyclerGame {
         }
         // Done with it, unless another push follows soon.
         if picked?.thing == a.target { picked?.until = time + CyclerTouch.afterNudge }
+        onCommit?(action)
         return action
     }
 

@@ -24,6 +24,14 @@ final class CyclerScene: SKScene, CyclerHands {
     let game: CyclerGame
     /// Every event of the game, once, as it is lit. For sound and touch.
     var onEvent: ((CyclerEvent) -> Void)?
+    /// Once a frame, with its real seconds (clamped), after it is drawn; and
+    /// as fingers land. For sound and touch.
+    var onFrame: ((Double) -> Void)?
+    var onTouch: (() -> Void)?
+    /// What the hand did that is no event of the rules, to be heard.
+    var onHand: ((CyclerCue) -> Void)?
+    /// A finger is on one of the pill's buttons.
+    var isOnPillButton: Bool { pill.press?.button != nil }
 
     private(set) var frameCamera = FrameCamera(frame: Cycler.star, camera: Camera(scale: 1))
     /// Zoom limits, points per world unit.
@@ -244,11 +252,22 @@ final class CyclerScene: SKScene, CyclerHands {
         switch button {
         case .letGo: game.unpick()
         case .retire: if let id = thing?.probe { game.retire(id) }
-        case .unfold: if let id = thing?.probe, !game.unfold(id) { pill.refuse(button) }
+        case .unfold: if let id = thing?.probe, !game.unfold(id) { refuse(button) }
         case .foldUp: if let id = thing?.station { game.foldUp(id) }
-        case .dart: _ = game.choose(nil)
-        case let .seed(kind): if !game.choose(kind) { pill.refuse(button) }
+        case .dart: choose(nil, button)
+        case let .seed(kind): choose(kind, button)
         }
+    }
+
+    private func choose(_ kind: SeedKind?, _ button: CyclerPill.Button) {
+        guard game.choose(kind) else { return refuse(button) }
+        // (higher for a seed than for a probe after all)
+        onHand?(.chip(on: game.chosen != nil))
+    }
+
+    private func refuse(_ button: CyclerPill.Button) {
+        pill.refuse(button)
+        onHand?(.deny)
     }
 
     func drag(to point: Vec2) { if touch.onPill { pill.slide(to: point) } else { game.movePull(to: point) } }
@@ -258,7 +277,9 @@ final class CyclerScene: SKScene, CyclerHands {
             if let button = pill.lift() { act(button) }
             return
         }
-        guard case let .nudge(nudge) = game.endPull(), let body = game.session.world.body(nudge.probe) else { return }
+        let done = game.endPull()
+        if case .aimGate = done { onHand?(.turn) }
+        guard case let .nudge(nudge) = done, let body = game.session.world.body(nudge.probe) else { return }
         // Its engine's flame, the other way.
         sparks.jet(26, body.position, body.velocity, along: nudge.deltaV * -1, speed: 34 + 5 * nudge.deltaV.length, spread: 0.42, life: 0.75, size: 7, .amber)
     }
@@ -311,7 +332,10 @@ final class CyclerScene: SKScene, CyclerHands {
         }
     }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { each(touches) { fingers.down($0, at: $1, time: $2) } }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        onTouch?()
+        each(touches) { fingers.down($0, at: $1, time: $2) }
+    }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { each(touches) { id, at, _ in fingers.move(id, to: at) } }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { each(touches) { fingers.up($0, at: $1, time: $2) } }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { each(touches) { fingers.up($0, at: $1, time: $2, cancelled: true) } }
@@ -522,6 +546,7 @@ final class CyclerScene: SKScene, CyclerHands {
         frameCamera.advance(to: game.time)
         project()
         draw(played: played)
+        onFrame?(real)
 
         #if DEBUG
         demo.frame(self)

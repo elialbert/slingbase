@@ -35,7 +35,10 @@ final class CyclerVoice {
             // (as on screen: a number only while its pill is up)
             return game.picked?.thing == .tide ? ready + ", taking in \(Int(game.state.flow.rate.rounded())) a minute" : ready
         }
-        tide.activate = { [weak scene] in scene?.game.pick(.tide) }
+        tide.activate = { [weak scene] in
+            scene?.onTouch?()
+            scene?.game.pick(.tide)
+        }
         tide.frame = { [weak self] in self?.box(round: self?.scene?.screenPoint(of: Cycler.tide), CyclerTouch.on * 0.7) ?? .null }
 
         whole.accessibilityLabel = "Cycler"
@@ -84,7 +87,10 @@ final class CyclerVoice {
         let element = buttons[button] ?? LiveElement(in: view)
         buttons[button] = element
         // (what is held by touch acts at once here)
-        element.activate = { [weak scene] in scene?.act(button) }
+        element.activate = { [weak scene] in
+            scene?.onTouch?()
+            scene?.act(button)
+        }
         element.frame = { [weak self] in self?.box(round: self?.scene?.pill.place(of: button), 24) ?? .null }
         element.accessibilityTraits = .button
         let isSeed = listed.contains(.unfold)
@@ -140,7 +146,10 @@ final class CyclerVoice {
         element.traits = { [weak scene] in scene?.game.picked?.thing == .station(id) ? [.button, .selected] : .button }
         element.value = { [weak scene] in scene?.game.state.station(id).map(Self.describe) }
         element.frame = { [weak self] in self?.box(round: self?.scene?.screenPoint(of: id), 24) ?? .null }
-        element.activate = { [weak scene] in scene?.game.pick(.station(id)) }
+        element.activate = { [weak scene] in
+            scene?.onTouch?()
+            scene?.game.pick(.station(id))
+        }
         return element
     }
 
@@ -165,7 +174,10 @@ final class CyclerVoice {
             return Self.describe(probe, state.config)
         }
         element.frame = { [weak self] in self?.box(round: self?.scene?.screenPoint(of: id), 24) ?? .null }
-        element.activate = { [weak scene] in scene?.game.pick(.probe(id)) }
+        element.activate = { [weak scene] in
+            scene?.onTouch?()     // (VoiceOver's touches don't reach the scene)
+            scene?.game.pick(.probe(id))
+        }
         return element
     }
 
