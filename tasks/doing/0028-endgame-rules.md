@@ -1,10 +1,10 @@
 ---
 id: 0028
 title: The endgame's rules: the builder, panels that grow into rings, the collapse
-owner:
+owner: slingbase-0028 worker (opus) (coordinator t18f)
 depends-on: 0027
 model: opus
-branch:
+branch: task/0028-endgame-rules
 ---
 
 # 0028: The endgame, in the rules
