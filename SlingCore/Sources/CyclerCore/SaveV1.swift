@@ -204,6 +204,7 @@ extension Load {
         case .light: "light"
         case .heavy: "heavy"
         case let .seed(kind): kind.saved
+        case .builder: "builder"
         }
     }
 }

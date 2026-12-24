@@ -4,11 +4,12 @@ import SlingCore
 public struct PredictedPath: Equatable, Sendable {
     /// How a path ends before it was asked to: the probe's last moment.
     public struct End: Equatable, Sendable {
-        public let reason: LossReason
+        /// Nil: it isn't lost. It is the builder, and converts `body`.
+        public let reason: LossReason?
         public let step: Int
         /// Where the probe is then (if it crashed, on the planet's surface).
         public let position: Vec2
-        /// What it crashed into.
+        /// What it crashed into, or converts.
         public let body: BodyID?
     }
 
@@ -23,11 +24,14 @@ public struct PredictedPath: Equatable, Sendable {
     public internal(set) var positions: [Vec2] = []
     /// Nil if the probe is still flying after the last sample.
     public internal(set) var end: End?
+
+    /// The planet the builder converts at its end, if it does.
+    public var converts: BodyID? { end.flatMap { $0.reason == nil ? $0.body : nil } }
 }
 
 /// Works out one probe's path: a copy of the world without the other probes,
-/// stepped by the same engine, with the gates' rule run after each step as
-/// `CyclerRules` runs it. What it gives is what will be flown, to the bit, as
+/// stepped by the same engine, with the gates' rule (or the builder's) run after
+/// each step as `CyclerRules` runs it. What it gives is what will be flown, to the bit, as
 /// long as the player does nothing more to the probe or to the gates.
 ///
 /// A value that shares nothing: make it from the session, then run it anywhere
@@ -40,6 +44,8 @@ public struct CyclerPredictor: Sendable {
     private var insideGates: SlotSet
     private let config: CyclerConfig
     private let lost: Double
+    /// For the builder: which planets there are for it.
+    private let system: CyclerSystem, rings: Rings
 
     private init(_ probe: Probe, session: CyclerSession, madeAt: Int) {
         var probe = probe
@@ -49,10 +55,12 @@ public struct CyclerPredictor: Sendable {
         }
         let others = session.world.bodies.filter { $0.isShip && $0.id != probe.id }.map(\.id)
         do { world = try session.world.removing(ships: others) } catch { preconditionFailure("removing \(others): \(error)") }
-        gates = session.state.stations.filter { $0.kind == .gate }
+        // (none does anything to the builder)
+        gates = probe.isBuilder ? [] : session.state.stations.filter { $0.kind == .gate }
         insideGates = probe.insideGates
         config = session.state.config
         lost = session.state.system.lost
+        (system, rings) = (session.state.system, session.state.rings)
         path = PredictedPath(probe: probe, madeAt: madeAt)
         sample()
     }
@@ -109,6 +117,10 @@ public struct CyclerPredictor: Sendable {
         do { try world.advance(steps: 1) } catch { preconditionFailure("one step on: \(error)") }
         guard let body = world.body(path.probe.id) else { return }
         // (in the order of `CyclerRules.afterStep`)
+        if path.probe.isBuilder, let planet = arrival(of: body, rings: rings, system: system, world: world) {
+            path.end = .init(reason: nil, step: world.step, position: body.position, body: planet)
+            return
+        }
         if let reason = loss(of: body, lost: lost) {
             path.end = .init(reason: reason, step: world.step, position: body.position, body: body.crash?.body)
             return
