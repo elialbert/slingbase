@@ -434,6 +434,110 @@ struct EndgameTests {
         expectSame(again, s)
     }
 
+    // MARK: Saved
+
+    /// A game in the middle of it, in a system of four other planets: one ring closed, one open, the builder in flight.
+    static func inTheMiddle() throws -> CyclerSession {
+        var s = try SaveTests.fixture("v2-generated.sav").session
+        s.advance(steps: 1)
+        try #require(s.state.isBuilderReady)
+        func send(_ s: inout CyclerSession, to planet: CyclerSystem.Planet) throws -> PredictedPath {
+            let (launch, step) = try #require(try wayTo(planet, from: s))
+            var ahead = try #require(s.predictor(launch: launch, atStep: step))
+            let road = try ahead.run()
+            try s.commit(.launch(launch), atStep: step)
+            return road
+        }
+        for k in 1...2 {
+            let end = try #require(try send(&s, to: s.state.system.planets[k]).end)
+            s.advance(steps: end.step + 1300 - s.step)
+            try #require(s.state.rings.count == k)
+            // (all but the last of it, which the probes bring)
+            if k == 1 { s.state.rings[0].built = s.state.rings[0].length - 5 }
+        }
+        while !s.state.rings[0].isClosed || s.state.rings[1].built < 45 {
+            if s.state.slotsReady > 0, s.pending.isEmpty { try s.launch(1.6, 11) }
+            s.advance(steps: 60)
+            try #require(s.step < 60_000)
+        }
+        let road = try send(&s, to: s.state.system.planets[3])
+        s.advance(steps: (road.steps[0] + road.end!.step) / 2 - s.step)
+        s.trimLog(keeping: 0)
+        _ = s.takeEvents()
+        return s
+    }
+
+    /// One that is finished, with probes still in flight.
+    static func finished() throws -> CyclerSession {
+        var s = try nearlyFinished()
+        let tide = s.world.body(Cycler.tide)!
+        try s.put(tide.position * 1.12, tide.velocity * 1.05, cargo: 40, worth: 90)
+        s.advance(steps: 900)
+        try #require(s.state.finished != nil)
+        _ = s.takeEvents()
+        return s
+    }
+
+    /// Saved at every kind of moment and gone on with, it is the game that was never saved.
+    @Test func anEndgameSavedAndGoneOnWithIsTheSame() throws {
+        var s = try SaveTests.fixture("v3-endgame.sav").session, saves: [(CyclerSession, String)] = [], seen: Set<String> = []
+        func save(_ kind: String) throws {
+            guard seen.insert(kind).inserted else { return }
+            let read = try CyclerSave(data: CyclerSave(session: s).encoded()).session
+            #expect(read.state == s.state && read.world.bodies == s.world.bodies && Array(read.pending) == Array(s.pending), "\(kind)")
+            saves.append((read, kind))
+        }
+        let builder = try #require(s.state.probes.first { $0.isBuilder }).id
+        try save("in flight")
+        for _ in 0..<9000 {
+            if s.state.probe(builder) == nil, s.state.builderBack != nil { try save("on its way back") }
+            if s.state.rings.count == 3 { try save("three rings") }
+            if s.state.isBuilderReady, s.pending.isEmpty { try s.commit(.launch(Launch(direction: s.heading(0.2), dv: 9, load: .builder)), atStep: s.step + Cycler.lead) }
+            if s.pending.contains(where: { if case let .launch(l) = $0.action { l.load == .builder } else { false } }) { try save("asked for") }
+            if let next = s.state.probes.first(where: { $0.isBuilder && $0.id != builder }) {
+                try save("the next")
+                if next.fuel == 30, s.step - next.born == 200 { try s.commit(.nudge(Nudge(probe: next.id, deltaV: Vec2(4, 1), startStep: s.step + Cycler.lead))) }
+                if !s.world.activeBurns.isEmpty { try save("burning") }
+            }
+            s.stepOnce()
+        }
+        #expect(seen == ["in flight", "on its way back", "three rings", "asked for", "the next", "burning"])
+        for (read, kind) in saves {
+            var again = CyclerSession.replay(from: read.checkpoint(), log: s.log)
+            again.advance(steps: s.step - again.step)
+            #expect(again.world == s.world && again.state == s.state, "\(kind)")
+        }
+    }
+
+    /// What the rules could not have come to, and could not go on from, is refused.
+    @Test func ringsThatMakeNoSenseAreRefused() throws {
+        func open(_ s: CyclerSession) throws { _ = try CyclerSave(data: CyclerSave(session: s).encoded()) }
+        let good = Self.ringed(closed: 1)
+        #expect(throws: Never.self) { try open(good) }
+        let changes: [(inout CyclerState) -> Void] = [
+            { $0.finished = 0 },
+            // Closed all of them, and home's not begun; and begun before they are closed.
+            { $0.rings[1].built = $0.rings[1].length },
+            { $0.rings.append(Ring($0.system.home, born: 0)) },
+            { $0.rings.append(Ring($0.system.planets[1], born: 0)) },
+            { $0.rings[1].built = $0.rings[1].length + 1 },
+            { $0.rings[1].built = -1 },
+            // Every planet has been converted: there is no builder.
+            { $0.builderBack = 50 },
+        ]
+        for (k, change) in changes.enumerated() {
+            var bad = good
+            change(&bad.state)
+            #expect(throws: CyclerSaveError.self, "\(k)") { try open(bad) }
+        }
+        // Two builders at once.
+        var two = Self.late()
+        try two.put(radius: 200, angle: 0, load: .builder)
+        #expect(throws: Never.self) { try open(two) }
+        two.state.builderBack = 50
+        #expect(throws: CyclerSaveError.self) { try open(two) }
+    }
+
     // MARK: The preview
 
     @Test func thePreviewIsTheFlightThroughAConversion() throws {
