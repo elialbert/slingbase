@@ -8,21 +8,27 @@ final class CyclerSpeaker {
     static let log = Logger(subsystem: "com.elialbert.slingbase", category: "sound")
 
     let synth = CyclerSynth()
-    let engine = AVAudioEngine()
+    /// Built at the first use: SwiftUI may make speakers it never keeps.
+    private(set) lazy var engine = Self.graph(synth)
     private var observers: [any NSObjectProtocol] = []
     private var wanted = false
 
     init() {
-        let format = AVAudioFormat(standardFormatWithSampleRate: CyclerSynth.sampleRate, channels: 1)!
-        let node = Self.source(synth, format)
-        engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: format)
         // A call ending, or headphones coming or going, stops the engine.
         for name in [AVAudioSession.interruptionNotification, .AVAudioEngineConfigurationChange] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.run() }
             })
         }
+    }
+
+    private static func graph(_ synth: CyclerSynth) -> AVAudioEngine {
+        let engine = AVAudioEngine()
+        let format = AVAudioFormat(standardFormatWithSampleRate: CyclerSynth.sampleRate, channels: 1)!
+        let node = source(synth, format)
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        return engine
     }
 
     isolated deinit {
@@ -47,7 +53,9 @@ final class CyclerSpeaker {
 
     /// The app is leaving the screen.
     func pause() {
-        engine.pause()
+        // (a route change while away must not start it again)
+        if wanted { engine.pause() }
+        wanted = false
         synth.hush()
     }
 
