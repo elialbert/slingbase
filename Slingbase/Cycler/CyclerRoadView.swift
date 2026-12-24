@@ -7,7 +7,7 @@ import SpriteKit
 /// a comet's dust, cyan round a slingshot, a bead and a ghost of Tide (or the
 /// relay) at every pass home, a lit piece of panel where it passes one, each gate it threads as it will be then, a red
 /// burst if it ends in a crash; and where the builder's ends, the planet as it will be then in two
-/// rings of the panel's colour, with the first arc through it.
+/// rings of the panel's colour, with panel reaching out along its track on both sides.
 ///
 /// What doesn't move with time (the ribbon, its gold) is laid out only when the
 /// road, the view, its fade or the first sample ahead changes.
@@ -26,7 +26,8 @@ final class CyclerRoadView {
     private let balls: [(planet: BodyID, texture: SKTexture)]
     /// Panel: where the road passes some, and what the builder will make.
     private let panels: LinePool
-    private static let arcPieces = 4
+    /// The pieces of each side of it, fainter and fainter outward.
+    private static let arcPieces = 5
     private struct Key {
         let serial: Int, from: Int, alpha: Double, aiming: Bool, stage: Int
         let look: CyclerProjection.Look
@@ -45,7 +46,7 @@ final class CyclerRoadView {
         marks = MarkPool(24, textures, z: z + 0.4)
         axes = LinePool(12, textures, z: z + 0.2)
         ghosts = (0..<5).map { _ in SKSpriteNode(texture: tide) }
-        panels = LinePool(2 * ghosts.count + Self.arcPieces, textures, z: z + 0.2)
+        panels = LinePool(2 * ghosts.count + 2 * Self.arcPieces, textures, z: z + 0.2)
         hub = SKSpriteNode(texture: tide)
         hub.zPosition = z + 0.3
         hub.isHidden = true
@@ -153,10 +154,17 @@ final class CyclerRoadView {
             let step = Double(end.step), place = planet.position(atStep: step), at = f.view.screen(place, atStep: step), way = atan2(place.y, place.x)
             let r = CyclerSlingers.radius(of: planet, scale: scale)
             live.glow(.gold, at, 3.4 * r + 14 + 4 * pulse, 0.55 * alpha)
-            arc(planet.orbitRadius, from: way - Cycler.firstArc / 2 / planet.orbitRadius, to: way + Cycler.firstArc / 2 / planet.orbitRadius,
-                pieces: Self.arcPieces, width: max(3, 2 * CyclerRingsView.halfWidth * scale), 0.9 * alpha, atStep: step, f)
-            rings.ring(at, r + 7, width: 2.4, CyclerRingsView.color, 0.95 * alpha)
-            rings.ring(at, r + 12 + 4 * pulse, width: 1.2, CyclerRingsView.color, (0.75 - 0.4 * pulse) * alpha)
+            // (nothing crosses the rings: a bar through a circle is a sign that forbids)
+            let reach = Self.markReach(planetRadius: r, orbitRadius: planet.orbitRadius, scale: scale), piece = (reach.to - reach.from) / Double(Self.arcPieces)
+            for side in [-1.0, 1.0] {
+                for k in 0..<Self.arcPieces {
+                    let from = reach.from + piece * Double(k)
+                    arc(planet.orbitRadius, from: way + side * from, to: way + side * (from + piece), pieces: 1, width: max(3, 2 * CyclerRingsView.halfWidth * scale),
+                        (0.95 - 0.16 * Double(k)) * alpha, atStep: step, f)
+                }
+            }
+            rings.ring(at, r + Self.markRings.inner, width: 2.4, CyclerRingsView.color, 0.95 * alpha)
+            rings.ring(at, r + Self.markRings.outer + Self.markRings.pulse * pulse, width: 1.2, CyclerRingsView.color, (0.75 - 0.4 * pulse) * alpha)
             if let ball = balls.first(where: { $0.planet == planet.id })?.texture, hub.texture !== ball { hub.texture = ball }
             hub.isHidden = false
             hub.position = CGPoint(at)
@@ -173,6 +181,16 @@ final class CyclerRoadView {
         rings.end()
         marks.end()
         live.end()
+    }
+
+    /// The rings round a planet that will be converted: this far out from it, points, and how much further the outer one goes as it pulses.
+    static let markRings = (inner: 7.0, outer: 12.0, pulse: 4.0)
+
+    /// The panel on each side of them, as angles from the planet about the star: from outside the rings at their
+    /// widest, and long enough to be seen to bend with the track. `planetRadius` in points.
+    static func markReach(planetRadius: Double, orbitRadius: Double, scale: Double) -> (from: Double, to: Double) {
+        let from = (planetRadius + markRings.outer + markRings.pulse + 3) / scale
+        return (from / orbitRadius, (from + max(Cycler.firstArc, 46 / scale)) / orbitRadius)
     }
 
     /// A piece of a track as panel, where it is seen at `step`.
