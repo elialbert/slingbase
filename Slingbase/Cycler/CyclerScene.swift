@@ -444,6 +444,9 @@ final class CyclerScene: SKScene, CyclerHands {
     private func startOver() {
         guard let onStartOver, curtain.act != .leaving else { return refuse(.startOver) }
         curtain.leave()
+        // (at once: what is saved now is the end of it, and VoiceOver comes between two frames)
+        game.slowing = 1
+        interrupt()
         game.unpick()
         onHand?(.dissolve)
         onStartOver()
@@ -452,6 +455,7 @@ final class CyclerScene: SKScene, CyclerHands {
     /// The game that was to end doesn't: there was no saving the next one.
     func goOn() {
         curtain.comeBack()
+        game.slowing = 0
         onHand?(.deny)
         UIAccessibility.post(notification: .announcement, argument: "Can't start over now. This game goes on")
     }

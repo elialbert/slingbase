@@ -228,8 +228,10 @@ is every game from before 0027.
 - **Starting over.** On Tide's pill, at the far end: held for 1.5 s, while the light and the game's clock go down.
   Under VoiceOver it asks once, and a second activation answers. `CyclerGames` makes the next system during the
   hold, and changes the scenes in the dark, once the new game is on disk and not before. If it can't be written, the
-  light comes back and the old game goes on. On disk it is all or nothing, and a kill halfway is put right by
-  the next launch (`CyclerSaveFiles.startOver`).
+  light comes back and the old game goes on. On disk there is one deciding move, of the new game onto
+  `game.sav`: what fails before it calls the start-over off, and after it nothing is undone. If the game that was left can't be
+  put in its place then, or the app is killed, it waits as `game.sav.last.new` for the next launch or start-over
+  (`CyclerSaveFiles.startOver`). So the game on screen is always the one in `game.sav`.
 - **The last game.** The game that was left is kept as `game.sav.last`: one, and the next start-over takes its
   place. There is no way back to it in the app. By hand: put it in the place of `game.sav`.
 - **In Debug.** `-SBSeed 7` starts in the system of that seed.

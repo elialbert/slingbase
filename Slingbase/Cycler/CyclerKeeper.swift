@@ -88,7 +88,7 @@ final class CyclerKeeper {
     }
 
     /// `old` is over, and `new` is the game from now on. Back once that is so on disk, with
-    /// `old` kept beside it as the last one; if it throws, `old` is the game there still.
+    /// `old` kept beside it; if it throws, `old` is the game there still.
     func startOver(leaving old: CyclerSave, with new: CyclerSave) async throws {
         since = 0
         count += 1

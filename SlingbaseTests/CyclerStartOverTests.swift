@@ -274,8 +274,8 @@ final class CyclerStartOverTests {
     @Test func theOldGameStaysUntilTheNewOneIsOnDisk() async throws {
         let disk = Disk()
         var slow = files
-        slow.onMove = { [files] from, to in
-            guard to == files.newest, try CyclerSave(data: Data(contentsOf: from)).session.state.system != .classic else { return }
+        slow.onStep = { [files] step in
+            guard case let .move(from, to) = step, to == files.newest, try CyclerSave(data: Data(contentsOf: from)).session.state.system != .classic else { return }
             try disk.photograph(files.folder)
             disk.gate.wait()
         }
@@ -301,7 +301,7 @@ final class CyclerStartOverTests {
     }
 
     /// It can't be saved: the old game goes on, on screen and on disk, and can be left later.
-    @Test(arguments: ["game.sav", "game.sav.last", "read-only"]) func aStartOverThatCantBeSavedIsCalledOff(what: String) async throws {
+    @Test(arguments: ["game.sav", "read-only"]) func aStartOverThatCantBeSavedIsCalledOff(what: String) async throws {
         try files.startOver(leaving: Self.older(), with: CyclerPlayer.flying().scene.save)
         let disk = Disk(), folder = files.folder.path
         func allow(_ isAllowed: Bool) throws {
@@ -312,10 +312,9 @@ final class CyclerStartOverTests {
             }
         }
         var bad = files
-        bad.onMove = { from, to in
-            guard to.lastPathComponent == disk.fails else { return }
-            // (the old game goes where it likes, but onto the last one's place)
-            if try to.lastPathComponent == "game.sav.last" || CyclerSave(data: Data(contentsOf: from)).session.state.system != .classic { throw CocoaError(.fileWriteOutOfSpace) }
+        bad.onStep = { step in
+            guard case let .move(from, to) = step, to.lastPathComponent == disk.fails else { return }
+            if try CyclerSave(data: Data(contentsOf: from)).session.state.system != .classic { throw CocoaError(.fileWriteOutOfSpace) }
         }
         try allow(false)
         defer { try? allow(true) }
@@ -351,16 +350,179 @@ final class CyclerStartOverTests {
         #expect(try Self.system(files.newest) == Self.generated() && Self.system(files.last) == .classic)
     }
 
-    /// Killed before any move, or after the last: a whole game comes back, and no other is lost.
+    /// Fails the steps it is told to, counted from when it is told.
+    final class Faults: Sendable {
+        private let state = Mutex<(fails: Set<Int>, count: Int)?>(nil)
+        func fail(_ steps: Set<Int>) { state.withLock { $0 = (steps, 0) } }
+        /// How many there were; none fail any more.
+        @discardableResult func stop() -> Int {
+            state.withLock { state in
+                defer { state = nil }
+                return state?.count ?? 0
+            }
+        }
+        func step() throws {
+            let isFailing = state.withLock { state -> Bool in
+                guard let now = state else { return false }
+                state?.count += 1
+                return now.fails.contains(now.count)
+            }
+            if isFailing { throw CocoaError(.fileWriteUnknown) }
+        }
+    }
+
+    /// Every game there is in `folder`, whatever its file is called.
+    static func games(in folder: URL) -> [CyclerSave] {
+        ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).compactMap { try? CyclerSave(data: Data(contentsOf: $0)) }
+    }
+
+    /// Any step fails, by itself, with any other, or with all that come after it. Then the game that goes on is the one in
+    /// `game.sav`, the one that was left is there, and nothing is lost by the next launch or the next start-over.
+    @Test func whateverFailsTheDiskSaysWhichGameItIs() throws {
+        let old = CyclerPlayer.flying().scene.save, new = Self.next(), older = Self.older(), faults = Faults(), disk = FileManager.default
+        try disk.createDirectory(at: files.folder, withIntermediateDirectories: true)
+        func run(_ fails: Set<Int>) throws -> (count: Int, isOver: Bool) {
+            var files = CyclerSaveFiles(folder: self.files.folder.appending(path: "one", directoryHint: .isDirectory))
+            defer { try? disk.removeItem(at: files.folder) }
+            try files.startOver(leaving: older, with: old)
+            files.onStep = { _ in try faults.step() }
+            faults.fail(fails)
+            let isOver = (try? files.startOver(leaving: old, with: new)) != nil, count = faults.stop()
+            let played = isOver ? new : old, said = "\(fails.sorted()), over: \(isOver)"
+            #expect(try CyclerSave(data: Data(contentsOf: files.newest)).session.state == played.session.state, "\(said)")
+            #expect(Self.games(in: files.folder).contains { $0.session.state == old.session.state }, "\(said)")
+            if !isOver { #expect(try CyclerSave(data: Data(contentsOf: files.last)).session.state == older.session.state, "\(said)") }
+            // Straight on to another, or by way of a launch: the last game is the one that was left.
+            let copy = files.folder.appendingPathExtension("too")
+            try disk.copyItem(at: files.folder, to: copy)
+            defer { try? disk.removeItem(at: copy) }
+            let launched = CyclerSaveFiles(folder: copy)
+            #expect(try launched.load()?.session.state == played.session.state, "\(said)")
+            #expect(try CyclerSave(data: Data(contentsOf: launched.last)).session.state == (isOver ? old : older).session.state, "\(said)")
+            try files.startOver(leaving: played, with: older)
+            #expect(try CyclerSave(data: Data(contentsOf: files.last)).session.state == played.session.state, "\(said)")
+            return (count, isOver)
+        }
+        let whole = try run([])
+        #expect(whole.isOver && whole.count >= 10)
+        var over = 0, off = 0
+        for first in 0..<whole.count {
+            for fails in [Set([first]), Set(first..<100)] + (first + 1..<whole.count).map({ [first, $0] }) {
+                if try run(fails).isOver { over += 1 } else { off += 1 }
+            }
+        }
+        #expect(over > 5 && off > 5)
+    }
+
+    /// The same with the scenes: the one on screen is the one a launch would open.
+    @Test func whateverFailsTheScreenIsWhatTheDiskHolds() async throws {
+        let faults = Faults()
+        var bad = files
+        bad.onStep = { _ in try faults.step() }
+        func run(_ fails: Set<Int>) async throws -> (count: Int, isOver: Bool) {
+            try? FileManager.default.removeItem(at: files.folder)
+            try files.startOver(leaving: Self.older(), with: CyclerPlayer.flying().scene.save)
+            let (games, old, keeper, start) = startedOver(bad)
+            // (what was saved on the way here is done; the start-over itself waits for the main actor)
+            keeper.settle()
+            faults.fail(fails)
+            var clock = start
+            try await play(games, clock: &clock) { games.scene !== old || old.curtain.act != .leaving }
+            keeper.settle()
+            let count = faults.stop(), isOver = games.scene !== old, said = "\(fails.min() ?? -1) of \(fails.count), over: \(isOver)"
+            #expect(try Self.system(files.newest) == games.scene.game.system, "\(said)")
+            #expect(try files.load()?.session.state.system == games.scene.game.system, "\(said)")
+            #expect(try Self.system(files.last) == (isOver ? .classic : Self.older().session.state.system), "\(said)")
+            if isOver {
+                #expect(try CyclerSave(data: Data(contentsOf: files.last)).session.state == old.game.state, "\(said)")
+            } else {
+                // (if the disk took nothing at all it has the same game a little earlier, and the next save makes up for it)
+                old.leave()
+                keeper.settle()
+                #expect(try files.load()?.session.state == old.game.state, "\(said)")
+            }
+            return (count, isOver)
+        }
+        let whole = try await run([])
+        #expect(whole.isOver && whole.count >= 10)
+        var over = 0, off = 0
+        for k in 0..<whole.count {
+            for fails in [Set([k]), Set(k..<100)] {
+                if try await run(fails).isOver { over += 1 } else { off += 1 }
+            }
+        }
+        #expect(over > 3 && off > 3)
+    }
+
+    /// A pull that was in hand goes with the game: it isn't flung after the end.
+    @Test func aPullInHandEndsWithTheGame() {
+        var p = CyclerPlayer(), over = 0
+        p.scene.onStartOver = { over += 1 }
+        p.down(p.tide)
+        p.move(p.tide + Vec2(-70, 60))
+        p.frames(20)
+        #expect(p.game.aim != nil)
+        p.scene.act(.startOver)
+        let end = p.game.session.step
+        p.up(p.tide + Vec2(-70, 60))
+        p.frames(30)
+        #expect(over == 1 && p.game.aim == nil && p.launches.isEmpty && p.game.session.step == end)
+    }
+
+    /// Accepted between two frames, with the game at full speed: not one step more.
+    @Test(arguments: [true, false]) func voiceOverEndsItWhereItStands(isSaved: Bool) async throws {
+        var p = CyclerPlayer.flying()
+        let faults = Faults(), old = p.scene, view = SKView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        view.presentScene(old)
+        var bad = files
+        bad.onStep = { _ in try faults.step() }
+        let keeper = CyclerKeeper(files: bad), games = CyclerGames(scene: old, keeper: keeper, feedback: nil, make: Self.next)
+        Self.onTide(&p)
+        let button = try #require((old.accessibilityElements as? [LiveElement])?.first { $0.accessibilityLabel == "Start over" })
+        let voice = try #require(old.voiceForTesting)
+        var now = ContinuousClock.now
+        voice.now = { now }
+        _ = button.accessibilityActivate()
+        p.frames(10)
+        #expect(p.game.clock.rate > 0.99)
+        now += .seconds(1)
+        let before = old.game.session.step
+        _ = button.accessibilityActivate()
+        let end = old.game.state
+        #expect(old.curtain.act == .leaving)
+        // (frames before the save is even asked for)
+        p.frames(20)
+        #expect(old.game.session.step == before && old.game.state == end)
+        keeper.settle()
+        if !isSaved { faults.fail(Set(0..<100)) }
+        var clock = p.clock
+        try await play(games, clock: &clock) { games.scene !== old || old.curtain.act != .leaving }
+        #expect((games.scene !== old) == isSaved)
+        if isSaved {
+            let last = try CyclerSave(data: Data(contentsOf: files.last))
+            #expect(last.session.step == before && last.session.state == end)
+        } else {
+            // Called off: it goes on from the very same step, with the next frames.
+            #expect(old.game.session.step == before)
+            clock += 1.0 / 60
+            old.update(clock)
+            clock += 1.0 / 60
+            old.update(clock)
+            #expect(old.game.session.step > before)
+        }
+        keeper.settle()
+        faults.stop()
+    }
+
+    /// Killed before any step, or after the last: a whole game comes back, and no other is lost.
     @Test func killedAnywhereNoGameIsLost() throws {
         let old = CyclerPlayer.flying().scene.save, new = Self.next(), older = Self.older(), disk = Disk()
         try files.startOver(leaving: older, with: old)
         #expect(names == ["game.sav", "game.sav.last", "game.sav.prev"])
         var watched = files
-        watched.onMove = { [files] _, _ in try disk.photograph(files.folder) }
+        watched.onStep = { [files] _ in try disk.photograph(files.folder) }
         try watched.startOver(leaving: old, with: new)
         try disk.photograph(files.folder)
-        #expect(disk.seen.count == 6)
         var came: [Bool] = []
         for folder in disk.seen {
             let killed = CyclerSaveFiles(folder: folder), back = try #require(try killed.load())
@@ -375,7 +537,9 @@ final class CyclerStartOverTests {
             #expect(try killed.load()?.session.state == older.session.state)
             #expect(try CyclerSave(data: Data(contentsOf: killed.last)).session.state == back.session.state)
         }
-        #expect(came == [false, false, false, true, true, true])
+        // (one moment, and no way back)
+        let moment = try #require(came.firstIndex(of: true))
+        #expect(moment > 3 && came.count > moment + 3 && came[moment...].allSatisfy { $0 })
 
         // The new one turns out bad: not the old game, but the new one's other copy.
         try Data("torn".utf8).write(to: files.newest)
