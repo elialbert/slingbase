@@ -48,11 +48,15 @@ final class CyclerVoice {
             case .letGo:
                 element.accessibilityLabel = "Let go"
                 element.accessibilityHint = "Stops steering the probe. It flies on."
-                element.activate = { [weak scene] in scene?.game.unpick() }
+                element.activate = { [weak scene] in
+                    scene?.onTouch?()     // (VoiceOver's touches don't reach the scene)
+                    scene?.game.unpick()
+                }
             case .retire:
                 element.accessibilityLabel = "Retire"
                 element.accessibilityHint = "Gives the probe up for good, so that Tide can fling another. By touch, hold the button."
                 element.activate = { [weak scene] in
+                    scene?.onTouch?()
                     guard let game = scene?.game, let id = game.picked?.id else { return }
                     game.retire(id)
                 }
@@ -93,7 +97,10 @@ final class CyclerVoice {
             return Self.describe(probe, state.config)
         }
         element.frame = { [weak self] in self?.box(round: self?.scene?.screenPoint(of: id), 24) ?? .null }
-        element.activate = { [weak scene] in scene?.game.pick(id) }
+        element.activate = { [weak scene] in
+            scene?.onTouch?()
+            scene?.game.pick(id)
+        }
         return element
     }
 

@@ -25,6 +25,8 @@ final class CyclerScene: SKScene, CyclerHands {
     /// as fingers land. For sound and touch.
     var onFrame: ((Double) -> Void)?
     var onTouch: (() -> Void)?
+    /// A finger is on one of the pill's buttons.
+    var isOnPillButton: Bool { pill.press?.button != nil }
 
     private(set) var frameCamera = FrameCamera(frame: Cycler.star, camera: Camera(scale: 1))
     /// Zoom limits, points per world unit.

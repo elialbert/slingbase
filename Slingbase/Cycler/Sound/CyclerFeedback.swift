@@ -1,7 +1,8 @@
 import CyclerCore
 import Foundation
+import SlingCore
 
-/// Cycler's sound and touch, hung on the scene's hooks. It only reads the game:
+/// Cycler's sound and touch, hung on the scene's and the game's hooks. It only reads the game:
 /// nothing here drives the simulation. Silent until the first touch.
 @MainActor
 final class CyclerFeedback {
@@ -23,6 +24,8 @@ final class CyclerFeedback {
     // What was there last frame, to hear the hand by.
     private var locked = false
     private var empty = 0.0
+    private var pick: BodyID?
+    private var pressing = false
     private var aim: Int?
     private var road: Int?
     private var beads = 0
@@ -48,7 +51,12 @@ final class CyclerFeedback {
         scene.onTouch = { [weak self] in self?.touched() }
         scene.onFrame = { [weak self, weak scene] seconds in
             guard let self, let scene else { return }
-            frame(seconds: seconds, empty: scene.flashes.empty)
+            frame(seconds: seconds, empty: scene.flashes.empty, pressing: scene.isOnPillButton)
+        }
+        // (a launch is heard from its event, as it leaves; a nudge has none)
+        scene.game.onCommit = { [weak self] in
+            guard let self, let game, case let .nudge(nudge) = $0 else { return }
+            play(.fling(push: min(1, nudge.deltaV.length / game.state.config.maxNudgeDv)))
         }
     }
 
@@ -83,7 +91,7 @@ final class CyclerFeedback {
         play(CyclerCue(event, state: game.state, world: game.session.world))
     }
 
-    private func frame(seconds: Double, empty nowEmpty: Double) {
+    private func frame(seconds: Double, empty nowEmpty: Double, pressing nowPressing: Bool) {
         guard let game else { return }
         let target = game.state.flow.rate
         flow += (target - flow) * (1 - exp(-seconds / (target > flow ? Self.rise : Self.fall)))
@@ -94,6 +102,11 @@ final class CyclerFeedback {
         if (isLocked && !locked) || nowEmpty > empty { play(.detent) }
         locked = isLocked
         empty = nowEmpty
+
+        // And as a probe is picked, or a button of its pill is pressed.
+        let picked = game.picked?.id
+        if (picked != nil && picked != pick) || (nowPressing && !pressing) { play(.detent) }
+        (pick, pressing) = (picked, nowPressing)
 
         // A second or third pass home lighting up on the road.
         if game.aim?.serial != aim { (aim, beads) = (game.aim?.serial, 0) }

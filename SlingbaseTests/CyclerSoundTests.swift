@@ -84,6 +84,28 @@ struct CyclerSoundTests {
         #expect(fromEvents.count == events.count)
     }
 
+    @Test func pickingAProbeClicksAndANudgeWhooshes() async throws {
+        var p = CyclerPlayer()
+        let feedback = CyclerFeedback(speaker: CyclerSpeaker(), haptics: CyclerHaptics(), sound: Heard().sound())
+        feedback.attach(to: p.scene)
+        var cues: [CyclerCue] = []
+        p.scene.onTouch?()
+        try await p.aim(CyclerSceneTests.pull)
+        p.up(try #require(p.game.aim?.finger))
+        p.frames(90)
+        let probe = try #require(p.game.state.probes.first?.id)
+
+        feedback.onCue = { cues.append($0) }
+        p.game.pick(probe)
+        p.frames(2)
+        #expect(cues.filter { $0 == .detent }.count == 1)
+
+        p.game.beginNudge(of: probe, at: Vec2(0, 0), onIt: false)
+        p.game.movePull(to: Vec2(40, 40))
+        #expect(p.game.endPull() != nil)
+        #expect(cues.count { if case .fling = $0 { true } else { false } } == 1)
+    }
+
     @Test func nothingSoundsBeforeTheFirstTouch() {
         var p = CyclerPlayer()
         let heard = Heard()
