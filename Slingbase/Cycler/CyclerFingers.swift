@@ -39,6 +39,9 @@ final class CyclerFingers {
     /// Fingers are moving the camera, or two are down and about to.
     var hasCamera: Bool { mode == .pinch || (mode == .pan && slip > CyclerTouch.panSlip) }
 
+    /// Any finger is on the glass.
+    var areDown: Bool { !fingers.isEmpty }
+
     func down(_ id: ObjectIdentifier, at point: Vec2, time: Double) {
         // (one that never said it lifted)
         fingers.removeAll { $0.id == id }

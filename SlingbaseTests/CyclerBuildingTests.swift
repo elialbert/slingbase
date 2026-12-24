@@ -238,7 +238,10 @@ struct CyclerBuildingTests {
 
     @Test func aPullAnywhereTurnsThePickedGateAndNothingElse() async throws {
         var p = CyclerPlayer.staged()
-        let gate = try await p.build(.gate), log = p.launches.count, camera = p.scene.frameCamera, from = p.clear
+        let gate = try await p.build(.gate)
+        // (the view comes back from the seed's road)
+        p.frames(240)
+        let log = p.launches.count, camera = p.scene.frameCamera, from = p.clear
         #expect(p.thing == .station(gate.id) && gate.turn == 0)
         // Pulled out and taken back: nothing.
         p.down(from)

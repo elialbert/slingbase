@@ -174,16 +174,195 @@ struct CyclerCameraTests {
         let camera = p.scene.frameCamera
         try await p.fly(5)
         #expect(p.scene.frameCamera == camera)
-        // A pick let go of: it stays where it was, and does not go back to the star.
+        try await p.fly(25)
+        #expect(p.scene.frameCamera == camera)
+        // A pick let go of, where a hand has put the view: that is home.
         p.pick(p.first)
-        p.scene.zoom(by: 2, about: p.at(p.first))
-        p.game.pick(.probe(p.game.state.probes[1].id))
-        try await p.fly(1.5)
-        p.game.unpick()
-        p.frames(40)
+        try await p.fly(1)
+        p.pinch(by: 0.5)
         let left = p.scene.frameCamera
+        p.game.unpick()
         try await p.fly(3)
         #expect(p.scene.frameCamera == left && left != camera)
+    }
+
+    /// The camera is back at `home`, or as good as.
+    private func expectHome(_ p: CyclerPlayer, _ home: Camera, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(CyclerFramingTests.isClose(p.camera, home), "\(p.camera), not \(home)", sourceLocation: sourceLocation)
+        #expect(p.scene.frameCamera.frame == Cycler.star, sourceLocation: sourceLocation)
+    }
+
+    /// A pull all the way: far out, with the finger still down.
+    private func pullFar(_ p: inout CyclerPlayer) async throws {
+        let v = try #require(p.game.session.world.body(Cycler.tide)?.velocity)
+        try await p.aim(v * (-140 / v.length))
+        try await p.fly(1.3)
+    }
+
+    @Test(arguments: sizes)
+    func aLongLaunchFromTheOpeningViewComesBackToIt(size: CGSize) async throws {
+        var p = CyclerPlayer()
+        p.scene.size = size
+        p.frames(2)
+        let home = p.camera
+        try await pullFar(&p)
+        let wide = p.camera.scale
+        // (on its side the opening view is a wide one already)
+        #expect(wide < home.scale * (size.width < size.height ? 0.8 : 0.97), "\(wide) from \(home.scale)")
+        p.up(try #require(p.game.aim?.finger))
+        try await p.fly(1.5)
+        #expect(p.camera.scale <= wide * 1.001, "it was not watched")
+        var last = p.camera.scale
+        try await p.fly(2.5) { p in
+            #expect(p.camera.scale >= last - 1e-9)
+            last = p.camera.scale
+        }
+        expectHome(p, home)
+        try await p.fly(1)
+        let rest = p.camera
+        #expect(rest == home)
+        try await p.fly(30) { #expect($0.camera == rest) }
+    }
+
+    @Test func threeLaunchesASecondApartDoNotPump() async throws {
+        var p = CyclerPlayer.flying([], then: 0), seen: [Double] = []
+        let home = p.camera
+        for _ in 0..<3 {
+            try await pullFar(&p)
+            seen.append(p.camera.scale)
+            p.up(try #require(p.game.aim?.finger))
+            try await p.fly(1) { seen.append($0.camera.scale) }
+        }
+        #expect(p.launches.count == 3)
+        #expect(zip(seen, seen.dropFirst()).allSatisfy { $1 <= $0 + 1e-9 }, "it came in between")
+        try await p.fly(4.5)
+        expectHome(p, home)
+    }
+
+    @Test func aHugeRoadLetGoOfLeadsHome() async throws {
+        var p = CyclerPlayer.flying([(20, 9), (180, 3)], then: 3)
+        let home = p.camera
+        p.pick(p.first)
+        try await p.fly(1.5)
+        #expect(p.camera != home)
+        let out = p.camera
+        p.tap(p.pill(.letGo))
+        #expect(p.game.picked == nil)
+        p.frames(12)
+        #expect(p.camera == out, "it did not wait")
+        try await p.fly(2.5)
+        expectHome(p, home)
+    }
+
+    @Test func aLongPullTakenBackReturnsTheView() async throws {
+        var p = CyclerPlayer()
+        let home = p.camera, start = p.tide
+        try await pullFar(&p)
+        #expect(p.camera.scale < home.scale * 0.8)
+        p.move(start + Vec2(3, 3))
+        try await p.fly(1)
+        #expect(p.camera.scale < home.scale * 0.85, "it moved under a finger")
+        p.up(start + Vec2(3, 3))
+        #expect(p.launches.isEmpty)
+        try await p.fly(3)
+        expectHome(p, home)
+        // And one the system took away.
+        try await pullFar(&p)
+        p.scene.interrupt()
+        try await p.fly(3)
+        expectHome(p, home)
+    }
+
+    /// Followed by a double tap, let go of for a pull, and followed again; lost, it is the star's view that is home.
+    @Test func aFollowedProbeIsFollowedAgainUntilItIsLost() async throws {
+        var p = CyclerPlayer.flying()
+        let id = p.first, home = p.camera
+        p.scene.follow(id)
+        p.frames(60)
+        try await pullFar(&p)
+        #expect(p.scene.frameCamera.frame == Cycler.star)
+        p.up(try #require(p.game.aim?.finger))
+        var last = p.at(id)
+        try await p.fly(5) { p in
+            #expect((p.at(id) - last).length < 25, "a jump")
+            last = p.at(id)
+        }
+        #expect(p.scene.frameCamera.frame == id && p.at(id).length < 1)
+        p.game.retire(id)
+        p.frames(3)
+        #expect(p.scene.frameCamera.frame == Cycler.star && p.game.state.probe(id) == nil)
+        try await p.fly(3)
+        expectHome(p, home)
+    }
+
+    /// Where the finger lands while the view is on its way back.
+    enum Landing: CaseIterable { case tide, empty, pill }
+
+    /// It stops in the very frame, stays while the finger does, does nothing else, and then goes on home.
+    @Test(arguments: Landing.allCases)
+    func aFingerStopsTheWayHome(landing: Landing) async throws {
+        var p = CyclerPlayer()
+        let home = p.camera
+        try await pullFar(&p)
+        p.up(try #require(p.game.aim?.finger))
+        let wide = p.camera.scale
+        if landing == .pill {
+            // Tide in hand while its launch is watched: its pill is up, and the active camera has the way back.
+            try await p.fly(0.5)
+            p.tap(p.tide)
+        }
+        for _ in 0..<300 where p.camera.scale < wide * 1.1 { try await p.fly(1.0 / 60) }
+        #expect(p.camera.scale >= wide * 1.1 && p.camera.scale < home.scale * 0.97, "it is not on its way")
+        #expect(p.scene.framingForTesting.isActive == (landing == .pill))
+
+        let at = switch landing {
+        case .tide: p.tide
+        case .empty: p.empty
+        case .pill: p.scene.pill.middle
+        }
+        let stopped = p.scene.frameCamera, log = p.launches, thing = p.game.picked?.thing
+        p.down(at)
+        #expect((p.scene.pill.press != nil) == (landing == .pill))
+        try await p.fly(1) { #expect($0.scene.frameCamera == stopped) }
+        p.up(at)
+        #expect(p.launches == log && p.game.aim == nil && p.game.picked?.thing == thing)
+        try await p.fly(4)
+        expectHome(p, home)
+        #expect(p.launches == log)
+    }
+
+    @Test func aFingerStopsTheWayBackToAFollowedProbe() async throws {
+        var p = CyclerPlayer.flying()
+        let id = p.first
+        p.scene.follow(id)
+        p.frames(60)
+        try await pullFar(&p)
+        p.up(try #require(p.game.aim?.finger))
+        for _ in 0..<300 where p.scene.frameCamera.frame != id { try await p.fly(1.0 / 60) }
+        try await p.fly(0.4)
+        #expect(p.scene.frameCamera.isSwitching)
+        let star = p.at(Cycler.star), scale = p.camera.scale, log = p.launches, from = p.empty
+        p.down(from)
+        try await p.fly(1) { p in
+            #expect((p.at(Cycler.star) - star).length < 1e-9 && p.camera.scale == scale)
+        }
+        p.up(from)
+        #expect(p.launches == log && p.game.aim == nil && p.game.picked == nil)
+        // And then it is followed again.
+        try await p.fly(3)
+        #expect(p.scene.frameCamera.frame == id && p.at(id).length < 1 && p.launches == log)
+    }
+
+    /// The opening view of a phone on its side is another one; and it is home there.
+    @Test func turningThePhoneWhileItIsWideLeadsToTheNewOpeningView() async throws {
+        var p = CyclerPlayer()
+        try await pullFar(&p)
+        p.scene.size = Self.sizes[1]
+        try await p.fly(3)
+        var other = CyclerPlayer()
+        other.scene.size = Self.sizes[1]
+        other.frames(2)
+        expectHome(p, other.camera)
     }
 
     @Test func tideInHandDoesNotCloseIn() async throws {

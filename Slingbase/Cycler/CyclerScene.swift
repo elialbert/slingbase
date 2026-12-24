@@ -21,9 +21,10 @@ import UIKit
 /// planet or a probe, and on empty space goes back to the star.
 ///
 /// While something is picked or pulled on, the view holds it and its road by
-/// itself (`CyclerFraming`), until a hand moves the camera. It does so in the
-/// frame of a planet that is followed; a probe is no longer followed then,
-/// since its road can only be held in view by a view that stays put.
+/// itself (`CyclerFraming`), until a hand moves the camera, and afterwards goes
+/// back to the view the player last chose. It does so in the frame of a planet
+/// that is followed; a probe is not followed meanwhile, since its road can only
+/// be held in view by a view that stays put.
 @MainActor
 final class CyclerScene: SKScene, CyclerHands {
     let game: CyclerGame
@@ -47,11 +48,11 @@ final class CyclerScene: SKScene, CyclerHands {
 
     private let fingers = CyclerFingers()
     private var voice: CyclerVoice?
-    private var framing = CyclerFraming(limits: CyclerScene.zoom)
+    private var framing = CyclerFraming(limits: CyclerScene.zoom, opening: .init(frame: Cycler.star, view: Camera(scale: 1)))
     /// The view keeps still until then (`CyclerGame.time`): a tap may be the first half of a double tap.
     private var stillUntil = 0.0
-    /// It isn't the opening view any more.
-    private var hasMovedCamera = false
+    /// The change of frame there is, is the active camera's way back to a probe that is followed, and not the player's.
+    private var isSwitchingHome = false
     private var lastUpdateTime: TimeInterval?
     private var projection = CyclerProjection()
 
@@ -149,7 +150,9 @@ final class CyclerScene: SKScene, CyclerHands {
     private func layout() {
         guard size.width > 0, size.height > 0 else { return }
         backdrop.layout(size)
-        if !hasMovedCamera { frameCamera.set(Cycler.star, camera: openingCamera) }
+        let isAtHome = !framing.isActive && frameCamera == FrameCamera(frame: framing.home.frame, camera: framing.home.view)
+        framing.open(at: openingCamera)
+        if isAtHome { frameCamera.set(framing.home.frame, camera: framing.home.view) }
         project()
         #if DEBUG
         statsLabel.position = CGPoint(x: -size.width / 2 + 12, y: -size.height / 2 + 10)
@@ -175,23 +178,31 @@ final class CyclerScene: SKScene, CyclerHands {
     /// Follows `id`: it eases to the middle and stays there. The zoom is left alone.
     func follow(_ id: BodyID) {
         guard game.place(id) != nil else { return }
-        hasMovedCamera = true
-        framing.letGo(pick: game.picked?.thing)
         frameCamera.switchTo(id, camera: Camera(scale: frameCamera.camera.scale))
+        keepView()
     }
 
-    /// What was followed is gone: the camera stays where it is.
+    /// The player's hand has the camera: where it is, or is being sent, is home.
+    private func keepView() {
+        isSwitchingHome = false
+        framing.letGo(pick: game.picked?.thing, at: .init(frame: frameCamera.frame, view: frameCamera.transition?.animation?.to ?? frameCamera.camera))
+    }
+
+    /// What was followed is gone: the camera goes on from where it is, in the star's frame, to the home it had there.
     private func letGo(of id: BodyID) {
+        framing.lost(id)
         guard frameCamera.mix.contains(where: { $0.body == id }) || frameCamera.frame == id else { return }
         let next = frameCamera.frame
         stayPut()
-        if next != id { frameCamera.switchTo(next, camera: Camera(scale: frameCamera.camera.scale)) }
+        // (a camera on its way somewhere is on its way home)
+        if next != id { frameCamera.switchTo(next, camera: framing.home.view) }
     }
 
     /// The same view, in the star's frame.
     private func stayPut() {
         frameCamera.set(Cycler.star, camera: Camera(center: projection.middle, scale: frameCamera.camera.scale))
         framing.stop()
+        isSwitchingHome = false
     }
 
     /// Where things can be seen: inside the safe area, above the pill (whether or not it is up).
@@ -204,20 +215,30 @@ final class CyclerScene: SKScene, CyclerHands {
     /// The active camera's part of a frame.
     private func frameSubject(_ seconds: Double) {
         let picked = game.picked?.thing, aim = game.aim, isPulling = (aim?.power ?? 0) > 0
-        if fingers.hasCamera { framing.letGo(pick: picked) }
-        framing.attend(pick: picked, isPulling: isPulling)
+        if fingers.hasCamera { keepView() }
+        framing.attend(pick: picked, isPulling: isPulling, isTouching: aim != nil || fingers.areDown)
         if framing.isActive, frameCamera.frame != Cycler.star, !Cycler.planets.contains(where: { $0.id == frameCamera.frame }) {
             stayPut()
             project()
         }
-        // A finger that has only landed, or a tap that may be half of a double one: nothing moves under it.
-        let isStill = (aim != nil && !isPulling) || game.time < stillUntil
+        // Any finger that isn't pulling, or a tap that may be half of a double one: nothing moves under it.
+        // (Nor on the way home while the frame is changing.)
+        let isStill = (!isPulling && (aim != nil || fingers.areDown)) || game.time < stillUntil || (!framing.isActive && frameCamera.isSwitching)
+        let isHomeElsewhere = framing.home.frame != frameCamera.frame, isReduced = UIAccessibility.isReduceMotionEnabled
         let subject = framing.isActive && !isStill ? subject(aim, picked) : nil
-        guard let camera = framing.frame(seconds, frameCamera.camera, subject: subject, in: room,
-                                         reducesMotion: UIAccessibility.isReduceMotionEnabled) else { return }
-        hasMovedCamera = true
-        frameCamera.setCamera(camera)
-        project()
+        let camera = framing.frame(seconds, frameCamera.camera, subject: subject, in: room, isStill: isStill,
+                                   isHomeElsewhere: isHomeElsewhere, reducesMotion: isReduced)
+        if let camera {
+            frameCamera.setCamera(camera)
+            project()
+        }
+        if framing.isComingHome, isHomeElsewhere {
+            // A probe that was followed: it is again.
+            framing.stop()
+            frameCamera.switchTo(framing.home.frame, camera: framing.home.view,
+                                 duration: isReduced ? CyclerFraming.Tuning.reducedEase : CyclerFraming.Tuning.backEase)
+            isSwitchingHome = true
+        }
     }
 
     /// What the view should hold: what is pulled or in hand, and its road as it is drawn. Nil while that is being worked out.
@@ -235,8 +256,12 @@ final class CyclerScene: SKScene, CyclerHands {
         case .tide:
             (place, reach) = (game.place(Cycler.tide) ?? .zero, game.state.aura)
             if aim == nil {
-                road = game.look?.road
-                out.mayCloseIn = false
+                out.isFromHome = true
+                if framing.isLastLook {
+                    // What it has just launched.
+                    guard let look = game.look else { return nil }
+                    road = look.road
+                }
             }
         case let .probe(id):
             guard let at = game.place(id) else { return nil }
@@ -246,7 +271,7 @@ final class CyclerScene: SKScene, CyclerHands {
         case let .station(id):
             guard let station = game.state.station(id), let at = game.place(id) else { return nil }
             (place, reach) = (at, station.kind == .gate ? config.gateRadius * 1.5 : config.relayRadius)
-            out.mayCloseIn = false
+            out.isFromHome = true
         }
         let at = projection.inFrame(place, atStep: game.now)
         out.box.add(at, radius: reach)
@@ -386,7 +411,7 @@ final class CyclerScene: SKScene, CyclerHands {
             return
         }
         let done = game.endPull()
-        if case .launch = done { framing.launched() }
+        if case .launch = done { framing.launched() } else if done != nil { framing.acted() }
         if case .aimGate = done { onHand?(.turn) }
         guard case let .nudge(nudge) = done, let body = game.session.world.body(nudge.probe) else { return }
         // Its engine's flame, the other way.
@@ -409,21 +434,15 @@ final class CyclerScene: SKScene, CyclerHands {
         return true
     }
 
-    /// The player's hand has it.
-    private func takeCamera() {
-        hasMovedCamera = true
-        framing.letGo(pick: game.picked?.thing)
-    }
-
     func pan(by delta: Vec2) {
-        takeCamera()
         frameCamera.pan(byScreen: delta)
+        keepView()
     }
 
     func zoom(by factor: Double, about point: Vec2) {
-        takeCamera()
         let scale = frameCamera.camera.scale, to = max(Self.zoom.lowerBound, min(Self.zoom.upperBound, scale * factor))
         frameCamera.zoom(by: to / scale, about: point)
+        keepView()
     }
 
     func doubleTap(at point: Vec2) {
@@ -660,7 +679,10 @@ final class CyclerScene: SKScene, CyclerHands {
         voice?.update()
         flashes.fade(real)
         glitter(played)
+        // (the way back to a probe that is followed stops under a finger, too, before it moves again)
+        if isSwitchingHome, fingers.areDown, frameCamera.isSwitching { stayPut() }
         frameCamera.advance(to: game.time)
+        if !frameCamera.isSwitching { isSwitchingHome = false }
         project()
         frameSubject(real)
         draw(played: played)

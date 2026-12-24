@@ -10,14 +10,18 @@ import SlingCore
 /// view and not much smaller than it; then one ease to a fresh fit. Whether the
 /// box is in view is asked of the camera it is heading for, so a road that
 /// wobbles or shortens on the way there changes nothing.
+///
+/// And it comes back (0025). Home is the view the player last chose. It goes out
+/// at once, for a reason; when the reason is gone it waits a moment, in case
+/// another follows, and eases home, or to a nearer fit of what is still in hand.
 struct CyclerFraming {
     /// Every number of the active camera.
     enum Tuning {
         /// Points between a fitted box and the edges of the room for it, and how
         /// near the edges it may come before it is fitted again.
         static let fitMargin = 28.0, keepMargin = 10.0
-        /// A box smaller than this part of its fit is closed in on.
-        static let small = 0.45
+        /// A view this many times wider than the fit of what it holds closes in on it.
+        static let wide = 1.5
         /// It never closes in further than this, points per world unit: a short
         /// road keeps its neighbourhood round it.
         static let closest = 1.4
@@ -27,6 +31,12 @@ struct CyclerFraming {
         /// An ease is all but done after this long, s; with a finger pulling;
         /// and either with Reduce Motion on.
         static let ease = 0.7, pullEase = 1.1, reducedEase = 0.4
+        /// So is one that comes back: home, or closer in.
+        static let backEase = 1.2
+        /// The reason to come back has to last this long first, s.
+        static let dwell = 0.4
+        /// A launch with nothing to hold after it is watched this long once its road is in view, s.
+        static let look = 2.0
         /// With a finger pulling, what it pulls may slide this far, points,
         /// before the view widens more than it has to instead,
         static let slide = 40.0
@@ -73,57 +83,121 @@ struct CyclerFraming {
         var box = Box()
         /// Where the thing a finger is pulling is; nil without one. The view then only widens.
         var pulled: Vec2?
-        /// False: never nearer than the view is.
-        var mayCloseIn = true
+        /// Held from home: the view is home if that shows it, and else no nearer than home is.
+        var isFromHome = false
+    }
+
+    /// A view, in the coordinates of the frame of a body.
+    struct Home: Equatable {
+        var frame: BodyID
+        var view: Camera
     }
 
     /// The camera is this one's to move, and not the player's.
     private(set) var isActive = false
-    /// A launch was let go of with nothing left in hand: its road is fitted once.
+    /// A launch was let go of: its road is fitted once, and watched for a while.
     private(set) var isLastLook = false
-    /// That road's fit is on its way, and is the last.
-    private var isFinishing = false
+    /// How much of that is left, s, and whether its road has been fitted.
+    private var look = (left: 0.0, isFitted: false)
+    /// Nothing is left to hold, and it is on its way home.
+    private(set) var isComingHome = false
+    /// For how long there has been a reason to come back, s.
+    private var waited = 0.0
+
+    /// The view the player last chose in the star's frame; the opening view until then,
+    private var starHome: Home
+    private var hasChosen = false
+    /// and the one chosen since in the frame of a body that is followed.
+    private var followed: Home?
+    /// Where it comes back to: the view the player last chose.
+    var home: Home { followed ?? starHome }
+
     private var pick: CyclerThing?
+    /// What is held has changed, or a pull on it is over: its view is looked at afresh.
+    private var isFresh = false
+    /// The pull there is: whether the player had the camera when it began, and the view then.
+    private var pull: (wasByHand: Bool, view: Camera?)?
+    /// It did something.
+    private var hasActed = false
+    /// The view before a pull that was called off, until it is back there.
+    private var before: Camera?
+
     /// Where the camera is heading. Nil: nowhere.
     private(set) var goal: Camera?
+    /// It is heading back there, and not out.
+    private var isGoingBack = false
     private var isPulling = false
     /// How fast the middle moves, and the world units in a point grow, a second.
     private var velocity = (middle: Vec2.zero, unit: 0.0)
     private let limits: ClosedRange<Double>
 
-    /// `limits`: of the scale, points per world unit.
-    init(limits: ClosedRange<Double>) { self.limits = limits }
+    /// `limits`: of the scale, points per world unit. `opening`: home, until the player chooses another view.
+    init(limits: ClosedRange<Double>, opening: Home) { (self.limits, starHome) = (limits, opening) }
 
     // MARK: Whose camera it is
 
-    /// What is in hand, and whether a pull is out of its dead zone. A new pick
-    /// or a pull takes the camera; with neither, it stays where it is.
-    mutating func attend(pick now: CyclerThing?, isPulling: Bool) {
-        if isPulling || (now != nil && now != pick) { isActive = true }
-        if isPulling || now != nil { isLastLook = false }
+    /// What is in hand, whether a pull is out of its dead zone, and whether any
+    /// finger is down at all. A new pick or a pull takes the camera; with
+    /// neither, it goes home.
+    mutating func attend(pick now: CyclerThing?, isPulling: Bool, isTouching: Bool? = nil) {
+        let isTouching = isTouching ?? isPulling, isNew = now != nil && now != pick
+        if isPulling, pull == nil { (pull, before) = ((!isActive && now != nil && !isNew, nil), nil) }
+        if isPulling || isNew { (isActive, isComingHome, waited) = (true, false, 0) }
+        // (Tide in hand has nothing more to show than what it has just launched)
+        if isPulling || (isNew && now != .tide) { isLastLook = false }
+        if isNew { (isFresh, before) = (true, nil) }
         pick = now
+        if isTouching {
+            waited = 0
+        } else {
+            if let pull {
+                isFresh = true
+                if !hasActed { if pull.wasByHand { isActive = false } else { before = pull.view } }
+            }
+            (pull, hasActed) = (nil, false)
+        }
         if now == nil, !isPulling, !isLastLook { isActive = false }
-        if isActive { isFinishing = false }
     }
 
-    /// The player's hand has the camera: until the pick is no longer `pick`, or a pull begins.
-    mutating func letGo(pick now: CyclerThing?) {
+    /// The player's hand has the camera, and has put it at `home`: it is
+    /// theirs until the pick is no longer `pick`, or a pull begins.
+    mutating func letGo(pick now: CyclerThing?, at home: Home) {
         pick = now
-        (isActive, isLastLook) = (false, false)
+        (isActive, isLastLook, isComingHome, waited) = (false, false, false, 0)
+        (pull, before) = (nil, nil)
         stop()
+        if home.frame == starHome.frame {
+            (starHome, followed, hasChosen) = (home, nil, true)
+        } else {
+            followed = home
+        }
     }
 
-    /// A pull has launched something. If nothing is in hand after it, its road is fitted, once.
+    /// The opening view is another one now (the screen was turned): so is home, unless the player has chosen one.
+    mutating func open(at view: Camera) {
+        if !hasChosen { starHome.view = view }
+    }
+
+    /// There is no frame of `body` any more: home is the view last chosen in the star's.
+    mutating func lost(_ body: BodyID) {
+        if followed?.frame == body { followed = nil }
+    }
+
+    /// The pull that has just ended did something: it wasn't called off.
+    mutating func acted() { hasActed = true }
+
+    /// It launched something. Unless that comes to hand its road is fitted, once, and watched.
     mutating func launched() {
+        acted()
         guard isActive else { return }
         isLastLook = true
+        look = (Tuning.look, false)
     }
 
     /// The camera's coordinates are other ones now.
     mutating func stop() {
         goal = nil
         velocity = (.zero, 0)
-        isFinishing = false
     }
 
     // MARK: Fits
@@ -176,28 +250,124 @@ struct CyclerFraming {
 
     /// A frame, `seconds` long. `subject`: nil when there is nothing to go by
     /// (its road isn't worked out yet, a finger has only just landed): it glides
-    /// to a stop. Gives the camera, if it moves.
-    mutating func frame(_ seconds: Double, _ camera: Camera, subject: Subject?, in room: Room, reducesMotion: Bool = false) -> Camera? {
+    /// to a stop. `isStill`: it stops at once, whatever it was doing, and goes on
+    /// from there when that is over. `isHomeElsewhere`: home
+    /// is in another frame than the camera, and it is for the caller to go
+    /// there once `isComingHome`. Gives the camera, if it moves.
+    mutating func frame(_ seconds: Double, _ camera: Camera, subject: Subject?, in room: Room, isStill: Bool = false,
+                        isHomeElsewhere: Bool = false, reducesMotion: Bool = false) -> Camera? {
+        if isStill {
+            pause(seconds)
+            return nil
+        }
         let hasPull = subject?.pulled != nil
         if hasPull, !isPulling {
+            if pull?.view == nil { pull?.view = camera }
             // (what it was heading for may be nearer, or slide the thing from under the finger)
             goal = nil
             velocity.unit = max(0, velocity.unit)
         }
         isPulling = hasPull
-        if isActive ? subject == nil : !isFinishing { goal = nil }
-        if isActive, let subject, !subject.box.isEmpty {
-            let box = subject.box, at = goal ?? camera, isHeld = Self.holds(box, at, in: room.inset(Tuning.keepMargin))
-            if let pulled = subject.pulled {
-                if !isHeld { goal = widened(box, about: pulled, from: camera, most: min(at.scale, camera.scale), in: room) }
-            } else {
-                if !isHeld || (subject.mayCloseIn && at.scale < Tuning.small * fitting(box, room)) {
-                    goal = fit(box, from: camera, in: room, mayCloseIn: subject.mayCloseIn)
-                }
-                if isLastLook { (isLastLook, isActive, isFinishing) = (false, false, goal != nil) }
-            }
+        if isLastLook, !isPulling {
+            watch(seconds, camera, subject, room)
+        } else if isActive {
+            hold(seconds, camera, subject, room, isHomeElsewhere)
+        } else {
+            comeHome(seconds, camera, isHomeElsewhere)
         }
         return ease(seconds, camera, reducesMotion)
+    }
+
+    private mutating func pause(_ seconds: Double) {
+        if isLastLook {
+            if goal != nil { look.isFitted = false }
+        } else if isActive {
+            // (half way back is no place to stay)
+            if let goal, isGoingBack { (isFresh, before) = (true, goal) }
+        } else {
+            waited += seconds
+        }
+        (isPulling, isComingHome) = (false, false)
+        stop()
+    }
+
+    private mutating func head(for view: Camera, isBack: Bool) {
+        (goal, isGoingBack, waited) = (view, isBack, 0)
+        (isFresh, before) = (false, nil)
+    }
+
+    /// The road of a launch: brought into view if it isn't, never closed in on (the next launch may be a long one again).
+    private mutating func watch(_ seconds: Double, _ camera: Camera, _ subject: Subject?, _ room: Room) {
+        if !look.isFitted {
+            if let box = subject?.box, !box.isEmpty {
+                if !Self.holds(box, goal ?? camera, in: room.inset(Tuning.keepMargin)) {
+                    head(for: fit(box, from: camera, in: room, mayCloseIn: false), isBack: false)
+                }
+                look = (Tuning.look + (goal == nil ? 0 : Tuning.ease), true)
+            } else {
+                goal = nil
+            }
+        }
+        look.left -= seconds
+        guard look.left <= 0 else { return }
+        // (it has waited long enough)
+        (isLastLook, isFresh, waited) = (false, true, Tuning.dwell)
+        if pick == nil { isActive = false }
+    }
+
+    /// What is in hand or pulled: out at once when it leaves the view, back in once that has been too wide for a moment.
+    private mutating func hold(_ seconds: Double, _ camera: Camera, _ subject: Subject?, _ room: Room, _ isHomeElsewhere: Bool) {
+        guard let subject, !subject.box.isEmpty else {
+            goal = nil
+            return
+        }
+        let box = subject.box, at = goal ?? camera, near = room.inset(Tuning.keepMargin), isHeld = Self.holds(box, at, in: near)
+        if let pulled = subject.pulled {
+            if !isHeld { head(for: widened(box, about: pulled, from: camera, most: min(at.scale, camera.scale), in: room), isBack: false) }
+            return
+        }
+        let back: Camera, isTooWide: Bool
+        if subject.isFromHome {
+            // (seen from another frame, home is only a scale)
+            let base = isHomeElsewhere ? Camera(center: camera.center, scale: home.view.scale) : home.view
+            let isShown = Self.holds(box, base, in: near)
+            back = isShown ? base : fit(box, from: base, in: room, mayCloseIn: false)
+            if isShown, !isHomeElsewhere {
+                // (further in than where it leaves: at the very edge it doesn't go to and fro)
+                isTooWide = at != base && (isFresh || Self.holds(box, base, in: room.inset(Tuning.fitMargin)))
+            } else {
+                isTooWide = at.scale * (isFresh ? 1.05 : Tuning.wide) < back.scale
+            }
+        } else {
+            let fitted = fitting(box, room)
+            if let before {
+                back = Self.holds(box, before, in: near) && before.scale * Tuning.wide >= fitted ? before : fit(box, from: before, in: room)
+                isTooWide = at != back
+            } else {
+                back = fit(box, from: camera, in: room)
+                isTooWide = at.scale * Tuning.wide < fitted
+            }
+        }
+        if !isHeld {
+            head(for: back, isBack: false)
+        } else if isTooWide {
+            waited += seconds
+            if waited >= Tuning.dwell { head(for: back, isBack: true) }
+        } else {
+            (waited, isFresh, before) = (0, false, nil)
+        }
+    }
+
+    /// Nothing to hold. At home it never moves.
+    private mutating func comeHome(_ seconds: Double, _ camera: Camera, _ isHomeElsewhere: Bool) {
+        guard isHomeElsewhere || camera != home.view else {
+            (goal, isComingHome, waited) = (nil, false, 0)
+            return
+        }
+        waited += seconds
+        isComingHome = waited >= Tuning.dwell
+        goal = isComingHome && !isHomeElsewhere ? home.view : nil
+        isGoingBack = true
     }
 
     /// Critically damped, in the middle and in world units a point: the edges
@@ -206,7 +376,7 @@ struct CyclerFraming {
     private mutating func ease(_ seconds: Double, _ camera: Camera, _ reducesMotion: Bool) -> Camera? {
         guard goal != nil || velocity.unit != 0 || velocity.middle != .zero, seconds > 0 else { return nil }
         // (5.8: 98% of the way there)
-        let rate = 5.8 / (reducesMotion ? Tuning.reducedEase : isPulling ? Tuning.pullEase : Tuning.ease)
+        let rate = 5.8 / (reducesMotion ? Tuning.reducedEase : isPulling ? Tuning.pullEase : goal != nil && isGoingBack ? Tuning.backEase : Tuning.ease)
         let unit = 1 / camera.scale, range = (1 / limits.upperBound)...(1 / limits.lowerBound)
         // With nowhere to go, to where it would glide to a stop.
         let to = goal?.center ?? camera.center + velocity.middle * (1 / rate)
@@ -220,8 +390,8 @@ struct CyclerFraming {
         // There, to a twentieth of a point, and all but still.
         let isThere = (middle - to).length < 0.05 * next && abs(next - toUnit) < 1e-4 * next
         if isThere, velocity.middle.length < next, abs(velocity.unit) < 2e-3 * next {
-            stop()
-            return Camera(center: to, scale: 1 / toUnit)
+            defer { stop() }
+            return goal ?? Camera(center: to, scale: 1 / toUnit)
         }
         return Camera(center: middle, scale: 1 / next)
     }
