@@ -107,6 +107,33 @@ public struct World: Equatable, Sendable {
         updateMassiveContacts(events: &ignored)
     }
 
+    /// A world to go on with from what was written down of one: its bodies as
+    /// they were at `step`, the inputs still to come and the burns under way
+    /// (each by the input it came from), both in the order the world had them.
+    /// It evolves bit-identically to the world it was taken from; what isn't
+    /// asked for here is worked out from what is. A body on a rail is where its
+    /// rail says at `step`, whatever position it is given with. (As with
+    /// `adding`, a close encounter that was going on begins anew.)
+    ///
+    /// Throws for anything a world couldn't have held, as `init` and `schedule` do.
+    public init(resuming bodies: [Body], at step: Int, config: Config, pendingInputs: [Impulse], burning: [Impulse]) throws(SimError) {
+        try self.init(config: config, bodies: bodies, step: step)
+        for impulse in burning {
+            guard let i = index(of: impulse.shipID) else { throw .unknownBody(impulse.shipID) }
+            guard self.bodies[i].isShip else { throw .notAShip(impulse.shipID) }
+            guard self.bodies[i].crash == nil else { throw .shipCrashed(impulse.shipID) }
+            guard impulse.deltaV.x.isFinite, impulse.deltaV.y.isFinite else { throw .nonFiniteImpulse(impulse.shipID) }
+            guard case let .finite(a) = impulse.thrust, a.isFinite, a > 0 else { throw .invalidThrust(impulse.shipID) }
+            guard impulse.checkedEndStep(dt: config.dt) != nil else { throw .burnTooLong(impulse.shipID) }
+            guard activeBurn(for: impulse.shipID) == nil else { throw .burnOverlap(impulse.shipID) }
+            guard let burn = ActiveBurn(impulse, dt: config.dt), burn.startStep < step, step < burn.endStep else {
+                throw .invalidArgument("a burn that isn't under way")
+            }
+            activeBurns.append(burn)
+        }
+        for impulse in pendingInputs { try schedule(impulse) }
+    }
+
     /// A copy of a world with only the bodies at `keep` (ascending indices,
     /// every massive body among them). Caches and event state carry over, and
     /// so do the inputs and burns of every ship kept.
