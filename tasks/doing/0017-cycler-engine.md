@@ -1,7 +1,7 @@
 ---
 id: 0017
 title: Engine for cycler: bodies on rails, ships that come and go
-owner:
+owner: claude-opus (coordinator t18f)
 depends-on: 0016
 model: opus
 branch: task/0017-cycler-engine
