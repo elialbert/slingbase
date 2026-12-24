@@ -102,6 +102,8 @@ struct CyclerSound {
 
         case let .home(probe, step, worth, rich, far, flow):
             let last = lastDelivery[probe]
+            // (those of passes long over go, or there would be one for every probe there ever was)
+            if lastDelivery.count >= 32 { lastDelivery = lastDelivery.filter { step - $0.value <= Self.passSteps } }
             lastDelivery[probe] = step
             if let last, step - last <= Self.passSteps { return }
             let up = far ? 1.5 : 1.0

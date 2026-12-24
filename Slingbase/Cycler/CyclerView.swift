@@ -9,11 +9,17 @@ struct CyclerView: View {
     @State private var feedback: CyclerFeedback
 
     init() {
-        #if DEBUG
-        let scene = CyclerScene(game: CyclerGame(config: CyclerDemo.config()))
-        #else
-        let scene = CyclerScene()
-        #endif
+        let (save, keeper) = CyclerKeeper.open(), scene: CyclerScene
+        if let save {
+            scene = CyclerScene(save)
+        } else {
+            #if DEBUG
+            scene = CyclerScene(game: CyclerGame(config: CyclerDemo.config()))
+            #else
+            scene = CyclerScene()
+            #endif
+        }
+        scene.keeper = keeper
         let feedback = CyclerFeedback()
         #if DEBUG
         // `-SBMute YES`: no sound or haptics. `-SBSound YES`: both from the
@@ -34,7 +40,7 @@ struct CyclerView: View {
         SpriteView(scene: scene, preferredFramesPerSecond: 120, options: [.ignoresSiblingOrder])
             .background(Color.black)
             .onChange(of: scenePhase) { _, phase in
-                if phase != .active { scene.interrupt() }
+                if phase != .active { scene.leave() }
                 feedback.setActive(phase == .active)
             }
     }

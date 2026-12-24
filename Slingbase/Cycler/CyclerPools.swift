@@ -172,8 +172,8 @@ final class RingPool: SpritePool {
         let k = used
         guard let s = next() else { return }
         // (each is √2 finer than the one before)
-        let last = Double(textures.rings.count - 1)
-        let kind = Int(min(last, max(0, (2 * log2(textures.rings[0].thickness * radius / width)).rounded())))
+        let last = textures.rings.count - 1
+        let kind = Int(showing: 2 * log2(textures.rings[0].thickness * radius / width), in: 0...last)
         if kinds[k] != kind {
             kinds[k] = kind
             s.texture = textures.rings[kind].texture
@@ -217,6 +217,7 @@ final class CircleNode {
     }
 
     func show(_ at: Vec2, radius r: Double, _ shape: Shape = .whole, alpha: Double = 1, turn: Double = 0) {
+        guard r.isFinite, r > 0 else { return hide() }
         node.isHidden = false
         node.position = CGPoint(at)
         node.alpha = min(1, max(0, alpha))
@@ -259,7 +260,10 @@ final class CircleNode {
         case let .dashes(on, off, on2, off2):
             path.addEllipse(in: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r))
             // A whole number of them, so there is no seam.
-            let all = on + off + on2 + off2, fit = 2 * .pi * r / (all * max(1, (2 * .pi * r / all).rounded()))
+            // (And no more than anyone could tell from a line: a circle that big is nearly all off screen.)
+            let all = on + off + on2 + off2
+            guard 2 * .pi * r / all < 20_000 else { return path }
+            let fit = 2 * .pi * r / (all * max(1, (2 * .pi * r / all).rounded()))
             return path.copy(dashingWithPhase: 0, lengths: (on2 > 0 ? [on, off, on2, off2] : [on, off]).map { $0 * fit })
         }
         return path

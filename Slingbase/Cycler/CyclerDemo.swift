@@ -31,6 +31,8 @@ import UIKit
 /// - `-SBLandscape YES`: turned on its side.
 /// - `-SBFollow Tide`: the camera follows a planet.
 /// - `-SBHideStats YES`: no frame-rate line.
+/// - `-SBSave YES`: the game is loaded and saved as ever. With any other of these it is neither (`CyclerKeeper`).
+/// - `-SBFresh YES`: starts over; the game there was is moved aside.
 @MainActor
 struct CyclerDemo {
     private static let finger = ObjectIdentifier(CyclerDemo.self)

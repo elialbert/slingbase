@@ -13,7 +13,11 @@ struct CyclerPlayer {
     private let finger = ObjectIdentifier(CyclerPlayer.self), other = ObjectIdentifier(CyclerScene.self)
 
     init(config: CyclerConfig = CyclerConfig()) {
-        scene = CyclerScene(game: CyclerGame(config: config))
+        self.init(scene: CyclerScene(game: CyclerGame(config: config)))
+    }
+
+    init(scene: CyclerScene) {
+        self.scene = scene
         scene.update(clock)
     }
 

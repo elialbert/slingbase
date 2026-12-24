@@ -108,7 +108,8 @@ enum CyclerRules {
 
     /// Lost probes' slots light again; seeds arrive back at Tide.
     private static func cool(_ s: inout CyclerState, step: Int, events: inout [CyclerEvent]) {
-        while let first = s.cooling.first, first <= step { s.cooling.removeFirst() }
+        let lit = s.cooling.firstIndex { $0 > step } ?? s.cooling.count
+        if lit > 0 { s.cooling.removeFirst(lit) }
         guard !s.returningSeeds.isEmpty else { return }
         for seed in s.returningSeeds where seed.until <= step { events.append(.seedReady(seed.kind)) }
         s.returningSeeds.removeAll { $0.until <= step }
@@ -249,7 +250,9 @@ enum CyclerRules {
     }
 
     private static func lightSlots(_ s: inout CyclerState, events: inout [CyclerEvent]) {
-        while s.goal > 0, s.banked >= s.goal {
+        // (Not without end in one step, if the goal is next to nothing: what is over is for the next.)
+        for _ in 0..<1000 {
+            guard s.goal > 0, s.banked >= s.goal else { return }
             s.banked -= s.goal
             s.goal *= s.config.slotGrow
             if s.slots < s.config.maxProbes { s.slots += 1 }

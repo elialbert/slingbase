@@ -1,0 +1,541 @@
+import Foundation
+import SlingCore
+import Testing
+@testable import CyclerCore
+
+/// Games written down and gone on with (0026).
+struct SaveTests {
+    /// Written down and read again.
+    func again(_ s: CyclerSession, _ table: CyclerSave.Table = .init()) throws -> CyclerSave {
+        try CyclerSave(data: CyclerSave(session: s, table: table).encoded())
+    }
+
+    /// The same moment, before either has gone on: all that a world is but what a step begins by working out.
+    func expectSameMoment(_ a: CyclerSession, _ b: CyclerSession, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(a.state == b.state, sourceLocation: sourceLocation)
+        #expect(a.world.step == b.world.step && a.world.config == b.world.config, sourceLocation: sourceLocation)
+        #expect(a.world.bodies == b.world.bodies, sourceLocation: sourceLocation)
+        #expect(a.world.pendingInputs == b.world.pendingInputs && a.world.activeBurns == b.world.activeBurns, sourceLocation: sourceLocation)
+        #expect(Array(a.pending) == Array(b.pending), sourceLocation: sourceLocation)
+    }
+
+    // MARK: Exactly the same game
+
+    /// A game a player could have had, by the log alone, in which everything
+    /// happens: ten probes, nudges, seeds, stations, a turned gate, comets, all
+    /// the stages. `each` is shown it before every step.
+    static func play(steps: Int, _ each: (inout CyclerSession) throws -> Void = { _ in }) throws -> CyclerSession {
+        var config = CyclerConfig()
+        config.startProbes = 8
+        config.stageScale = 0.04
+        var s = CyclerSession(config: config), kinds = [SeedKind.relay, .gate, .relay]
+        while s.step < steps {
+            try each(&s)
+            if s.step % 90 == 0, s.state.slotsReady > 0 {
+                let k = Double(s.state.nextID.rawValue)
+                try s.commit(.launch(Launch(direction: s.heading(1.3 * k), dv: 5 + (3 * k).truncatingRemainder(dividingBy: 8))), atStep: s.step + Cycler.lead)
+            }
+            if s.step % 400 == 50, let probe = s.state.probes.last(where: { $0.seed == nil }) {
+                try s.commit(.nudge(Nudge(probe: probe.id, deltaV: Vec2(1.5, -3), startStep: s.step + Cycler.lead)))
+            }
+            if s.step % 60 == 0, let kind = kinds.first, s.state.seedsReady(kind) > 0, !s.state.probes.contains(where: { $0.seed != nil }) {
+                try s.commit(.launch(Launch(direction: s.heading(0.15 + 0.4 * Double(kinds.count)), dv: 9, load: .seed(kind))))
+            }
+            if s.step % 60 == 30, let seed = s.state.probes.first(where: { $0.seed != nil }), s.step - seed.born > 700 {
+                try s.commit(.deploy(seed.id))
+            }
+            let built = s.state.stations.count
+            s.stepOnce()
+            if s.state.stations.count > built {
+                kinds.removeFirst()
+                if let gate = s.state.stations.last, gate.kind == .gate { try s.commit(.aimGate(gate.id, turn: 0.4), atStep: s.step + 30) }
+            }
+        }
+        return s
+    }
+
+    @Test func aGameSavedAndGoneOnWithIsTheGameNeverSaved() throws {
+        let long = 14_400
+        var saves: [CyclerSession] = [], seen: Set<String> = [], marks: [CyclerSession] = []
+        let whole = try Self.play(steps: long) { s in
+            if s.step % 1200 == 0 { marks.append(s) }
+            // At odd moments, and once in each kind of moment that is easily got wrong.
+            var kinds: [String] = s.step % 1709 == 1 ? ["\(s.step)"] : []
+            if !s.world.activeBurns.isEmpty { kinds.append("burning") }
+            if !s.world.pendingInputs.isEmpty { kinds.append("to burn") }
+            if !s.pending.isEmpty { kinds.append("asked for") }
+            if s.state.probes.contains(where: { $0.insideGates.bits != 0 }) { kinds.append("in a gate") }
+            if s.state.probes.contains(where: { $0.gave > 0 }) { kinds.append("handing over") }
+            if s.state.probes.contains(where: { $0.dunePass.distance.isFinite || $0.atlasPass.distance.isFinite }) { kinds.append("passing a planet") }
+            if !s.state.cooling.isEmpty { kinds.append("cooling") }
+            if Comet.present(at: Double(s.step) * dt, config: s.state.config) != nil { kinds.append("comet") }
+            if s.state.probes.contains(where: { $0.seed != nil }) { kinds.append("seed") }
+            kinds.append("stage \(s.state.stage)")
+            for kind in kinds where seen.insert(kind).inserted {
+                let read = try again(s).session
+                expectSameMoment(read, s)
+                saves.append(read)
+            }
+        }
+        for kind in ["burning", "to burn", "asked for", "in a gate", "handing over", "passing a planet", "comet", "seed", "stage 0", "stage 5"] {
+            #expect(seen.contains(kind), "\(kind) never came up")
+        }
+        #expect(whole.state.stations.count == 3)
+        marks.append(whole)
+        for save in saves {
+            // For a few thousand steps (or to the end), with what the player did from then on.
+            var s = CyclerSession.replay(from: save.checkpoint(), log: whole.log.filter { $0.step >= save.step })
+            // (what had been asked for by then is in the save itself)
+            #expect(save.pending.allSatisfy(s.log.contains))
+            let mark = marks.first { $0.step >= save.step + 2400 } ?? whole
+            s.advance(steps: mark.step - s.step)
+            expectSame(s, mark)
+        }
+    }
+
+    /// Without going by the log of the game it came from.
+    @Test func whatWasAskedForIsDoneAfterASave() throws {
+        var s = CyclerSession()
+        s.advance(steps: 100)
+        try s.commit(.launch(Launch(direction: s.heading(1), dv: 6)), atStep: 112)
+        try s.commit(.launch(Launch(direction: s.heading(2), dv: 7, load: .light)), atStep: 112)
+        s.advance(steps: 5)
+        var read = try again(s).session
+        s.advance(steps: 4000)
+        read.advance(steps: 4000)
+        #expect(read.state.nextID == BodyID(102))
+        expectSame(read, s)
+    }
+
+    @Test func everyActionAndTheTableComeBack() throws {
+        var s = CyclerSession()
+        s.advance(steps: 7)
+        let id = BodyID(104), station = StationID(slot: 5)
+        let actions: [CyclerAction] = [
+            .launch(Launch(direction: Vec2(0.6, 0.8), dv: 0.1)), .launch(Launch(direction: Vec2(1, 0), dv: 3, load: .light)),
+            .launch(Launch(direction: Vec2(-1, -0.0), dv: 3, load: .heavy)), .launch(Launch(direction: Vec2(0, 1), dv: 3, load: .seed(.relay))),
+            .launch(Launch(direction: Vec2(0, 1), dv: 3, load: .seed(.gate))), .nudge(Nudge(probe: id, deltaV: Vec2(0.1, -1e-300), startStep: 99)),
+            .retire(id), .deploy(id), .reclaim(station), .aimGate(station, turn: -.pi),
+        ]
+        for (k, action) in actions.enumerated() { try s.commit(action, atStep: 7 + k / 3) }
+        let table = CyclerSave.Table(home: .init(frame: Cycler.star, center: Vec2(1.0 / 3, -7), scale: 0.7),
+                                     followed: .init(frame: Cycler.dune, center: .zero, scale: 1.1), chosen: .gate, prefersLight: true)
+        let read = try again(s, table)
+        #expect(read.table == table)
+        #expect(read.session.log == s.log && read.session.log.map(\.action) == actions)
+        #expect(try again(s).table == .init())
+        // A view that isn't one is no reason to lose the game.
+        #expect(try again(s, .init(home: .init(frame: Cycler.star, center: Vec2(.nan, 0), scale: 1), prefersLight: true)).table == .init(prefersLight: true))
+    }
+
+    @Test func numbersComeBackToTheBit() throws {
+        var values: [Double] = [0, -0.0, 1.0 / 3, 0.1, -.pi, 1e-300, 1e300, .infinity, -.infinity, .nan, .ulpOfOne, 1 - .ulpOfOne / 2, Double(1 << 53),
+                      .leastNonzeroMagnitude, -.leastNonzeroMagnitude, .leastNormalMagnitude, .greatestFiniteMagnitude]
+        var random = Mulberry32(seed: 26)
+        for _ in 0..<500 {
+            let high = UInt64(random.next() * 4_294_967_296), low = UInt64(random.next() * 4_294_967_296)
+            values.append(Double(bitPattern: high << 32 | low))
+        }
+        let read = try JSONDecoder().decode([SaveBits].self, from: JSONEncoder().encode(values.map(SaveBits.init)))
+        #expect(read.map(\.value.bitPattern) == values.map(\.bitPattern))
+    }
+
+    /// The config is the game's own, whatever a later build's defaults are.
+    @Test func everySettingComesBack() throws {
+        var c = CyclerConfig()
+        // (every one that is a number is another than its default)
+        let paths: [WritableKeyPath<CyclerConfig, Double>] = [
+            \.skimRadius, \.skimRate, \.skimPace, \.cargoCap, \.deliveryRadius, \.beamRate, \.rechargeRate, \.probeTank, \.maxLaunchDv, \.maxNudgeDv,
+            \.aimTimeScale, \.nudgeTimeScale, \.previewSec, \.speed, \.slotGoal, \.slotGrow, \.slingshotCharge, \.regenRate, \.overdriveSec,
+            \.overdriveBoost, \.cometEvery, \.cometFirst, \.attuneReach, \.gentleNudge, \.stageScale, \.seedTank, \.relayRadius, \.gateRadius, \.gateDv, \.snapRadius,
+        ]
+        for (k, path) in paths.enumerated() { c[keyPath: path] *= 1.1 + 0.01 * Double(k) }
+        (c.slingshotDrag, c.startProbes, c.maxProbes, c.renewal, c.comets, c.attuneAfter) = (false, 5, 12, .finite, false, 4)
+        // (and there is none that this test doesn't know of)
+        #expect(Mirror(reflecting: c).children.count == paths.count + 6)
+        #expect(try again(CyclerSession(config: c)).session.state.config == c)
+    }
+
+    // MARK: The promise
+
+    static let fixtures = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../fixtures/cycler/saves").standardizedFileURL
+
+    static func fixture(_ name: String) throws -> CyclerSave { try CyclerSave(data: Data(contentsOf: fixtures.appending(path: name))) }
+
+    /// What a save holds, for a glance: every number that isn't whole to six places.
+    static func describe(_ save: CyclerSave) -> [String] {
+        func n(_ value: Double) -> String { String(format: "%.6f", value) }
+        func at(_ v: Vec2) -> String { "(\(n(v.x)), \(n(v.y)))" }
+        let s = save.session.state, w = save.session.world
+        var lines = ["step \(w.step), stage \(s.stage), \(s.slots) slots, next \(s.nextID), cooling \(s.cooling), stages at \(n(s.config.stageScale))"]
+        lines.append("total \(n(s.total)), banked \(n(s.banked)) of \(n(s.goal)), flow \(n(s.flow.rate)), peak \(n(s.flow.peak))")
+        lines.append("\(s.rocks.count) rocks with \(n(s.rocks.reduce(0) { $0 + $1.ore })), comet \(s.comet.number) with \(n(s.comet.ore.reduce(0, +)))")
+        for p in s.probes {
+            let body = w.body(p.id)!
+            lines.append("\(p.id) \(p.seed.map { "\($0) seed" } ?? (p.heavy ? "heavy" : "light")) at \(at(body.position)) going \(at(body.velocity)), "
+                + "cargo \(n(p.cargo)) worth \(n(p.worth)), fuel \(n(p.fuel)), streak \(p.streak), brought \(n(p.brought))")
+        }
+        for t in s.stations {
+            lines.append("\(t.kind) \(t.id.slot) a \(n(t.orbit.semiMajorAxis)) e \(n(t.orbit.eccentricity)), turn \(n(t.turn)), relayed \(n(t.relayed)), snap \(t.snap.map { "\($0.planet) \($0.side)" } ?? "none")")
+        }
+        lines.append("burns \(w.pendingInputs.count) + \(w.activeBurns.count), asked for \(save.session.pending.map(\.step))")
+        let table = save.table
+        lines.append("home \(table.home.map { "\($0.frame) \(at($0.center)) \(n($0.scale))" } ?? "none"), followed \(table.followed.map { "\($0.frame) \(n($0.scale))" } ?? "none"), "
+            + "chosen \(table.chosen.map { "\($0)" } ?? "none"), light \(table.prefersLight)")
+        return lines
+    }
+
+    /// **The promise: every save ever made by a build that was out opens in this
+    /// one.** If a change makes this fail, the change is wrong, not the test:
+    /// add a version and a way to it from the older ones (`CyclerSave`). Never
+    /// change or drop a file here, nor what is said of it below.
+    @Test(arguments: SaveFixtures.held.keys.sorted()) func everySaveEverMadeOpens(name: String) throws {
+        let save = try Self.fixture(name)
+        #expect(Self.describe(save) == SaveFixtures.held[name])
+        // It can be played on, looked ahead in, and saved.
+        var s = save.session
+        for probe in s.state.probes.prefix(2) {
+            var ahead = try #require(s.predictor(probe: probe.id))
+            #expect(try ahead.run(seconds: 10).steps.count > 1)
+        }
+        let id = s.state.nextID
+        try s.commit(.launch(Launch(direction: Vec2(1, 0), dv: 5, load: .light)), atStep: s.step + Cycler.lead)
+        var read = try again(s, save.table)
+        #expect(read.table == save.table)
+        read.session.advance(steps: 3000)
+        s.advance(steps: 3000)
+        expectSame(read.session, s)
+        #expect(s.state.nextID > id || save.session.state.slotsReady == 0)
+    }
+
+    /// Every fixture is looked at, and there are some of every version there has been.
+    @Test func noSaveIsForgotten() throws {
+        let files = try FileManager.default.contentsOfDirectory(atPath: Self.fixtures.path).filter { $0.hasSuffix(".sav") }
+        #expect(Set(files) == Set(SaveFixtures.held.keys))
+        for version in 1...CyclerSave.version { #expect(files.contains { $0.hasPrefix("v\(version)-") }) }
+    }
+
+    /// Writes this version's fixtures, those that aren't there, and says what they hold:
+    /// `CYCLER_WRITE_SAVES=1 swift test --filter writeTheFixtures`.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CYCLER_WRITE_SAVES"] != nil)) func writeTheFixtures() throws {
+        func write(_ name: String, _ save: CyclerSave) throws {
+            let file = Self.fixtures.appending(path: "v\(CyclerSave.version)-\(name).sav")
+            if !FileManager.default.fileExists(atPath: file.path) { try save.encoded().write(to: file) }
+            print("        \"\(file.lastPathComponent)\": [")
+            for line in Self.describe(save) { print("            \"\(line)\",") }
+            print("        ],")
+        }
+        var early = CyclerSession()
+        early.advance(steps: 240)
+        try early.launch(1.2, 6)
+        early.advance(steps: 700)
+        try early.launch(0.4, 9)
+        early.advance(steps: 300)
+        try early.commit(.nudge(Nudge(probe: BodyID(100), deltaV: Vec2(2, 1.5), startStep: early.step + Cycler.lead)))
+        early.advance(steps: 1)
+        try early.commit(.launch(Launch(direction: early.heading(2), dv: 7)), atStep: early.step + Cycler.lead)
+        try write("early", CyclerSave(session: early))
+
+        var built: CyclerSession?, comet: CyclerSession?
+        let last = try Self.play(steps: 14_400) { s in
+            if built == nil, s.state.stations.count == 3, !s.world.activeBurns.isEmpty { built = s }
+            if comet == nil, s.state.stage >= 3, s.state.comet.ore.contains(where: { $0 > 0 && $0 < Cycler.cometMoteOre }) { comet = s }
+        }
+        try write("built", CyclerSave(session: built ?? last, table: .init(home: .init(frame: Cycler.star, center: Vec2(40, -25), scale: 0.8), prefersLight: true)))
+        try write("comet", CyclerSave(session: #require(comet), table: .init(followed: .init(frame: Cycler.dune, center: .zero, scale: 1.25), chosen: .relay)))
+    }
+
+    // MARK: Bad files
+
+    /// Every way a file can be torn or worn, and none is taken for a game.
+    @Test func aDamagedFileIsRefused() throws {
+        let good = try CyclerSave(session: Self.play(steps: 600)).encoded()
+        #expect(throws: Never.self) { try CyclerSave(data: good) }
+        for bytes in [Data(), Data([0]), Data("\n".utf8), Data(count: 5000), Data("cycler-save 1\n".utf8), Data("cycler-save 99999999999999999999 0\n".utf8)] {
+            #expect(throws: CyclerSaveError.self) { try CyclerSave(data: bytes) }
+        }
+        var random = Mulberry32(seed: 5)
+        func pick(_ n: Int) -> Int { Int(random.next() * Double(n)) }
+        for k in 0..<400 {
+            // (all of the header, and places all over the rest)
+            var flipped = good
+            flipped[k < 40 ? k : pick(good.count)] ^= UInt8(1 << pick(8))
+            #expect(throws: CyclerSaveError.self) { try CyclerSave(data: flipped) }
+            #expect(throws: CyclerSaveError.self) { try CyclerSave(data: good.prefix(k < 60 ? k : pick(good.count))) }
+        }
+        #expect(throws: CyclerSaveError.self) { try CyclerSave(data: good + good) }
+    }
+
+    /// `body` as a file, whole as far as anyone can tell.
+    func sealed(_ body: Data, version: Int = 1) -> Data {
+        Data("cycler-save \(version) \(SaveBits.hex(CyclerSave.checksum(body)))\n".utf8) + body
+    }
+
+    @Test func aNewerBuildsFileIsAnErrorAndNotAGuess() throws {
+        let form = SaveV1(CyclerSave(session: CyclerSession()))
+        #expect(throws: CyclerSaveError.newer(version: 2)) { try CyclerSave(data: sealed(form.json(), version: 2)) }
+        var tree = try #require(JSONSerialization.jsonObject(with: form.json()) as? [String: Any])
+        #expect(throws: Never.self) { try CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: tree))) }
+        tree["system"] = ["seed": 7]
+        #expect(throws: CyclerSaveError.self) { try CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: tree))) }
+    }
+
+    /// Files that are whole and say absurd things: refused, or a game that can be played.
+    @Test func anAbsurdFileNeverCrashes() throws {
+        let game = try Self.play(steps: 3000)
+        let body = try SaveV1(CyclerSave(session: game, table: .init(home: .init(frame: Cycler.star, center: .zero, scale: 1), chosen: .relay))).json()
+        var random = Mulberry32(seed: 11), refused = 0, played = 0
+        func pick(_ n: Int) -> Int { min(n - 1, Int(random.next() * Double(n))) }
+        let odd: [Double] = [0, -0.0, 1, -1, 1e-300, 1e8, 1e15, 1e300, .infinity, -.infinity, .nan], hexes = odd.map { SaveBits.hex($0.bitPattern) }
+        func spoiled(_ value: Any) -> Any {
+            // Down a random branch, to a leaf or something on the way.
+            if var object = value as? [String: Any], !object.isEmpty {
+                let key = object.keys.sorted()[pick(object.count)]
+                if pick(12) == 0 { object[key] = nil } else { object[key] = spoiled(object[key]!) }
+                return object
+            }
+            if var list = value as? [Any], !list.isEmpty {
+                switch pick(8) {
+                case 0: list.remove(at: pick(list.count))
+                case 1: list.append(list[pick(list.count)])
+                case 2: list = Array(repeating: list[0], count: 5000)
+                default:
+                    let k = pick(list.count)
+                    list[k] = spoiled(list[k])
+                }
+                return list
+            }
+            if value is String { return pick(6) == 0 ? "?" : hexes[pick(hexes.count)] }
+            return [0, 1, -1, 7, 99, 1_000_000, 1 << 53, Int.max, Int.min][pick(9)]
+        }
+        let tree = try JSONSerialization.jsonObject(with: body)
+        for _ in 0..<500 {
+            let data = try sealed(JSONSerialization.data(withJSONObject: spoiled(tree)))
+            do {
+                var s = try CyclerSave(data: data).session
+                played += 1
+                s.advance(steps: 130)
+                for probe in s.state.probes.prefix(1) {
+                    var ahead = s.predictor(probe: probe.id)
+                    if let road = try ahead?.run(seconds: 3) { _ = s.state.readPath(road) }
+                }
+                _ = try CyclerSave(session: s).encoded()
+            } catch is CyclerSaveError { refused += 1 }
+        }
+        #expect(played > 50 && refused > 50, "\(played) played, \(refused) refused")
+    }
+
+    /// The game the spoiled files are made from: everything built, a burn under way, and something of each kind asked for.
+    static func spoilable() throws -> [String: Any] {
+        var save = try fixture("v1-built.sav"), s = save.session
+        let probe = s.state.probes[1].id
+        try s.commit(.launch(Launch(direction: Vec2(1, 0), dv: 5, load: .light)), atStep: s.step + 3)
+        try s.commit(.nudge(Nudge(probe: probe, deltaV: Vec2(1, 1), startStep: s.step + 2)))
+        try s.commit(.aimGate(StationID(slot: 1), turn: 1))
+        s.advance(steps: 1)
+        try s.commit(.nudge(Nudge(probe: s.state.probes[2].id, deltaV: Vec2(1, 1), startStep: s.step + 2)))
+        save.session = s
+        save.table.followed = .init(frame: Cycler.dune, center: .zero, scale: 1)
+        return try #require(JSONSerialization.jsonObject(with: SaveV1(save).json()) as? [String: Any])
+    }
+
+    /// The ways to every number, text and flag in `value`, and to every list. (Of a list, its first and last will do.)
+    static func ways(_ value: Any, _ way: [AnyHashable] = []) -> [[AnyHashable]] {
+        if let object = value as? [String: Any] { return object.keys.sorted().flatMap { ways(object[$0]!, way + [$0]) } }
+        guard let list = value as? [Any] else { return [way] }
+        return [way] + Set([0, list.count - 1]).filter { list.indices.contains($0) }.sorted().flatMap { ways(list[$0], way + [$0]) }
+    }
+
+    static func at(_ way: ArraySlice<AnyHashable>, in value: Any) -> Any {
+        guard let first = way.first else { return value }
+        if let key = first as? String { return at(way.dropFirst(), in: (value as! [String: Any])[key]!) }
+        return at(way.dropFirst(), in: (value as! [Any])[first as! Int])
+    }
+
+    static func setting(_ way: ArraySlice<AnyHashable>, in value: Any, to new: Any) -> Any {
+        guard let first = way.first else { return new }
+        if let key = first as? String {
+            var object = value as! [String: Any]
+            object[key] = setting(way.dropFirst(), in: object[key]!, to: new)
+            return object
+        }
+        var list = value as! [Any]
+        list[first as! Int] = setting(way.dropFirst(), in: list[first as! Int], to: new)
+        return list
+    }
+
+    static let oddNumbers: [Double] = [.nan, -.infinity, -1e300, -1e15, -1e9, -1e6, -1e3, -10, -1, -1e-10, -0.0, 0, 1e-300, 1e-10, 1e-6, 1e-3, 0.5, 1, 1.01, 10, 100,
+                                       600, 1e3, 1e4, 1e5, 1e6, 1e9, 1e15, 1e300, .infinity]
+    static let oddWholes = [Int.min, -(1 << 53), -10, -1, 0, 1, 5, 7, 60, 99, 100, 1000, 1_000_000, 1 << 53, Int.max]
+
+    /// What to put in place of `value`.
+    static func odd(for value: Any) -> [Any] {
+        if let list = value as? [Any] {
+            return [[Any]()] + (list.isEmpty ? [] : [100, 1000, 20_000].map { Array(repeating: list[0], count: $0) })
+        }
+        if let text = value as? String { return text.count == 16 ? oddNumbers.map { SaveBits.hex($0.bitPattern) } : ["?", "relay", "finite"] }
+        if CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID() { return [true, false] }
+        return oddWholes
+    }
+
+    /// Plays a game a little, in every way the rules know, and saves it.
+    func exercise(_ save: CyclerSave, _ what: String) throws {
+        let clock = ContinuousClock(), start = clock.now
+        var s = save.session, happened = 0
+        s.advance(steps: 13)
+        try s.commit(.launch(Launch(direction: s.heading(1), dv: 5)), atStep: s.step + 1)
+        for probe in s.state.probes.prefix(2) { try s.commit(.nudge(Nudge(probe: probe.id, deltaV: Vec2(1, 0), startStep: s.step + 1))) }
+        s.advance(steps: 13)
+        happened = s.takeEvents().count
+        if let probe = s.state.probes.last {
+            var ahead = try #require(s.predictor(probe: probe.id))
+            _ = s.state.readPath(try ahead.run(seconds: 1))
+        }
+        _ = try CyclerSave(session: s, table: save.table).encoded()
+        #expect(happened < 20_000 && clock.now - start < .seconds(10), "\(what): \(happened) events in \(clock.now - start)")
+    }
+
+    /// Every field there is, with every odd thing in it: refused, or a game that can be played.
+    @Test(.timeLimit(.minutes(3)), arguments: ["app", "asked", "config", "rules", "world"]) func everyFieldSpoiledIsRefusedOrPlays(section: String) throws {
+        let tree = try Self.spoilable()
+        var refused = 0, played = 0
+        for way in Self.ways(tree[section]!, [section]) {
+            for value in Self.odd(for: Self.at(way[...], in: tree)) {
+                let data = try sealed(JSONSerialization.data(withJSONObject: Self.setting(way[...], in: tree, to: value)))
+                guard let save = try? CyclerSave(data: data) else {
+                    refused += 1
+                    continue
+                }
+                played += 1
+                try exercise(save, "\(way)")
+            }
+        }
+        // (a view that makes no sense is no reason to lose a game: it is only not gone back to)
+        #expect(played > 20 && (refused > 5 || section == "app"), "\(section): \(played) played, \(refused) refused")
+    }
+
+    /// Every number of the config and the rules at once at the least the loader lets by, and at the most.
+    @Test(arguments: [true, false]) func everythingAtTheEdgeOfWhatIsLetByPlays(isLeast: Bool) throws {
+        let tree = try Self.spoilable()
+        var edge: Any = tree
+        for way in Self.ways(tree["config"]!, ["config"]) + Self.ways(tree["rules"]!, ["rules"]) {
+            guard let text = Self.at(way[...], in: tree) as? String, text.count == 16 else { continue }
+            let hexes = Self.oddNumbers.map { SaveBits.hex($0.bitPattern) }
+            let last = (isLeast ? hexes : hexes.reversed()).first { hex in
+                (try? CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: Self.setting(way[...], in: tree, to: hex))))) != nil
+            }
+            edge = Self.setting(way[...], in: edge, to: try #require(last, "\(way)"))
+        }
+        try exercise(CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: edge))), "the edge")
+    }
+
+    /// Files that once hung or ended the app: whole, and refused.
+    @Test(arguments: [
+        ["config.slotGrow": 1, "rules.goal": 1e-10, "rules.banked": 1e10], ["config.slotGrow": 1 + 1e-9, "rules.goal": 1e-300, "rules.banked": 1],
+        ["rules.goal": 1e-10], ["config.cargoCap": 0], ["config.cargoCap": 1e-10], ["config.cargoCap": -1], ["config.probeTank": 0], ["config.seedTank": 0],
+        ["config.aimTimeScale": -10], ["config.aimTimeScale": 1e9], ["config.nudgeTimeScale": -10], ["config.nudgeTimeScale": 1e9], ["config.speed": -1],
+        ["config.skimPace": 0], ["config.maxLaunchDv": 0], ["config.maxNudgeDv": 0], ["config.skimRadius": 0], ["config.gateRadius": 1e9],
+    ] as [[String: Double]]) func whatCouldTrapOrHangIsRefused(values: [String: Double]) throws {
+        var tree: Any = try Self.spoilable()
+        for (name, value) in values {
+            tree = Self.setting(name.split(separator: ".").map { AnyHashable(String($0)) }[...], in: tree, to: SaveBits.hex(value.bitPattern))
+        }
+        let data = try sealed(JSONSerialization.data(withJSONObject: tree))
+        #expect(throws: CyclerSaveError.self) { try CyclerSave(data: data) }
+    }
+
+    @Test func thousandsOfCoolingSlotsAreRefusedAndManyGoAtOnce() throws {
+        let tree = try Self.spoilable()
+        func load(_ count: Int) throws -> CyclerSave {
+            try CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: Self.setting(["rules", "cooling"], in: tree, to: Array(repeating: 0, count: count)))))
+        }
+        #expect(throws: CyclerSaveError.self) { try load(50_000) }
+        var s = try load(1000).session
+        s.stepOnce()
+        #expect(s.state.cooling.isEmpty)
+    }
+
+    /// The rules themselves end, whatever the numbers: no file is needed for that to matter.
+    @Test func slotsThatCostNothingDontHangAStep() {
+        var config = CyclerConfig()
+        config.slotGrow = 1
+        var s = CyclerSession(config: config)
+        (s.state.goal, s.state.banked) = (1e-10, 1e10)
+        s.advance(steps: 3)
+        #expect(s.state.slots == config.maxProbes && s.takeEvents().count < 5000)
+    }
+
+    // MARK: Long games
+
+    /// Nobody's log grows for ever, and trimming it changes nothing that is still to come.
+    @Test func theLogOfWhatIsDoneIsBounded() throws {
+        var s = CyclerSession(), untrimmed = s, most = 0
+        for k in 0..<400 {
+            let action = CyclerAction.launch(Launch(direction: s.heading(Double(k)), dv: 6))
+            try s.commit(action, atStep: s.step + 40)
+            try untrimmed.commit(action, atStep: s.step + 40)
+            s.advance(steps: 10)
+            untrimmed.advance(steps: 10)
+            s.trimLog(keeping: 20)
+            most = max(most, s.log.count)
+        }
+        #expect(most <= 46 && untrimmed.log.count == 400)
+        #expect(Array(s.log.suffix(20)) == Array(untrimmed.log.suffix(20)))
+        s.advance(steps: 50)
+        untrimmed.advance(steps: 50)
+        expectSame(s, untrimmed)
+    }
+
+    /// A hundred years of play without a pause, at 120 steps a second. Angles
+    /// have then grown to about 1e9 rad, whose last bit is 1.2e-7: at the edge
+    /// of the system, 1e-4 units, where a planet moves 0.2 a step and more.
+    @Test func aHundredYearsOnTheSystemStillRunsSmoothly() throws {
+        let years = 100 * 365 * 86_400 * 120
+        for planet in Cycler.planets {
+            var last = planet.rail.state(atStep: years, dt: dt).position
+            let stride = planet.rail.radius * planet.rail.angularSpeed * dt
+            for step in (years + 1)...(years + 500) {
+                let at = planet.rail.state(atStep: step, dt: dt).position
+                #expect(abs((at - last).length - stride) < 1e-3)
+                last = at
+            }
+        }
+        // The same game then as now, but for where everything is: made by hand, saved, and played.
+        var s = CyclerSession()
+        s.world = try World(resuming: s.world.bodies, at: years, config: s.world.config, pendingInputs: [], burning: [])
+        s.state.flow.second = years / 120
+        s.advance(steps: 1)
+        for k in 0..<3 { try s.launch(2 * Double(k), 6) }
+        s.advance(steps: 1200)
+        #expect(!s.state.probes.isEmpty && s.state.flow.second == s.step / 120)
+        var ahead = try #require(s.predictor(probe: s.state.probes[0].id))
+        let road = try ahead.run(seconds: 20)
+        var read = try again(s).session
+        expectFlown(road, by: &read)
+        // (comets still come, too: one every minute or so)
+        read.advance(steps: 9600)
+        #expect(read.state.comet.number > 1_000_000)
+        s.advance(steps: read.step - s.step)
+        expectSame(read, s)
+    }
+
+    /// Logs size and timing only; never gates.
+    @Test func whatASaveCosts() throws {
+        let clock = ContinuousClock(), start = try Self.play(steps: 12_000), save = CyclerSave(session: start), data = try save.encoded()
+        var write = Duration.seconds(1e6), read = write, step = write, stepAfterCopy = write, s = start
+        for _ in 0..<20 {
+            write = min(write, try clock.measure { _ = try save.encoded() })
+            read = min(read, try clock.measure { _ = try CyclerSave(data: data) })
+            step = min(step, clock.measure { s.stepOnce() })
+            // A copy costs nothing until the game goes on, and then what the step touches.
+            var copy: CyclerSave?
+            stepAfterCopy = min(stepAfterCopy, clock.measure {
+                copy = CyclerSave(session: s)
+                s.stepOnce()
+            })
+            #expect(copy != nil)
+        }
+        print("benchmark: a save with \(start.state.probes.count) probes and \(start.state.stations.count) stations: \(data.count) bytes; written \(write), read \(read)")
+        print("benchmark: a step \(step); taking a copy and a step \(stepAfterCopy)")
+    }
+}

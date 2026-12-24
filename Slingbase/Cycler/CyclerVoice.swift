@@ -33,7 +33,7 @@ final class CyclerVoice {
             guard let game = scene?.game else { return nil }
             let ready = "\(game.state.slotsReady) of \(game.state.slots) probes ready"
             // (as on screen: a number only while its pill is up)
-            return game.picked?.thing == .tide ? ready + ", taking in \(Int(game.state.flow.rate.rounded())) a minute" : ready
+            return game.picked?.thing == .tide ? ready + ", taking in \(Int(showing: game.state.flow.rate)) a minute" : ready
         }
         tide.activate = { [weak scene] in
             scene?.onTouch?()
@@ -154,9 +154,9 @@ final class CyclerVoice {
     }
 
     static func describe(_ station: Station) -> String {
-        guard station.kind == .gate else { return "\(Int(station.relayed.rounded())) sent home" }
+        guard station.kind == .gate else { return "\(Int(showing: station.relayed)) sent home" }
         // (counterclockwise from ahead; most orbits go that way round, so left is in)
-        let quarter = Int((station.turn / (.pi / 2)).rounded()), inward = station.orbit.meanMotion < 0 ? "out" : "in", outward = station.orbit.meanMotion < 0 ? "in" : "out"
+        let quarter = Int(showing: station.turn / (.pi / 2)), inward = station.orbit.meanMotion < 0 ? "out" : "in", outward = station.orbit.meanMotion < 0 ? "in" : "out"
         return "Pushes " + ["ahead", inward, "back", outward][((quarter % 4) + 4) % 4]
     }
 
@@ -182,10 +182,10 @@ final class CyclerVoice {
     }
 
     static func describe(_ probe: Probe, _ config: CyclerConfig) -> String {
-        func percent(_ part: Double) -> String { "\(Int((100 * max(0, min(1, part))).rounded())) percent" }
+        func percent(_ part: Double) -> String { "\(Int(showing: 100 * part, in: 0...100)) percent" }
         guard probe.seed == nil else { return "fuel \(percent(probe.fuel / probe.tank(config)))" }
         var words = ["hold \(percent(probe.cargo / probe.hold(config)))", "fuel \(percent(probe.fuel / probe.tank(config)))",
-                     "\(Int(probe.brought.rounded())) brought home"]
+                     "\(Int(showing: probe.brought)) brought home"]
         if probe.isAttuned(config) { words.append("attuned") }
         return words.joined(separator: ", ")
     }
