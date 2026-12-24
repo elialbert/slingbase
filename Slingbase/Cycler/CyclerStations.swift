@@ -163,11 +163,15 @@ final class CyclerStations {
         /// A relay's reach and the dashes turning inside it; a gate's ring and its two bright sides.
         let reach: CircleNode, dashes: CircleNode, ring: CircleNode, sides: CircleNode
         let reticle: CircleNode
-        var circles: [CircleNode] { [reach, dashes, ring, sides, reticle] }
 
+        // (called every frame for an empty slot: no array made)
         @MainActor func hide() {
             track.hide()
-            for c in circles { c.hide() }
+            reach.hide()
+            dashes.hide()
+            ring.hide()
+            sides.hide()
+            reticle.hide()
         }
     }
     /// One for each slot.
@@ -190,7 +194,7 @@ final class CyclerStations {
         closing = RingPool(1, textures, z: z + 0.05)
         for look in looks {
             node.addChild(look.track.node)
-            look.circles.forEach { node.addChild($0.node) }
+            for c in [look.reach, look.dashes, look.ring, look.sides, look.reticle] { node.addChild(c.node) }
         }
         for pool in [glows, lines, marks, closing] as [SpritePool] { node.addChild(pool.node) }
     }

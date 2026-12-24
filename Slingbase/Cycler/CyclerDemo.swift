@@ -20,7 +20,8 @@ import SlingCore
 /// - `-SBStageScale 0.01`: stages come at this part of what they take.
 /// - `-SBRich 6`: probes skim, hold and hand over this many times as fast.
 /// - `-SBBuild "relay:30:6:8,gate:0:9:10"`: once those stages have come, seeds flung
-///   (angle, speed) and unfolded this many game seconds later.
+///   (angle, speed) and unfolded this many game seconds later; without the last number, left flying.
+/// - `-SBUnfolding YES`: with a seed in hand, its unfold button is pressed until it opens.
 /// - `-SBPickOther tide` (or `station1`, `seed`): a finger taps that, as `-SBPick`
 ///   does a probe. `-SBNudge` with `-SBFrom` then turns a gate.
 /// - `-SBChoose relay` (or `gate`): that chip is tapped once Tide is in hand.
@@ -67,9 +68,10 @@ struct CyclerDemo {
             guard parts.count == 2 else { continue }
             let n = numbers(parts[1], ":")
             for _ in 0..<300 where game.state.seedsReady(kind) <= 0 { game.skip(steps: second) }
-            guard n.count == 3, let tide = game.session.world.body(Cycler.tide) else { continue }
+            guard n.count >= 2, let tide = game.session.world.body(Cycler.tide) else { continue }
             let a = atan2(tide.velocity.y, tide.velocity.x) + n[0] * .pi / 180, id = game.state.nextID
             game.commit(.launch(Launch(direction: Vec2(cos(a), sin(a)), dv: n[1], load: .seed(kind))))
+            guard n.count == 3 else { continue }
             game.skip(steps: Int(n[2] * Double(second)))
             game.commit(.deploy(id))
             game.skip(steps: 1)
@@ -110,6 +112,9 @@ struct CyclerDemo {
             fingers.down(Self.finger, at: at, time: time)
             fingers.up(Self.finger, at: at, time: time)
             touched = time
+        } else if defaults.bool(forKey: "SBUnfolding"), !isPressing, scene.pill.shown == 1, let at = scene.pill.place(of: .unfold) {
+            fingers.down(Self.finger, at: at, time: time)
+            isPressing = true
         } else if defaults.bool(forKey: "SBRetiring"), scene.pill.shown == 1, let at = scene.pill.place(of: .retire) {
             if isPressing { fingers.up(Self.finger, at: at, time: time) } else { fingers.down(Self.finger, at: at, time: time) }
             isPressing.toggle()

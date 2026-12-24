@@ -232,7 +232,6 @@ private enum PillPaint {
         g.drawPath(using: .fillStroke)
     }
 
-    static func label(_ size: Double, x: Double, y: Double) -> PillNumber { PillNumber(size, x: x, y: y) }
 }
 
 /// A whole number. Its picture is made again only when it changes, and not on
