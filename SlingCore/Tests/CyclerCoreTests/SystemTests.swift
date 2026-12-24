@@ -19,7 +19,7 @@ struct SystemTests {
     /// gives and not by what it checks itself.
     @Test(.timeLimit(.minutes(5))) func everySeedGivesAGoodSystem() async {
         let clock = ContinuousClock(), start = clock.now
-        struct Seen: Sendable { let refused: [CyclerSystem.Proof.Failure], proof: CyclerSystem.Proof?, planets: Int, extent: Double }
+        struct Seen: Sendable { let seed: Int, refused: [CyclerSystem.Proof.Failure], proof: CyclerSystem.Proof?, planets: Int, extent: Double }
         let all = await withTaskGroup(of: Seen.self) { group in
             for seed in Self.seeds {
                 group.addTask {
@@ -28,8 +28,9 @@ struct SystemTests {
                         Self.checkLayout(system, "seed \(seed)")
                         Self.checkPlaces(system, "seed \(seed)")
                         Self.checkThrows(system, proof, "seed \(seed)")
+                        Self.checkArrivals(system, proof, "seed \(seed)")
                     } else { Issue.record("seed \(seed) gave nothing") }
-                    return Seen(refused: refused, proof: proof, planets: system.planets.count - 1, extent: system.extent)
+                    return Seen(seed: seed, refused: refused, proof: proof, planets: system.planets.count - 1, extent: system.extent)
                 }
             }
             return await group.reduce(into: [Seen]()) { $0.append($1) }
@@ -46,6 +47,10 @@ struct SystemTests {
             + "; at most \(all.map(\.refused.count).max()!) for one seed")
         print("sweep: least / median / 95% / most: first stage \(spread(proofs.map(\.stageSeconds))) s, slingshot launched at \(spread(proofs.map(\.sling.dv))) u/s, "
             + "extent \(spread(all.map(\.extent)))")
+        // (a draft refused for the builder alone is a seed whose system was another before there was one)
+        let changed = all.filter { $0.refused.contains(.builder) }
+        print("sweep: the builder launched at \(spread(proofs.flatMap { $0.arrivals.map(\.dv) })) u/s after \(spread(proofs.flatMap { $0.arrivals.map { Double($0.step) * dt } })) s; "
+            + "another system because of it: \(changed.count) seeds \(changed.map(\.seed).sorted().prefix(20))")
     }
 
     static func checkLayout(_ s: CyclerSystem, _ name: Comment) {
@@ -128,6 +133,22 @@ struct SystemTests {
         #expect(sling?.events.contains { if case let .slingshot(_, planet, _) = $0 { planet == proof.planet } else { false } } == true, name)
     }
 
+    /// The builder reaches every planet in a game, one after another's launch: within a few minutes, and with what the hand has.
+    static func checkArrivals(_ system: CyclerSystem, _ proof: CyclerSystem.Proof, _ name: Comment) {
+        #expect(proof.arrivals.count == system.slingers.count, name)
+        for (planet, t) in zip(system.slingers, proof.arrivals) {
+            var s = CyclerSession(system: system)
+            s.state.stage = Cycler.builderStage
+            #expect(t.dv > 0 && t.dv <= s.state.config.maxLaunchDv, name)
+            guard (try? s.commit(.launch(s.launch(t, .builder)), atStep: t.step)) != nil else {
+                Issue.record(name)
+                continue
+            }
+            while s.state.rings.isEmpty, s.step < 180 * 120 { s.stepOnce() }
+            #expect(s.state.rings.map(\.planet) == [planet.id], "\(name): \(planet.id) \(s.state.rings.map(\.planet))")
+        }
+    }
+
     @Test func theSameSeedIsTheSameSystem() {
         let seeds: [UInt64] = [1, .max], systems = seeds.map(CyclerSystem.generated)
         #expect(seeds.map(CyclerSystem.generated) == systems)
@@ -139,6 +160,7 @@ struct SystemTests {
         let game = CyclerSession(), loop = try #require(game.findLoop())
         #expect(game.findSling() != nil)
         #expect(try #require(game.secondsToFirstStage(throwing: loop)) < 60)
+        for planet in game.state.system.slingers { #expect(game.findArrival(at: planet) != nil) }
     }
 
     // MARK: A whole game in one

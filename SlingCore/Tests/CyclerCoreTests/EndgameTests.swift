@@ -253,15 +253,24 @@ struct EndgameTests {
         for k in 0..<1000 { #expect(ring.distance(to: Vec2(angle: Double(k) * 0.01, length: 389), atStep: 5, dt: dt) != nil) }
     }
 
+    /// Everywhere the rings take as much worth, all together.
+    @Test func theRingsOfEverySystemCostTheSame() throws {
+        #expect((2.4...2.6).contains(CyclerSystem.classic.ringCost))
+        for system in try [CyclerSystem.classic, SystemTests.crowded()] {
+            let worth = system.planets.reduce(0) { $0 + Ring($1, born: 0).length * system.ringCost }
+            #expect(abs(worth - Cycler.ringsWorth) < 1e-6)
+        }
+    }
+
     @Test func oreGrowsTheOldestRingAndCarriesOver() throws {
         // Before there is one, nothing.
         var s = Self.late()
         try Self.deliver(&s, worth: 90)
         #expect(s.state.rings.isEmpty && abs(s.state.total - 90) < 1e-9)
-        // Then a unit for every three of worth, and all else that worth does as before.
+        // Then a unit for every two and a half of worth, and all else that worth does as before.
         s = Self.ringed(open: 2)
         try Self.deliver(&s, worth: 90)
-        #expect(abs(s.state.rings[0].built - 40 - 90 / Cycler.ringCost) < 1e-9 && s.state.rings[1].built == 40)
+        #expect(abs(s.state.rings[0].built - 40 - 90 / CyclerSystem.classic.ringCost) < 1e-9 && s.state.rings[1].built == 40)
         var plain = Self.late()
         try Self.deliver(&plain, worth: 90)
         #expect(s.state.total == plain.state.total && s.state.banked == plain.state.banked && s.state.goal == plain.state.goal
@@ -271,7 +280,7 @@ struct EndgameTests {
         _ = s.takeEvents()
         try Self.deliver(&s, worth: 90)
         #expect(s.state.rings[0].isClosed && s.state.rings[0].built == s.state.rings[0].length)
-        #expect(abs(s.state.rings[1].built - 40 - (90 / Cycler.ringCost - 10)) < 1e-9)
+        #expect(abs(s.state.rings[1].built - 40 - (90 / CyclerSystem.classic.ringCost - 10)) < 1e-9)
         #expect(s.takeEvents().filter { if case .ringClosed = $0 { true } else { false } } == [.ringClosed(BodyID(3))])
         #expect(s.state.rings.count == 2)
     }
@@ -299,7 +308,7 @@ struct EndgameTests {
             // Half a second of it, at the rates of Tide and a relay.
             #expect(abs(probe.cargo - 17.5) < 1e-9 && abs(probe.fuel - 12) < 1e-9 && abs(s.state.total - 22.5) < 1e-9 && abs(probe.brought - 22.5) < 1e-9)
             #expect(delivered.count == 5 && delivered.allSatisfy { if case .deliver(id, _, _, .panel(dune.id)) = $0 { true } else { false } })
-            #expect(abs(s.state.rings[0].built - built - 22.5 / Cycler.ringCost) < 1e-9)
+            #expect(abs(s.state.rings[0].built - built - 22.5 / CyclerSystem.classic.ringCost) < 1e-9)
             // A seed and the builder recharge there too, as they do at a relay.
             for load in [Load.seed(.gate), .builder] {
                 let other = try along(&s, dune, 1, load: load)
@@ -356,7 +365,7 @@ struct EndgameTests {
         try Self.deliver(&s, worth: 90)
         #expect(s.state.rings.map(\.planet.rawValue) == [3, 4, 2])
         let home = s.state.rings[2]
-        #expect(abs(home.built - 40 - (90 / Cycler.ringCost - 10)) < 1e-9 && home.track.radius == 165 && !s.state.isBuilderReady)
+        #expect(abs(home.built - 40 - (90 / CyclerSystem.classic.ringCost - 10)) < 1e-9 && home.track.radius == 165 && !s.state.isBuilderReady)
         let told = s.takeEvents().filter { event in [.ringClosed(BodyID(4)), .homeRing].contains(event) }
         #expect(told == [.ringClosed(BodyID(4)), .homeRing])
         // It takes ore where Tide's aura doesn't reach.

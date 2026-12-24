@@ -81,6 +81,9 @@ public struct CyclerSystem: Equatable, Sendable {
     public let across: Double
     /// Every planet's L4 and L5, in the planets' order, the one ahead first.
     public let lagrangeTracks: [LagrangeTrack]
+    /// Worth handed over that grows a ring here by a unit of length: `Cycler.ringsWorth` over
+    /// the length of every planet's track, home's too. (About 2.5 in classic.)
+    public let ringCost: Double
 
     /// Room there is in a probe for how its passes are going (`Probe.Passes`), and home.
     public static let mostPlanets = 5
@@ -91,6 +94,7 @@ public struct CyclerSystem: Equatable, Sendable {
         (self.seed, self.starMass, self.starRadius, self.planets) = (seed, starMass, starRadius, planets)
         (self.belts, self.trojans, self.rockSeed, self.comets) = (belts, trojans, rockSeed, comets)
         (self.extent, self.across) = (extent, across)
+        ringCost = Cycler.ringsWorth / planets.reduce(0) { $0 + 2 * .pi * $1.orbitRadius }
         lagrangeTracks = planets.flatMap { p in
             [(LagrangePoint.Side.ahead, 1.0), (.behind, -1.0)].map { side, sign in
                 LagrangeTrack(point: LagrangePoint(planet: p.id, side: side),

@@ -106,8 +106,10 @@ public enum Cycler {
     public static let builderCooldown = 10.0
     /// A panel begins as this much of its track, with the planet in the middle.
     public static let firstArc = 40.0
-    /// Worth handed over that grows the oldest open ring by a unit of length.
-    public static let ringCost = 3.0
+    /// Worth handed over that all the rings of a system take together, whatever its size: so the
+    /// endgame is about as long with four other planets as with two (`CyclerSystem.ringCost`).
+    /// In classic, 10 to 15 minutes from stage 6 for a practised player (`EndgameBot`).
+    public static let ringsWorth = 13_000.0
     /// A panel takes ore, and recharges, this far to either side of its track.
     public static let panelReach = 12.0
 

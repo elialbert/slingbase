@@ -300,7 +300,7 @@ enum CyclerRules {
     /// nothing: all that worth does, it does besides). What is over when that closes goes to the
     /// next. When every other planet's is closed, Tide's own begins, and when that closes the game is finished.
     private static func grow(_ s: inout CyclerState, by worth: Double, step: Int, events: inout [CyclerEvent]) {
-        var more = worth / Cycler.ringCost
+        var more = worth / s.system.ringCost
         while more > 0, let k = s.rings.firstIndex(where: { !$0.isClosed }) {
             let length = s.rings[k].length, built = s.rings[k].built + more
             guard built >= length else {
