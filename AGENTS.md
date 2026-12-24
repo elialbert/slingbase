@@ -19,6 +19,8 @@ opponents, menus or tutorials beyond what a ticket asks.
 - `SlingCore/`: a standalone Swift package, the simulation engine. Pure
   Swift: imports Foundation at most. **Never UIKit, SwiftUI, SpriteKit,
   CoreGraphics or QuartzCore.** Its tests run with `swift test`, no simulator.
+  A second target in the package, `CyclerCore`, is cycler's rules, session and
+  predictor on top of the engine's public API, under the same import rule.
 - `scripts/ci.sh`: everything CI checks. `scripts/testflight.sh`: Release
   archive + export (`--upload` sends it to TestFlight; coordinator only).
 - `tasks/`: the factory's tickets.

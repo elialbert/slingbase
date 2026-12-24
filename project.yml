@@ -29,6 +29,8 @@ targets:
     dependencies:
       - package: SlingCore
         product: SlingCore
+      - package: SlingCore
+        product: CyclerCore
     info:
       path: Slingbase/Info.plist
       properties:

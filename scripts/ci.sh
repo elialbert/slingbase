@@ -6,7 +6,7 @@
 # Optional isolation: SIM_NAME, SIM_TYPE, DERIVED_DATA_PATH, XCODE_JOBS, PARALLEL_TESTING_ENABLED
 # (default NO: the one booted simulator is reused, no clone simulators are cold-booted).
 #
-# 1. SlingCore tests (swift test, on macOS).
+# 1. SlingCore and CyclerCore tests (swift test, on macOS).
 # 2. The app's unit tests on a throwaway iPhone simulator, deleted afterwards.
 # 3. A build for a real iPhone, unsigned, to catch device-only errors.
 set -euo pipefail
@@ -34,7 +34,7 @@ pick_sim_type() {
 step "Generate the Xcode project"
 xcodegen generate --quiet
 
-step "SlingCore tests"
+step "SlingCore and CyclerCore tests"
 queued swift test --package-path SlingCore --scratch-path build/slingcore
 
 SIM_TYPE="$(pick_sim_type)"

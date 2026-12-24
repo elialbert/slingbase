@@ -74,7 +74,8 @@ kick–drift–kick, ascending id order, swept collisions. Cycler needs three th
    Δv when it is committed and schedule a plain finite burn; recharging adds to the number; a
    gate's push is a plain instant impulse and costs nothing. This matches the web everywhere except
    one corner (two overlapping nudges that together ask for more than the tank: the web lets the
-   second run dry mid-burn, reserving at commit refuses it), and it removes the web's fuel
+   second run dry mid-burn, reserving at commit refuses it; and SlingCore
+   burns one at a time, so a nudge that would overlap an earlier one starts as that ends), and it removes the web's fuel
    bookkeeping round the gate. Trajectories are unaffected.
 
 Things the web engine has that cycler turns off or never uses, so nothing to port: docking,

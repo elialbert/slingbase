@@ -1,7 +1,7 @@
 ---
-id: TBD
+id: 0018
 title: Cycler rules in pure Swift: skimming, home, comets, stages, seeds, stations, gates, flow
-owner:
+owner: slingbase-0018 worker (opus)
 depends-on: 0017
 model: opus
 branch: task/0018-cycler-rules
