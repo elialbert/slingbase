@@ -196,8 +196,8 @@ final class CircleNode {
         case part(Double)
         /// Evenly spaced arcs of `arc` radians.
         case arcs(count: Int, arc: Double)
-        /// Dashes of these lengths, points.
-        case dashes(Double, Double)
+        /// Dashes of these lengths, points: on, off, and maybe another on and off.
+        case dashes(Double, Double, Double = 0, Double = 0)
     }
 
     let node = SKShapeNode()
@@ -256,11 +256,11 @@ final class CircleNode {
                 path.move(to: CGPoint(x: r * cos(a), y: r * sin(a)))
                 path.addArc(center: .zero, radius: r, startAngle: a, endAngle: a + arc, clockwise: false)
             }
-        case let .dashes(on, off):
+        case let .dashes(on, off, on2, off2):
             path.addEllipse(in: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r))
             // A whole number of them, so there is no seam.
-            let fit = 2 * .pi * r / ((on + off) * max(1, (2 * .pi * r / (on + off)).rounded()))
-            return path.copy(dashingWithPhase: 0, lengths: [on * fit, off * fit])
+            let all = on + off + on2 + off2, fit = 2 * .pi * r / (all * max(1, (2 * .pi * r / all).rounded()))
+            return path.copy(dashingWithPhase: 0, lengths: (on2 > 0 ? [on, off, on2, off2] : [on, off]).map { $0 * fit })
         }
         return path
     }

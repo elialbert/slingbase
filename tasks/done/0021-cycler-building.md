@@ -1,7 +1,7 @@
 ---
-id: TBD
+id: 0021
 title: Cycler building: seeds, relay stations, the sling gate, and Tide's flow
-owner:
+owner: slingbase-0021 worker (opus)
 depends-on: 0020
 model: opus
 branch: task/0021-cycler-building

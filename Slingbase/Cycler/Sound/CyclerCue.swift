@@ -27,8 +27,8 @@ enum CyclerCue: Equatable, Sendable {
     /// Gone over the edge: the web says nothing.
     case escaped
 
-    // Not rules events: the hand's. `detent` and `resonance` are played now;
-    // `turn`, `deny` and `chip` wait for 0021 (`CyclerFeedback.play`).
+    // Not rules events: the hand's. A gate turned; a button that wouldn't;
+    // (and `chip`, above, for a choice made on Tide's pill).
     case turn
     case deny
     case detent

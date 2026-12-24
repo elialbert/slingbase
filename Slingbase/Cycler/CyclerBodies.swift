@@ -8,6 +8,12 @@ struct CyclerFlashes {
     var home = 0.0, slot = 0.0, empty = 0.0, stage = 0.0
     /// A probe whipped round Dune, or Atlas.
     var lens = [0.0, 0.0]
+    /// By station slot: a relay is sending home; a gate fired; it has just unfolded.
+    var beam = [Double](repeating: 0, count: Cycler.stationSlots)
+    var gate = [Double](repeating: 0, count: Cycler.stationSlots)
+    var born = [Double](repeating: 0, count: Cycler.stationSlots)
+    /// Something new is on Tide's pill.
+    var chip = 0.0
 
     mutating func fade(_ seconds: Double) {
         home = max(0, home - seconds * 1.6)
@@ -15,6 +21,12 @@ struct CyclerFlashes {
         empty = max(0, empty - seconds * 2.5)
         stage = max(0, stage - seconds * 0.4)
         for k in lens.indices { lens[k] = max(0, lens[k] - seconds * 0.7) }
+        for k in beam.indices {
+            beam[k] = max(0, beam[k] - seconds * 0.8)
+            gate[k] = max(0, gate[k] - seconds * 1.4)
+            born[k] = max(0, born[k] - seconds * 0.9)
+        }
+        chip = max(0, chip - seconds / CyclerTouch.newSeedSeconds)
     }
 }
 
@@ -100,9 +112,9 @@ final class CyclerSlingers {
         }
     }
 
-    func draw(_ f: CyclerFrame, flashes: CyclerFlashes, glows: GlowPool) {
+    func draw(_ f: CyclerFrame, glows: GlowPool) {
         for (k, look) in looks.enumerated() {
-            let place = look.planet.position(atStep: f.now), at = f.view.screen(place), hit = flashes.lens[k]
+            let place = look.planet.position(atStep: f.now), at = f.view.screen(place), hit = f.flashes.lens[k]
             let zone = Cycler.slingRadius(look.planet), R = zone * f.view.scale
             let inside = f.game.state.probes.contains { p in f.game.place(p.id).map { ($0 - place).length < zone } ?? false } ? 1.0 : 0
             glows.glow(.cyan, at, R * 1.15, (0.05 + 0.07 * inside + 0.5 * hit) * (0.9 + 0.1 * sin(f.time * 9 + Double(k))))
@@ -128,7 +140,9 @@ final class CyclerSlingers {
 }
 
 /// Home: its aura with the rim that fills toward the next stage, the gold halo
-/// that fills toward the next slot, and a pip for each slot.
+/// that fills toward the next slot, a pip for each slot, and outside them its
+/// seeds. What it takes in a minute shows as light: quiet blue, then a gold rim,
+/// a second ring turning outside it, glints running round both, a white heart.
 @MainActor
 final class CyclerTide {
     let node = SKNode()
@@ -137,11 +151,15 @@ final class CyclerTide {
     private let aura: CircleNode, rim: CircleNode, collector: CircleNode
     private let halo: CircleNode, filled: CircleNode
     private let reticle: CircleNode
+    /// The light of its flow.
+    private let warm: CircleNode, aurora: CircleNode
+    private let seeds: MarkPool, seedRings: RingPool
+    private let relayColor = Glow.gold.color, gateColor = Glow.cyan.color
 
     /// How big it is drawn, points.
     static func radius(scale: Double) -> Double { max(7, Cycler.planets[0].drawnRadius * scale) }
 
-    init(z: Double) {
+    init(_ textures: CyclerTextures, z: Double) {
         ball = SKSpriteNode(texture: ballTexture)
         ball.zPosition = z
         aura = CircleNode(.rgb(120, 200, 255), width: 1.2, z: z - 0.5)
@@ -150,9 +168,14 @@ final class CyclerTide {
         halo = CircleNode(.rgb(255, 200, 96), width: 2.5, z: z + 0.1)
         filled = CircleNode(.rgb(255, 210, 122), width: 2.5, z: z + 0.2)
         reticle = CircleNode(.rgb(216, 251, 255), width: 2, z: z + 0.2)
+        warm = CircleNode(.rgb(255, 208, 120), width: 2.2, z: z - 0.4)
+        aurora = CircleNode(.rgb(255, 226, 170), width: 1.8, z: z - 0.4)
+        seeds = MarkPool(SeedKind.allCases.reduce(0) { $0 + Cycler.seedStages($1).count }, textures, z: z + 0.2)
+        seedRings = RingPool(6, textures, z: z + 0.2)
         filled.node.blendMode = .alpha
         node.addChild(ball)
-        for c in [aura, rim, collector, halo, filled, reticle] { node.addChild(c.node) }
+        for c in [aura, rim, collector, halo, filled, reticle, warm, aurora] { node.addChild(c.node) }
+        for pool in [seeds, seedRings] as [SpritePool] { node.addChild(pool.node) }
     }
 
     /// How far the next stage is on, 0...1: by what is banked, or by Tide's best
@@ -165,13 +188,14 @@ final class CyclerTide {
         return max(0, min(1, max(banked, best)))
     }
 
-    func draw(_ f: CyclerFrame, flashes: CyclerFlashes, under: GlowPool, over: GlowPool) {
-        let s = f.game.state, place = Cycler.planets[0].position(atStep: f.now), at = f.view.screen(place), time = f.time
+    func draw(_ f: CyclerFrame, under: GlowPool, over: GlowPool) {
+        let s = f.game.state, flashes = f.flashes, place = Cycler.planets[0].position(atStep: f.now), at = f.view.screen(place), time = f.time
         let R = s.aura * f.view.scale, r = Self.radius(scale: f.view.scale), grown = s.stage >= 1 ? 1.0 : 0
         under.glow(.blue, at, R * 1.25, 0.34 + 0.1 * grown + 0.05 * sin(time * 1.3))
         under.glow(.gold, at, R * 1.3, 0.6 * flashes.home + 0.6 * flashes.slot)
         under.glow(.white, at, R * 1.9, 0.5 * flashes.stage)
         aura.show(at, radius: R, alpha: 0.2 + 0.4 * flashes.home)
+        drawFlow(f, at, R, r, under: under, over: over)
         // The collector, once it has grown: a second ring turning inside the aura.
         if grown > 0 { collector.show(at, radius: R * 0.9, .dashes(9, 13), alpha: 0.4, turn: time * 9 / (R * 0.9)) } else { collector.hide() }
         let stage = Self.stageProgress(s)
@@ -182,19 +206,23 @@ final class CyclerTide {
         ball.zRotation = atan2(-place.y, -place.x)
 
         // In hand: the next pull launches from here.
-        if f.game.aim?.target == .tide { reticle.show(at, radius: r + 24, .arcs(count: 4, arc: 0.95), alpha: 0.9, turn: -time * 0.7) } else { reticle.hide() }
+        let picked = f.game.picked.flatMap { $0.thing == .tide ? $0 : nil }
+        if f.game.aim?.target == .tide || picked != nil {
+            let fade = f.game.aim != nil ? 1 : picked.map { max(0, min(1, ($0.until - time) / 1.2)) } ?? 0
+            reticle.show(at, radius: r + 24, .arcs(count: 4, arc: 0.95), alpha: 0.9 * fade, turn: -time * 0.7)
+        } else { reticle.hide() }
 
         let near = r + 6, next = min(1, s.banked / s.goal)
         halo.show(at, radius: near, alpha: 0.14)
         if next > 0.005 { filled.show(at, radius: near, .part(next)) } else { filled.hide() }
 
         // One pip a slot: bright when a probe is ready, dim while it is out. The next to fly is first; a heavy one is big and gold.
-        let ready = s.slotsReady, far = near + 8, shake = flashes.empty * 3 * sin(time * 60)
+        let ready = s.slotsReady, load = f.game.load, far = near + 8, shake = flashes.empty * 3 * sin(time * 60)
         for i in 0..<s.slots {
             let n = Double(i), a = -(time * 0.25 + n * 2 * .pi / Double(s.slots))
             let pip = Vec2(at.x + shake + far * cos(a), at.y + far * sin(a))
             if i < ready {
-                if i == 0, s.nextIsHeavy {
+                if i == 0, load == .heavy {
                     over.glow(.gold, pip, 14 + 2 * sin(time * 3), 1)
                     over.glow(.white, pip, 6.5, 1)
                 } else {
@@ -204,6 +232,54 @@ final class CyclerTide {
             } else {
                 over.glow(flashes.empty > 0 ? .crimson : .blue, pip, 5.5, 0.4 + 0.5 * flashes.empty)
             }
+        }
+        drawSeeds(f, at, far: far + 14, load, over)
+    }
+
+    private func drawFlow(_ f: CyclerFrame, _ at: Vec2, _ R: Double, _ r: Double, under: GlowPool, over: GlowPool) {
+        let rim = f.flow.rim, second = f.flow.aurora, shine = f.flow.shine, time = f.time
+        if rim > 0.01 {
+            under.glow(.gold, at, R * 1.35, 0.3 * rim + 0.2 * second)
+            warm.show(at, radius: R * 1.04, alpha: 0.85 * rim)
+            under.glow(.white, at, r * (2.2 + 1.8 * rim + 1.5 * shine), 0.3 * rim + 0.3 * shine)
+        } else { warm.hide() }
+        if second > 0.01 {
+            aurora.show(at, radius: R * 1.17, .dashes(14, 10, 3, 10), alpha: 0.8 * second, turn: -(time * 16 / (R * 1.17)).truncatingRemainder(dividingBy: 2 * .pi))
+            under.glow(.gold, at, R * 2, (0.26 * second + 0.2 * shine) * (0.85 + 0.15 * sin(time * 1.7)))
+        } else { aurora.hide() }
+        guard shine > 0.01 else { return }
+        for q in 0..<7 {
+            let n = Double(q), odd = q % 2 == 1, a = -(time * (odd ? 0.5 : -0.36) + n * 2 * .pi / 7), far = R * (odd ? 1.17 : 1.04)
+            over.glint(at + Vec2(cos(a), sin(a)) * far, 10 + 7 * shine, shine * (0.55 + 0.45 * sin(time * 3.1 + n * 1.9)))
+        }
+    }
+
+    /// Seeds, on a ring of their own turning the other way: a gold diamond for a
+    /// relay, a cyan ring for a gate. Bright at home, an outline while away; the
+    /// one chosen to be flung next is bigger, with a ring round it.
+    private func drawSeeds(_ f: CyclerFrame, _ at: Vec2, far: Double, _ load: Load, _ over: GlowPool) {
+        let s = f.game.state, time = f.time
+        seeds.begin()
+        seedRings.begin()
+        defer {
+            seeds.end()
+            seedRings.end()
+        }
+        let relays = s.seedsOwned(.relay), all = relays + s.seedsOwned(.gate)
+        guard all > 0 else { return }
+        let relaysHome = s.seedsReady(.relay), gatesHome = s.seedsReady(.gate)
+        for i in 0..<all {
+            let isGate = i >= relays, k = isGate ? i - relays : i, isHome = k < (isGate ? gatesHome : relaysHome)
+            let isNext = isHome && k == 0 && load == .seed(isGate ? .gate : .relay)
+            let a = time * 0.18 - Double(i) * 2 * .pi / Double(all) - 0.6, p = at + Vec2(cos(a), sin(a)) * far
+            let size = isNext ? 6.5 + 0.8 * sin(time * 4) : 4.5, color = isGate ? gateColor : relayColor, alpha = isHome ? 1 : 0.35
+            if isHome {
+                over.glow(isGate ? .cyan : .gold, p, isNext ? 17 : 11, 0.95)
+                over.glow(.white, p, isNext ? 6 : 4, 1)
+            }
+            if isGate { seedRings.ring(p, size * 0.85, width: isHome ? 1.6 : 1, color, alpha) }
+            else { seeds.mark(.diamond, p, angle: -time * 0.5, size: size / CyclerTextures.diamondRadius, color: color, alpha) }
+            if isNext { seedRings.ring(p, 12, width: 1.2, color, 0.8) }
         }
     }
 }

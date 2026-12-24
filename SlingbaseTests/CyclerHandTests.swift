@@ -22,7 +22,7 @@ extension CyclerPlayer {
         return p
     }
 
-    var picked: BodyID? { game.picked?.id }
+    var picked: BodyID? { game.picked?.probe }
     var first: BodyID { game.state.probes[0].id }
     func at(_ id: BodyID) -> Vec2 { scene.screenPoint(of: id)! }
 
@@ -57,7 +57,7 @@ extension CyclerPlayer {
         try await wait("no road") { game.aim?.shown != nil }
     }
 
-    func pill(_ button: CyclerPill.Button) -> Vec2 { scene.pill.place(of: button) }
+    func pill(_ button: CyclerPill.Button) -> Vec2 { scene.pill.place(of: button) ?? .zero }
 
     /// The nudges done or asked for so far.
     var nudges: [Nudge] { game.session.log.compactMap { if case let .nudge(n) = $0.action { n } else { nil } } }
@@ -327,7 +327,7 @@ struct CyclerNudgingTests {
         for _ in 0..<60 where carrying() == nil { p.game.skip(steps: 240) }
         let id = try #require(carrying()?.id, "nobody brought anything home")
         p.frames(1)
-        p.game.pick(id)
+        p.game.pick(.probe(id))
         func push(_ power: Double) -> Double {
             let long = CyclerTouch.deadZone + (CyclerTouch.fullNudge - CyclerTouch.deadZone) * pow(power, 1 / CyclerTouch.power)
             p.game.beginNudge(of: id, at: .zero, onIt: false)
@@ -415,6 +415,24 @@ struct CyclerPillTests {
         p.frames(1, every: 600)
         p.frames(60)
         #expect(p.game.state.probes.count == n && p.picked == p.first)
+    }
+
+    /// The ring stops filling the moment there is nothing left to retire.
+    @Test func aHoldEndsWhenItsProbeIsLost() {
+        var p = CyclerPlayer.flying()
+        let id = p.first, n = p.game.state.probes.count, log = p.launches.count
+        p.pick(id)
+        p.down(p.pill(.retire))
+        p.frames(15)
+        let held = p.scene.pill.held
+        #expect(held > 0.3 && held < 1)
+        p.game.commit(.retire(id))
+        p.frames(2)
+        #expect(p.picked == nil && p.scene.pill.press == nil && p.scene.pill.held <= held)
+        p.frames(20)
+        #expect(p.scene.pill.held == 0)
+        p.up(p.pill(.retire))
+        #expect(p.game.state.probes.count == n - 1 && p.launches.count == log + 1)
     }
 
     /// The pill is above everything: a pull that starts on it steers nothing, nor does it move the camera.

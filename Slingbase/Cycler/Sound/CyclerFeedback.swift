@@ -24,7 +24,7 @@ final class CyclerFeedback {
     // What was there last frame, to hear the hand by.
     private var locked = false
     private var empty = 0.0
-    private var pick: BodyID?
+    private var pick: CyclerThing?
     private var pressing = false
     private var aim: Int?
     private var road: Int?
@@ -48,6 +48,7 @@ final class CyclerFeedback {
     func attach(to scene: CyclerScene) {
         game = scene.game
         scene.onEvent = { [weak self] in self?.happened($0) }
+        scene.onHand = { [weak self] in self?.play($0) }
         scene.onTouch = { [weak self] in self?.touched() }
         scene.onFrame = { [weak self, weak scene] seconds in
             guard let self, let scene else { return }
@@ -79,7 +80,6 @@ final class CyclerFeedback {
         }
     }
 
-    /// Also how the hand is to be heard: `.turn`, `.deny`, `.chip` (0021).
     func play(_ cue: CyclerCue) {
         guard started, active, let game else { return }
         sound.play(cue, at: game.time)
@@ -103,8 +103,8 @@ final class CyclerFeedback {
         locked = isLocked
         empty = nowEmpty
 
-        // And as a probe is picked, or a button of its pill is pressed.
-        let picked = game.picked?.id
+        // And as something is picked, or a button of its pill is pressed.
+        let picked = game.picked?.thing
         if (picked != nil && picked != pick) || (nowPressing && !pressing) { play(.detent) }
         (pick, pressing) = (picked, nowPressing)
 

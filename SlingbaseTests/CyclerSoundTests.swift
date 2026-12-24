@@ -96,7 +96,7 @@ struct CyclerSoundTests {
         let probe = try #require(p.game.state.probes.first?.id)
 
         feedback.onCue = { cues.append($0) }
-        p.game.pick(probe)
+        p.game.pick(.probe(probe))
         p.frames(2)
         #expect(cues.filter { $0 == .detent }.count == 1)
 

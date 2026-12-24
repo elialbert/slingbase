@@ -5,7 +5,7 @@ import SpriteKit
 
 /// What a spark flies to, or a ring rides on.
 enum SparkTarget: Equatable {
-    case none, rock(Int), mote(Int), body(BodyID)
+    case none, rock(Int), mote(Int), body(BodyID), station(StationID)
 }
 
 /// Sparks and opening rings (web/src/app/particles.ts), in fixed arrays: a new

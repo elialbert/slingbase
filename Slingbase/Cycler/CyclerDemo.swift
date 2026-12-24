@@ -17,6 +17,14 @@ import SlingCore
 /// - `-SBNudge "60,-40"`: then pulls by this much and holds; from the probe, or with
 ///   `-SBFrom "0,300"` from there. `-SBFling` and `-SBWiggle` work on it too.
 /// - `-SBRetiring YES`: or presses the pill's retire button for a good part of what it takes, over and over.
+/// - `-SBStageScale 0.01`: stages come at this part of what they take.
+/// - `-SBRich 6`: probes skim, hold and hand over this many times as fast.
+/// - `-SBBuild "relay:30:6:8,gate:0:9:10"`: once those stages have come, seeds flung
+///   (angle, speed) and unfolded this many game seconds later; without the last number, left flying.
+/// - `-SBUnfolding YES`: with a seed in hand, its unfold button is pressed until it opens.
+/// - `-SBPickOther tide` (or `station1`, `seed`): a finger taps that, as `-SBPick`
+///   does a probe. `-SBNudge` with `-SBFrom` then turns a gate.
+/// - `-SBChoose relay` (or `gate`): that chip is tapped once Tide is in hand.
 /// - `-SBFollow Tide`: the camera follows a planet.
 /// - `-SBHideStats YES`: no frame-rate line.
 @MainActor
@@ -26,12 +34,19 @@ struct CyclerDemo {
     private var pull: Vec2?
     private var start: Vec2?
     /// When the finger last did something for `-SBPick`.
-    private var touched = 0.0, isPressing = false
+    private var touched = 0.0, isPressing = false, hasChosen = false
 
     static func config() -> CyclerConfig {
         var c = CyclerConfig()
         let slots = UserDefaults.standard.integer(forKey: "SBSlots")
         if slots > 0 { c.startProbes = min(slots, c.maxProbes) }
+        let scale = UserDefaults.standard.double(forKey: "SBStageScale"), rich = UserDefaults.standard.double(forKey: "SBRich")
+        if scale > 0 { c.stageScale = scale }
+        if rich > 0 {
+            c.skimRate *= rich
+            c.cargoCap *= rich
+            c.beamRate *= rich
+        }
         return c
     }
 
@@ -48,6 +63,19 @@ struct CyclerDemo {
             game.commit(.launch(Launch(direction: Vec2(cos(a), sin(a)), dv: n[1])))
             game.skip(steps: second * 3 / 2)
         }
+        for item in (defaults.string(forKey: "SBBuild") ?? "").split(separator: ",") {
+            let parts = item.split(separator: ":", maxSplits: 1), kind = parts[0] == "gate" ? SeedKind.gate : .relay
+            guard parts.count == 2 else { continue }
+            let n = numbers(parts[1], ":")
+            for _ in 0..<300 where game.state.seedsReady(kind) <= 0 { game.skip(steps: second) }
+            guard n.count >= 2, let tide = game.session.world.body(Cycler.tide) else { continue }
+            let a = atan2(tide.velocity.y, tide.velocity.x) + n[0] * .pi / 180, id = game.state.nextID
+            game.commit(.launch(Launch(direction: Vec2(cos(a), sin(a)), dv: n[1], load: .seed(kind))))
+            guard n.count == 3 else { continue }
+            game.skip(steps: Int(n[2] * Double(second)))
+            game.commit(.deploy(id))
+            game.skip(steps: 1)
+        }
         game.skip(steps: max(0, Int(defaults.double(forKey: "SBSkip") * Double(second))))
         if let name = defaults.string(forKey: "SBFollow"), let planet = Cycler.planets.first(where: { $0.name == name }) { scene.follow(planet.id) }
         pull = point("SBAim") ?? point("SBNudge")
@@ -58,21 +86,36 @@ struct CyclerDemo {
         return n.count == 2 ? Vec2(n[0], n[1]) : nil
     }
 
-    /// The probe `-SBPick` asks for.
-    private func probe(_ scene: CyclerScene) -> BodyID? {
-        let k = defaults.integer(forKey: "SBPick"), probes = scene.game.state.probes
-        return k > 0 && k <= probes.count ? probes[k - 1].id : nil
+    /// What `-SBPick` or `-SBPickOther` asks for.
+    private func wanted(_ scene: CyclerScene) -> CyclerThing? {
+        let k = defaults.integer(forKey: "SBPick"), state = scene.game.state
+        if k > 0, k <= state.probes.count { return .probe(state.probes[k - 1].id) }
+        guard let name = defaults.string(forKey: "SBPickOther") else { return nil }
+        if name == "tide" { return .tide }
+        if name == "seed" { return state.probes.last { $0.seed != nil }.map { .probe($0.id) } }
+        let n = Int(name.drop { !$0.isNumber }) ?? 0
+        return n > 0 && n <= state.stations.count ? .station(state.stations[n - 1].id) : nil
     }
 
-    private mutating func keepPicked(_ id: BodyID, _ scene: CyclerScene) {
+    private func place(_ thing: CyclerThing, _ scene: CyclerScene) -> Vec2? {
+        switch thing {
+        case .tide: scene.screenPoint(of: Cycler.tide)
+        case let .probe(id): scene.screenPoint(of: id)
+        case let .station(id): scene.screenPoint(of: id)
+        }
+    }
+
+    private mutating func keepPicked(_ thing: CyclerThing, _ scene: CyclerScene) {
         let fingers = scene.fingersForTesting, time = scene.game.time
         guard time - touched > 0.45 else { return }
-        if scene.game.picked?.id != id, let at = scene.screenPoint(of: id) {
+        if scene.game.picked?.thing != thing, let at = place(thing, scene) {
             fingers.down(Self.finger, at: at, time: time)
             fingers.up(Self.finger, at: at, time: time)
             touched = time
-        } else if defaults.bool(forKey: "SBRetiring"), scene.pill.shown == 1 {
-            let at = scene.pill.place(of: .retire)
+        } else if defaults.bool(forKey: "SBUnfolding"), !isPressing, scene.pill.shown == 1, let at = scene.pill.place(of: .unfold) {
+            fingers.down(Self.finger, at: at, time: time)
+            isPressing = true
+        } else if defaults.bool(forKey: "SBRetiring"), scene.pill.shown == 1, let at = scene.pill.place(of: .retire) {
             if isPressing { fingers.up(Self.finger, at: at, time: time) } else { fingers.down(Self.finger, at: at, time: time) }
             isPressing.toggle()
             touched = time
@@ -81,15 +124,22 @@ struct CyclerDemo {
 
     mutating func frame(_ scene: CyclerScene) {
         guard scene.view != nil, scene.game.time > 0.5 else { return }
-        let picking = probe(scene)
+        let picking = wanted(scene)
         if let picking, start == nil {
             keepPicked(picking, scene)
             guard scene.game.time > 1.5 else { return }
         }
+        if let name = defaults.string(forKey: "SBChoose"), !hasChosen {
+            let kind = name == "gate" ? SeedKind.gate : .relay, fingers = scene.fingersForTesting
+            guard scene.pill.thing == .tide, scene.pill.shown == 1, let at = scene.pill.place(of: .seed(kind)) else { return }
+            fingers.down(Self.finger, at: at, time: scene.game.time)
+            fingers.up(Self.finger, at: at, time: scene.game.time)
+            hasChosen = true
+        }
         guard let pull else { return }
         let fingers = scene.fingersForTesting
         guard let start else {
-            guard let at = picking == nil ? scene.screenPoint(of: Cycler.tide) : point("SBFrom") ?? scene.screenPoint(of: picking!) else { return }
+            guard let at = picking == nil ? scene.screenPoint(of: Cycler.tide) : point("SBFrom") ?? place(picking!, scene) else { return }
             start = at
             fingers.down(Self.finger, at: at, time: scene.game.time)
             fingers.move(Self.finger, to: at + pull)
