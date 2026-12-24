@@ -34,7 +34,8 @@ opponents, menus or tutorials beyond what a ticket asks.
   edit it.
 - `fixtures/`: numbers shared by both sides. The web writes them
   (`fixtures/cycler/golden.json` from `web/scripts/cycler-golden.ts`); Swift
-  tests read them. Don't edit them by hand.
+  tests read them. Don't edit them by hand. `fixtures/cycler/saves/` is the
+  app's own: saved games of every format version, only ever added to.
 
 ## Architecture rules
 
@@ -61,6 +62,14 @@ opponents, menus or tutorials beyond what a ticket asks.
   SlingCore, under the same import rule, and are as deterministic: a rule that
   changes motion does it through an engine input at a step, and a preview runs
   the same rule function as the game.
+- **A save opens for ever.** The game on a phone is never lost: a save made
+  by any build that was out opens in every later one. The file says its
+  version, and each version is its own frozen set of types (`SaveV1` in
+  `CyclerCore`; never edit one that has shipped). Anything new that the rules
+  need to go on (a field of `CyclerState`, a config number) means a new
+  version, a way to it from every older one, and a fixture of it in
+  `fixtures/cycler/saves/`. The test that opens every fixture is the promise:
+  never change or drop a fixture or what the test says of it.
 - Units are game units (tuned for play, not astronomy). Keep constants in one
   place with a comment saying what they control.
 
