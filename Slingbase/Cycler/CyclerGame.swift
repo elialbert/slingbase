@@ -187,14 +187,18 @@ final class CyclerGame {
         return ran.gameSeconds
     }
 
+    /// The game is winding down: 0 not at all, 1 to a standstill.
+    var slowing = 0.0
+
     /// The clock's rate: slow under a finger.
     private var rate: Double {
         let config = state.config
-        return switch aim?.target {
+        let hand = switch aim?.target {
         case nil: config.speed
         case .tide: config.aimTimeScale
         case .probe, .station: config.nudgeTimeScale
         }
+        return hand * (1 - slowing)
     }
 
     private func stepOnce() {

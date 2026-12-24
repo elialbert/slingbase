@@ -1,0 +1,294 @@
+import CyclerCore
+import Foundation
+import SlingCore
+import SpriteKit
+import Testing
+@testable import Slingbase
+
+/// Ending a game and beginning another in a new system (0027).
+@MainActor
+final class CyclerStartOverTests {
+    let files = CyclerSaveFiles(folder: URL.temporaryDirectory.appending(path: "over-\(UUID().uuidString)", directoryHint: .isDirectory))
+    deinit { try? FileManager.default.removeItem(at: files.folder) }
+
+    /// A system of five planets, at once (making one takes a debug build seconds).
+    nonisolated static func generated() -> CyclerSystem {
+        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/v2-generated.sav").standardizedFileURL
+        return try! CyclerSave(data: Data(contentsOf: file)).session.state.system
+    }
+
+    nonisolated static func next() -> CyclerSave { CyclerSave(session: CyclerSession(system: generated())) }
+
+    var names: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: files.folder.path)) ?? []).sorted() }
+
+    /// Tide in hand, and its pill all the way up.
+    static func onTide(_ p: inout CyclerPlayer) {
+        p.game.pick(.tide)
+        p.frames(30)
+    }
+
+    static func button(_ p: CyclerPlayer) -> Vec2 { p.scene.pill.place(of: .startOver)! }
+
+    /// Frames of whatever scene there is, until `done`.
+    func play(_ games: CyclerGames, clock: inout Double, until done: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !done() {
+            try #require(ContinuousClock.now < deadline, "it never came")
+            clock += 1.0 / 60
+            games.scene.update(clock)
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    // MARK: The button
+
+    @Test func itIsAtTheFarEndOfTidesPillAlone() {
+        for (player, count) in [(CyclerPlayer(), 2), (CyclerPlayer.staged(), 5)] {
+            var p = player
+            Self.onTide(&p)
+            #expect(p.scene.pill.buttons.count == count && p.scene.pill.buttons.last == .startOver)
+            // Room for each: none on another, or on the number at the left.
+            let at = p.scene.pill.buttons.map { p.scene.pill.offset(of: $0)! }
+            #expect(at.first == -CyclerPill.outer && at.last == CyclerPill.outer)
+            #expect(zip(at, at.dropFirst()).allSatisfy { $1 - $0 >= 2 * CyclerPill.disc + 4 } && at[1] - CyclerPill.disc >= -52)
+        }
+        let p = CyclerPlayer.flying()
+        #expect(!CyclerPill.buttons(for: .probe(p.first), in: p.game.state).contains(.startOver))
+    }
+
+    /// Everything that isn't the whole hold: nothing happens, and the light and the clock come back.
+    @Test(arguments: ["tap", "early", "slid off", "second finger", "app left"]) func anythingLessDoesNothing(way: String) {
+        var p = CyclerPlayer.flying(), over = 0, wound = 0
+        p.scene.onStartOver = { over += 1 }
+        p.scene.onWindDown = { wound += 1 }
+        Self.onTide(&p)
+        let at = Self.button(p), probes = p.game.state.probes.map(\.id)
+        p.down(at)
+        p.frames(way == "tap" ? 4 : 80)     // (90 would do it)
+        if way != "tap" {
+            // It shows: darker, and slower.
+            #expect(p.scene.curtain.dark > 0.45 && p.scene.pill.held(.startOver) > 0.8 && wound == 1)
+            let step = p.game.session.step
+            p.frames(1)
+            #expect(p.game.session.step - step <= 1)
+        }
+        switch way {
+        case "slid off": p.move(at + Vec2(0, 90))
+        case "second finger": p.secondFinger(at + Vec2(-60, 200))
+        case "app left": p.scene.leave()
+        default: p.up(at)
+        }
+        p.frames(120)
+        #expect(over == 0 && p.scene.curtain.dark == 0 && p.scene.curtain.act == .playing)
+        #expect(p.game.state.probes.map(\.id) == probes && p.game.clock.rate > 0.99)
+        if way == "second finger" { p.secondUp(at) }
+        if way != "app left" { p.up(at) }
+        p.frames(30)
+        #expect(over == 0)
+    }
+
+    @Test func onlyTheWholeHoldDoesIt() {
+        var p = CyclerPlayer(), over = 0
+        p.scene.onStartOver = { over += 1 }
+        Self.onTide(&p)
+        p.down(Self.button(p))
+        p.frames(87)
+        #expect(over == 0)
+        p.frames(6)
+        #expect(over == 1 && p.scene.curtain.act == .leaving)
+        // (once: however long the finger stays, and wherever it goes)
+        p.frames(200)
+        p.up(p.tide)
+        p.frames(10)
+        #expect(over == 1 && p.launches.isEmpty)
+    }
+
+    /// A pull that goes over the button is a pull.
+    @Test func aPullNeverStartsOver() async throws {
+        var p = CyclerPlayer(), over = 0
+        p.scene.onStartOver = { over += 1 }
+        Self.onTide(&p)
+        let at = Self.button(p)
+        p.down(p.tide)
+        p.move(at)
+        p.frames(200)
+        #expect(over == 0 && p.scene.pill.held == 0 && p.scene.curtain.dark == 0)
+        // From empty space, with Tide in hand, too.
+        p.up(at)
+        p.frames(30)
+        Self.onTide(&p)
+        p.down(Vec2(0, 250))
+        p.move(at)
+        p.frames(200)
+        #expect(over == 0 && p.scene.curtain.dark == 0)
+    }
+
+    @Test func voiceOverAsksFirst() throws {
+        var p = CyclerPlayer(), over = 0
+        p.scene.onStartOver = { over += 1 }
+        let view = SKView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        view.presentScene(p.scene)
+        Self.onTide(&p)
+        func element() throws -> LiveElement {
+            try #require((p.scene.accessibilityElements as? [LiveElement])?.first { $0.accessibilityLabel == "Start over" })
+        }
+        let button = try element()
+        #expect(button.accessibilityHint == "Hold to end this game and begin in a new system" && button.accessibilityValue == nil)
+        #expect(button.accessibilityActivate())
+        #expect(over == 0 && button.accessibilityValue == "Double-tap again to end this game")
+        // Not at once, nor long after.
+        _ = button.accessibilityActivate()
+        #expect(over == 0)
+        for _ in 0..<11 {
+            p.frames(60)
+            p.game.keepPick()
+        }
+        #expect(button.accessibilityValue == nil)
+        _ = button.accessibilityActivate()
+        #expect(over == 0)
+        p.frames(60)
+        _ = button.accessibilityActivate()
+        #expect(over == 1)
+    }
+
+    // MARK: The change
+
+    @Test func theNextGameTakesItsPlace() async throws {
+        var p = CyclerPlayer.flying()
+        p.scene.zoom(by: 1.7, about: Vec2(30, 40))
+        let old = p.scene, keeper = CyclerKeeper(files: files)
+        // (heard, but by nobody)
+        var cues: [CyclerCue] = []
+        let feedback = CyclerFeedback(speaker: CyclerSpeaker(), haptics: CyclerHaptics(), sound: CyclerSound(note: { _ in }, buzz: { _ in }, pad: { _ in }))
+        feedback.onCue = { cues.append($0) }
+        feedback.touched()
+        let games = CyclerGames(scene: old, keeper: keeper, feedback: feedback, make: Self.next)
+        Self.onTide(&p)
+        p.down(Self.button(p))
+        p.frames(95)
+        #expect(old.curtain.act == .leaving)
+        var clock = p.clock
+        let left = old.game.session.step
+
+        // On disk before it is on screen: killed here, it is the new game that comes back.
+        try await play(games, clock: &clock) { keeper.count > 0 && old.keeper == nil }
+        keeper.settle()
+        #expect(try files.load()?.session.state.system == Self.generated())
+        #expect(names == ["game.sav", "game.sav.last", "game.sav.prev"])
+        let last = try CyclerSave(data: Data(contentsOf: files.last))
+        #expect(last.session.state.system == .classic && last.session.step >= left && last.session.state.probes == old.game.state.probes)
+
+        try await play(games, clock: &clock) { games.scene !== old }
+        let new = games.scene
+        #expect(new.game.system == Self.generated() && new.game.state.probes.isEmpty && new.game.session.step < 5)
+        #expect(new.curtain.act == .arriving && new.curtain.dark == 1 && new.size == old.size)
+        #expect(cues.contains(.dissolve) && cues.last == .deploy(gate: false, snapped: true))
+        // The view is the opening one of its own system, whatever the last one's was.
+        #expect(new.framingForTesting.home.frame == Cycler.star && new.save.table == .init())
+        #expect(abs(new.frameCamera.camera.scale - 195 / Self.generated().across) < 1e-9)
+        try await play(games, clock: &clock) { new.curtain.act == .playing }
+        #expect(new.curtain.dark == 0)
+
+        // The finger that did it is still down, and lifts here: that is nothing.
+        new.fingersForTesting.up(ObjectIdentifier(CyclerPlayer.self), at: .zero, time: clock)
+        #expect(new.game.picked == nil && new.game.session.log.isEmpty)
+
+        // It is kept as any other, and can be left in turn: one last game, never two.
+        #expect(new.keeper === keeper)
+        new.leave()
+        keeper.settle()
+        #expect(try files.load()?.session.step == new.game.session.step)
+        var q = CyclerPlayer(scene: new)
+        Self.onTide(&q)
+        q.down(Self.button(q))
+        q.frames(95)
+        clock = q.clock
+        try await play(games, clock: &clock) { games.scene !== new }
+        keeper.settle()
+        #expect(names == ["game.sav", "game.sav.last", "game.sav.prev"])
+        #expect(try CyclerSave(data: Data(contentsOf: files.last)).session.state.system == Self.generated())
+    }
+
+    /// The disk by itself: whatever step it stops at, there is a game, and the one that was left is never the one that comes back once the new one is there.
+    @Test func startingOverOnDisk() throws {
+        let old = CyclerPlayer.flying().scene.save, new = Self.next()
+        // The first game there is: nothing to leave.
+        try files.startOver(with: old)
+        #expect(names == ["game.sav", "game.sav.prev"])
+        try files.startOver(with: new)
+        #expect(try files.load()?.session.state.system == new.session.state.system)
+        #expect(try CyclerSave(data: Data(contentsOf: files.last)).session.state == old.session.state)
+        // The new one turns out bad: not the old game, but the new one's other copy.
+        try Data("torn".utf8).write(to: files.newest)
+        #expect(try files.load()?.session.state.system == new.session.state.system)
+    }
+
+    /// A new game's clock and steps begin at nothing again, and its sounds aren't taken for ones just played.
+    @Test func theNextGameIsHeard() {
+        var notes = 0
+        var sound = CyclerSound(note: { _ in notes += 1 }, buzz: { _ in }, pad: { _ in })
+        let home = CyclerCue.home(probe: BodyID(100), step: 90_000, worth: 1, rich: false, far: false, flow: 0)
+        sound.play(.skim(grade: 1), at: 5000)
+        sound.play(.surf, at: 5000)
+        sound.play(home, at: 5000)
+        sound.beginAgain()
+        for cue in [CyclerCue.skim(grade: 1), .surf, .home(probe: BodyID(100), step: 900, worth: 1, rich: false, far: false, flow: 0)] {
+            let before = notes
+            sound.play(cue, at: 3)
+            #expect(notes > before, "\(cue)")
+        }
+    }
+
+    // MARK: A system of another size
+
+    @Test(arguments: [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390), CGSize(width: 375, height: 667), CGSize(width: 1024, height: 1366)])
+    func theOpeningViewHasAllOfIt(size: CGSize) {
+        let system = Self.generated(), scene = CyclerScene(game: CyclerGame(system: system), size: size)
+        scene.update(1)
+        let scale = scene.frameCamera.camera.scale, half = min(size.width, size.height) / 2
+        for planet in system.planets { #expect((planet.orbitRadius + planet.drawnRadius) * scale <= half, "\(planet.name)") }
+        for rock in scene.game.state.rocks { #expect((rock.track.radius + rock.radius) * scale <= half) }
+        #expect(system.extent * scale > half * 0.9)
+    }
+
+    /// The active camera, on a pull at home and a road to the furthest planet, in a system wider than classic.
+    @Test func theActiveCameraFramesItsRoads() async throws {
+        var p = CyclerPlayer(scene: CyclerScene(game: CyclerGame(system: Self.generated())))
+        p.frames(20)
+        for pull in [Vec2(70, -20), Vec2(-110, 40), Vec2(20, 125)] {
+            try await p.aim(pull)
+            p.frames(240)
+            let box = try #require(p.scene.subjectForTesting), room = p.scene.roomForTesting, camera = p.scene.frameCamera.camera
+            for corner in [box.low, box.high] {
+                let at = camera.worldToScreen(corner)
+                #expect(at.x > room.low.x && at.x < room.high.x && at.y > room.low.y && at.y < room.high.y, "\(pull): \(at)")
+            }
+            p.move(p.tide)
+            p.up(p.tide)
+            p.frames(400)
+        }
+    }
+
+    /// Drawn with everything in it, stations and all, each planet with a lens of its own.
+    @Test func aWholeGameInAnotherSystemIsDrawn() throws {
+        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/v2-generated.sav").standardizedFileURL
+        var p = CyclerPlayer(scene: CyclerScene(try CyclerSave(data: Data(contentsOf: file))))
+        #expect(p.scene.frameCamera.frame == BodyID(6))
+        p.frames(600)
+        #expect(p.scene.flashes.lens.count >= p.game.system.slingers.count)
+    }
+
+    /// What it costs beside classic, everything built in both. Logs timing only; never gates.
+    @Test func whatAnotherSystemCosts() throws {
+        let clock = ContinuousClock()
+        for name in ["v2-built", "v2-generated", "v2-built", "v2-generated"] {
+            let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/\(name).sav").standardizedFileURL
+            let save = try CyclerSave(data: Data(contentsOf: file)), start = clock.now
+            var p = CyclerPlayer(scene: CyclerScene(save))
+            let made = clock.now - start
+            p.frames(120)
+            let all = (0..<600).map { _ in clock.measure { p.frames(1) } }.sorted()
+            print("benchmark: \(name): its scene made in \(made); a frame, median \(all[300]), 95% \(all[570])")
+        }
+    }
+}

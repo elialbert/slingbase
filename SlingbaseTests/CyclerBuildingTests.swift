@@ -83,7 +83,7 @@ struct CyclerBuildingTests {
         var p = CyclerPlayer.staged()
         #expect(p.game.state.stage == 5)
         #expect(p.thing == .tide && p.game.chosen == nil)
-        #expect(p.scene.pill.buttons == [.letGo, .dart, .seed(.relay), .seed(.gate)])
+        #expect(p.scene.pill.buttons == [.letGo, .dart, .seed(.relay), .seed(.gate), .startOver])
         #expect(p.scene.pill.shown > 0.9 && p.scene.flashes.chip > 0)
         if case .seed = p.game.load { Issue.record("a seed was chosen") }
         // It stays 7 s from when the last came (half a second of them gone), then lapses.
@@ -318,7 +318,7 @@ struct CyclerBuildingTests {
         var p = CyclerPlayer(config: config)
         p.tap(p.tide)
         p.frames(30)
-        #expect(p.thing == .tide && p.scene.pill.buttons == [.letGo])
+        #expect(p.thing == .tide && p.scene.pill.buttons == [.letGo, .startOver])
         // In hand, a pull from anywhere launches,
         let from = p.empty
         p.down(from)

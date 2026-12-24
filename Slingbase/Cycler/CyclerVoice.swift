@@ -19,6 +19,8 @@ final class CyclerVoice {
     private var probes: [(id: BodyID, element: LiveElement)] = []
     private var stations: [(id: StationID, element: LiveElement)] = []
     private var picked: CyclerThing?, isListed = false
+    /// The game's end has been asked for once, and is waiting to be asked for again, from and until then (`CyclerGame.time`).
+    private var asked: ClosedRange<Double>?
 
     init(_ scene: CyclerScene, in view: SKView) {
         self.scene = scene
@@ -66,6 +68,7 @@ final class CyclerVoice {
         guard !isListed || thing != picked || now != listed || !state.probes.elementsEqual(probes, by: { $0.id == $1.id })
             || !state.stations.elementsEqual(stations, by: { $0.id == $1.id }) else { return }
         isListed = true
+        if thing != picked { asked = nil }
         picked = thing
         listed = now
         probes = state.probes.map { probe in (probe.id, probes.first { $0.id == probe.id }?.element ?? element(for: probe, in: view)) }
@@ -128,8 +131,39 @@ final class CyclerVoice {
                 : "Tide flings it next. Unfolded, it is a station that takes ore and recharges probes, far from home."
             element.value = { [weak scene] in scene.map { "\(max(0, $0.game.seedsReady(kind))) at home" } }
             element.traits = { [weak scene] in scene?.game.chosen == kind ? [.button, .selected] : .button }
+        case .startOver:
+            element.accessibilityLabel = "Start over"
+            element.accessibilityHint = "Hold to end this game and begin in a new system"
+            // (the one button here that asks first: by touch, the long hold does)
+            element.value = { [weak self] in self?.isAsked == true ? Self.question : nil }
+            element.activate = { [weak self] in self?.askToStartOver() }
         }
         return element
+    }
+
+    static let question = "Double-tap again to end this game"
+    /// How long the question stands, and how soon it can be answered, s.
+    private static let askedFor = 10.0, atOnce = 0.4
+
+    private var isAsked: Bool {
+        guard let asked, let time = scene?.game.time else { return false }
+        return time <= asked.upperBound
+    }
+
+    private func askToStartOver() {
+        guard let scene else { return }
+        scene.onTouch?()
+        let time = scene.game.time
+        if isAsked {
+            guard let asked, time >= asked.lowerBound else { return }
+            self.asked = nil
+            scene.act(.startOver)
+        } else {
+            asked = time + Self.atOnce...time + Self.askedFor
+            scene.game.keepPick()
+            scene.onWindDown?()
+            UIAccessibility.post(notification: .announcement, argument: Self.question)
+        }
     }
 
     private static func count(_ n: Int) -> String { [2: "two", 3: "three", 4: "four", 5: "five"][n] ?? "\(n)" }

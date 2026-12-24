@@ -19,12 +19,15 @@ struct CyclerPill {
         case dart
         /// or a seed.
         case seed(SeedKind)
+        /// Held, ends this game and begins one in a new system.
+        case startOver
 
         /// It acts only when held this long, s: what can't be taken back.
         var hold: Double? {
             switch self {
             case .retire, .foldUp: CyclerTouch.retireHold
             case .unfold: CyclerTouch.unfoldHold
+            case .startOver: CyclerTouch.startOverHold
             case .letGo, .dart, .seed: nil
             }
         }
@@ -58,7 +61,8 @@ struct CyclerPill {
 
     // (made once: they are asked for every frame)
     private static let probe: [Button] = [.letGo, .retire], seed: [Button] = [.letGo, .unfold, .retire], station: [Button] = [.letGo, .foldUp]
-    private static let tide: [[Button]] = [[.letGo], [.letGo, .dart], [.letGo, .dart, .seed(.relay)], [.letGo, .dart, .seed(.relay), .seed(.gate)]]
+    private static let tide: [[Button]] = [[.letGo, .startOver], [.letGo, .dart, .startOver], [.letGo, .dart, .seed(.relay), .startOver],
+                                           [.letGo, .dart, .seed(.relay), .seed(.gate), .startOver]]
 
     /// The buttons a pill for `thing` has. Tide's has the dart only once there is something to choose between.
     static func buttons(for thing: CyclerThing, in s: CyclerState) -> [Button] {
@@ -81,6 +85,9 @@ struct CyclerPill {
         if button == .letGo { return -Self.outer }
         return Self.outer - Double(buttons.count - 1 - k) * (buttons.contains(.unfold) ? Self.wideGap : Self.gap)
     }
+
+    /// How far a hold on `button` has got, 0...1.
+    func held(_ button: Button) -> Double { down == button ? held : 0 }
 
     func place(of button: Button) -> Vec2? { offset(of: button).map { middle + Vec2($0, 0) } }
 

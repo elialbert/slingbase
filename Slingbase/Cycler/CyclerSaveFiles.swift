@@ -7,9 +7,9 @@ import Foundation
 ///
 /// At every moment there is a whole save on disk: a new one is written out in
 /// full under another name, and then takes the place of the last in one move.
-/// Nothing here ever deletes a game: one whose contents are bad, or that another
-/// is to replace, is moved aside (`setAside`) under a name with the date. One
-/// that may be good, but can't be read here and now, isn't touched at all.
+/// One whose contents are bad is moved aside under a name with the date, and one that
+/// may be good, but can't be read here and now, isn't touched at all. A game the
+/// player leaves for another is kept as `game.sav.last`, where the one left before it was.
 ///
 /// A value that holds only where it is: use it from any one queue.
 struct CyclerSaveFiles: Sendable {
@@ -20,8 +20,11 @@ struct CyclerSaveFiles: Sendable {
 
     var newest: URL { folder.appending(path: "game.sav") }
     var previous: URL { folder.appending(path: "game.sav.prev") }
+    /// The game that was left when this one was begun.
+    var last: URL { folder.appending(path: "game.sav.last") }
     private var unfinished: URL { folder.appending(path: "game.sav.new") }
     private var nextPrevious: URL { folder.appending(path: "game.sav.prev.new") }
+    private var nextLast: URL { folder.appending(path: "game.sav.last.new") }
 
     private var disk: FileManager { .default }
 
@@ -35,6 +38,30 @@ struct CyclerSaveFiles: Sendable {
     /// Makes `save` the newest, and the newest until now the previous one. If
     /// anything goes wrong what was there is still there.
     func write(_ save: CyclerSave) throws {
+        try writeUnfinished(save)
+        if disk.fileExists(atPath: newest.path) {
+            // A copy, and not the file itself moved, so that there is never no `game.sav`.
+            // (Going without a new previous one is better than going without the newest.)
+            do { try keepNewest(as: previous, by: nextPrevious) } catch {
+                CyclerKeeper.log.error("the previous save is an older one: \(error, privacy: .public)")
+            }
+        }
+        try move(unfinished, onto: newest)
+    }
+
+    /// Makes `save`, a new game, the newest and the previous one too, and the
+    /// newest until now the last game: the only one there is of that. At every
+    /// moment on the way there is a whole game to open, the old one or the new.
+    func startOver(with save: CyclerSave) throws {
+        try writeUnfinished(save)
+        if disk.fileExists(atPath: newest.path) { try keepNewest(as: last, by: nextLast) }
+        try move(unfinished, onto: newest)
+        // (or, should the new one ever turn out bad, the game that was left would come back in its place)
+        try keepNewest(as: previous, by: nextPrevious)
+    }
+
+    /// `save` on the disk, whole, under a name nobody reads.
+    private func writeUnfinished(_ save: CyclerSave) throws {
         let data = try save.encoded()
         // Read back before it takes the place of one known to be good.
         guard (try? CyclerSave(data: data)) != nil else { throw Problem.notOpenable }
@@ -51,21 +78,14 @@ struct CyclerSaveFiles: Sendable {
             // On the disk itself before the move is, or a power cut could leave a new name on an empty file.
             if fcntl(file.fileDescriptor, F_BARRIERFSYNC) == -1 { try file.synchronize() }
         }
-        if disk.fileExists(atPath: newest.path) {
-            // A copy, and not the file itself moved, so that there is never no `game.sav`.
-            // (Going without a new previous one is better than going without the newest.)
-            do { try keepNewestAsPrevious() } catch {
-                CyclerKeeper.log.error("the previous save is an older one: \(error, privacy: .public)")
-            }
-        }
-        try move(unfinished, onto: newest)
     }
 
-    private func keepNewestAsPrevious() throws {
-        try? disk.removeItem(at: nextPrevious)
-        try disk.copyItem(at: newest, to: nextPrevious)
-        try? disk.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: nextPrevious.path)
-        try move(nextPrevious, onto: previous)
+    /// A copy of the newest as `place`, made whole as `draft` first.
+    private func keepNewest(as place: URL, by draft: URL) throws {
+        try? disk.removeItem(at: draft)
+        try disk.copyItem(at: newest, to: draft)
+        try? disk.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: draft.path)
+        try move(draft, onto: place)
     }
 
     /// In one step, whatever was at `to`.

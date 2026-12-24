@@ -32,6 +32,9 @@ import UIKit
 /// - `-SBFollow Tide`: the camera follows a planet.
 /// - `-SBHideStats YES`: no frame-rate line.
 /// - `-SBSave YES`: the game is loaded and saved as ever. With any other of these it is neither (`CyclerKeeper`).
+/// - `-SBSeed 7`: in the system of this seed, and not the classic one.
+/// - `-SBStartOver 3`: a finger holds the start-over button to the end, this many times, a few seconds apart.
+/// - `-SBStartingOver YES`: or for a good part of what it takes, over and over.
 /// - `-SBFresh YES`: starts over; the game there was is moved aside.
 @MainActor
 struct CyclerDemo {
@@ -42,7 +45,7 @@ struct CyclerDemo {
     /// When the finger last did something for `-SBPick`.
     private var touched = 0.0, isPressing = false, hasChosen = false, hasPinched = false, hasTurned = false
 
-    static func config() -> CyclerConfig {
+    nonisolated static func config() -> CyclerConfig {
         var c = CyclerConfig()
         let slots = UserDefaults.standard.integer(forKey: "SBSlots")
         if slots > 0 { c.startProbes = min(slots, c.maxProbes) }
@@ -56,11 +59,21 @@ struct CyclerDemo {
         return c
     }
 
+    static func system() -> CyclerSystem {
+        UserDefaults.standard.string(forKey: "SBSeed").flatMap { UInt64($0) }.map(CyclerSystem.generated) ?? .classic
+    }
+
+    /// How many more times to start over: the one thing a game that comes after another is asked.
+    private static var startsOver = UserDefaults.standard.integer(forKey: "SBStartOver")
+    private var isNext = false
+
     private func numbers(_ text: some StringProtocol, _ separator: Character) -> [Double] {
         text.split(separator: separator).compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
     }
 
-    mutating func begin(_ scene: CyclerScene) {
+    mutating func begin(_ scene: CyclerScene, isNext: Bool) {
+        self.isNext = isNext
+        guard !isNext else { return }
         let game = scene.game, second = Int(1 / game.dt)
         for item in (defaults.string(forKey: "SBThrows") ?? "").split(separator: ",") {
             let n = numbers(item, ":")
@@ -128,8 +141,35 @@ struct CyclerDemo {
         }
     }
 
+    /// Taps Tide, and holds the button: to the end, or for 1.2 s.
+    private mutating func startOver(_ scene: CyclerScene, toTheEnd: Bool) {
+        let fingers = scene.fingersForTesting, time = scene.game.time
+        guard scene.game.picked?.thing == .tide || isPressing else {
+            guard time - touched > 0.45, let at = scene.screenPoint(of: Cycler.tide) else { return }
+            fingers.down(Self.finger, at: at, time: time)
+            fingers.up(Self.finger, at: at, time: time)
+            touched = time
+            return
+        }
+        guard scene.pill.shown == 1, let at = scene.pill.place(of: .startOver) else { return }
+        if !isPressing, time - touched > 1 {
+            fingers.down(Self.finger, at: at, time: time)
+            (isPressing, touched) = (true, time)
+        } else if isPressing, !toTheEnd, time - touched > 1.2 {
+            fingers.up(Self.finger, at: at, time: time)
+            (isPressing, touched) = (false, time)
+        }
+    }
+
     mutating func frame(_ scene: CyclerScene) {
         guard scene.view != nil, scene.game.time > 0.5 else { return }
+        if Self.startsOver > 0, scene.game.time > 6, scene.curtain.act == .playing {
+            startOver(scene, toTheEnd: true)
+        } else if scene.curtain.act == .leaving, isPressing {
+            (isPressing, Self.startsOver) = (false, Self.startsOver - 1)
+        }
+        if defaults.bool(forKey: "SBStartingOver") { startOver(scene, toTheEnd: false) }
+        guard !isNext else { return }
         if defaults.bool(forKey: "SBLandscape"), !hasTurned {
             scene.view?.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
             hasTurned = true

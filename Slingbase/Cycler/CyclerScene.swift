@@ -38,6 +38,12 @@ final class CyclerScene: SKScene, CyclerHands {
     var onHand: ((CyclerCue) -> Void)?
     /// Keeps the game on disk; nil: nobody does.
     var keeper: CyclerKeeper?
+    /// The button that starts over is being held, or asked about: another game may be wanted soon;
+    var onWindDown: (() -> Void)?
+    /// it has been held to the end, and this game is over;
+    var onStartOver: (() -> Void)?
+    /// and now there is nothing left of it to be seen.
+    var onDark: (() -> Void)?
     /// A finger is on one of the pill's buttons.
     var isOnPillButton: Bool { pill.press?.button != nil }
 
@@ -61,6 +67,11 @@ final class CyclerScene: SKScene, CyclerHands {
     /// that its lift isn't a tap on something else; what was picked before it,
     /// for a pinch to give back; what a tap would pick, as things were when it landed.
     private var touch = (onPill: false, hasPicked: false, before: CyclerThing?.none, near: CyclerThing?.none)
+
+    private(set) var curtain = CyclerCurtain()
+    /// The hold that starts over is under way, and how many thirds of it are done.
+    private var isWindingDown = false, holdTicks = 0
+    private let veil = SKSpriteNode(color: .rgb(5, 7, 18), size: .zero)
 
     private(set) var flashes = CyclerFlashes()
     private(set) var flow = CyclerFlowLight()
@@ -94,8 +105,10 @@ final class CyclerScene: SKScene, CyclerHands {
     private var demo = CyclerDemo()
     #endif
 
-    init(game: CyclerGame = CyclerGame(), size: CGSize = CGSize(width: 390, height: 844)) {
+    /// `isNext`: it takes the place of a game that was left, and comes out of the dark.
+    init(game: CyclerGame = CyclerGame(), size: CGSize = CGSize(width: 390, height: 844), isNext: Bool = false) {
         self.game = game
+        if isNext { curtain = .down }
         let system = game.system, stones = game.state.rocks, textures = CyclerTextures(rocks: stones)
         backdrop = CyclerBackdrop(system)
         backLights = GlowPool(16, textures, z: 5.4)
@@ -123,7 +136,10 @@ final class CyclerScene: SKScene, CyclerHands {
         anchorPoint = CGPoint(x: 0.5, y: 0.5)
         backgroundColor = .rgb(5, 7, 18)
         for node in [backdrop.node, backLights.node, rockLights.node, frontLights.node, sparkLights.node, threads.node, darts.node, rings.node,
-                     rocks.node, slingers.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node, aimView.node, reticle.node, pillView.node] { addChild(node) }
+                     rocks.node, slingers.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node, aimView.node, reticle.node, pillView.node, veil] { addChild(node) }
+        // (the pill is in front of it: the ring closes in full light)
+        veil.zPosition = 19
+        drawCurtain()
         fingers.hands = self
         game.onEvent = { [weak self] in self?.happened($0) }
         layout()
@@ -135,15 +151,15 @@ final class CyclerScene: SKScene, CyclerHands {
         statsLabel.zPosition = 100
         statsLabel.isHidden = UserDefaults.standard.bool(forKey: "SBHideStats")
         addChild(statsLabel)
-        demo.begin(self)
+        demo.begin(self, isNext: isNext)
         #endif
     }
 
     required init?(coder aDecoder: NSCoder) { fatalError("init(coder:) is not used") }
 
     /// Goes on with a saved game: the view is home, nothing is in hand, and what happened before is over.
-    convenience init(_ save: CyclerSave, size: CGSize = CGSize(width: 390, height: 844)) {
-        self.init(game: CyclerGame(save), size: size)
+    convenience init(_ save: CyclerSave, size: CGSize = CGSize(width: 390, height: 844), isNext: Bool = false) {
+        self.init(game: CyclerGame(save), size: size, isNext: isNext)
         // (Tide shines as it did: it hasn't just begun to take in ore)
         flow = CyclerFlowLight(rate: game.state.flow.rate)
         func home(_ view: CyclerSave.View?) -> CyclerFraming.Home? {
@@ -177,6 +193,7 @@ final class CyclerScene: SKScene, CyclerHands {
     private func layout() {
         guard size.width > 0, size.height > 0 else { return }
         backdrop.layout(size)
+        veil.size = size
         let isAtHome = !framing.isActive && frameCamera == FrameCamera(frame: framing.home.frame, camera: framing.home.view)
         framing.open(at: openingCamera)
         if isAtHome { frameCamera.set(framing.home.frame, camera: framing.home.view) }
@@ -365,6 +382,8 @@ final class CyclerScene: SKScene, CyclerHands {
     }
 
     func grab(at point: Vec2) -> Bool {
+        // (this game is over)
+        guard curtain.act != .leaving else { return false }
         let picked = game.picked?.thing
         touch = (onPill: false, hasPicked: false, before: picked, near: nil)
         // The pill is on top of everything.
@@ -416,7 +435,36 @@ final class CyclerScene: SKScene, CyclerHands {
         case .foldUp: if let id = thing?.station { game.foldUp(id) }
         case .dart: choose(nil, button)
         case let .seed(kind): choose(kind, button)
+        case .startOver: startOver()
         }
+    }
+
+    private func startOver() {
+        guard let onStartOver, curtain.act != .leaving else { return refuse(.startOver) }
+        curtain.leave()
+        game.unpick()
+        onHand?(.dissolve)
+        onStartOver()
+    }
+
+    /// The light as the hold on that button goes, and the game's clock with it.
+    private func dim(_ seconds: Double) {
+        let held = pill.held(.startOver), before = holdTicks
+        holdTicks = Int(held * 3)
+        if held > 0, !isWindingDown { onWindDown?() }
+        // (felt twice on the way: it is a long one)
+        if holdTicks > before, holdTicks < 3 { onHand?(.detent) }
+        isWindingDown = held > 0
+        let isDark = curtain.frame(seconds, held: held)
+        game.slowing = curtain.act == .leaving ? 1 : held
+        drawCurtain()
+        if isDark { onDark?() }
+    }
+
+    private func drawCurtain() {
+        let isLit = curtain.dark <= 0
+        if veil.isHidden != isLit { veil.isHidden = isLit }
+        if !isLit { veil.alpha = curtain.dark }
     }
 
     private func choose(_ kind: SeedKind?, _ button: CyclerPill.Button) {
@@ -510,6 +558,7 @@ final class CyclerScene: SKScene, CyclerHands {
         view.isAccessibilityElement = false
         voice = CyclerVoice(self, in: view)
         voice?.update()
+        if curtain.act == .arriving { UIAccessibility.post(notification: .announcement, argument: "A new system") }
     }
 
     /// The app is leaving the screen (background, a call, a locked phone), perhaps for good.
@@ -707,6 +756,7 @@ final class CyclerScene: SKScene, CyclerHands {
         let picked = game.picked?.thing, handle = game.aim == nil ? picked : nil
         // A button held long enough.
         if let button = pill.frame(real, time: game.time, picked: handle, buttons: handle.map { CyclerPill.buttons(for: $0, in: game.state) } ?? []) { act(button) }
+        dim(real)
         spot.frame(real, on: game.aim?.probe ?? picked?.probe)
         flow.frame(real, toward: game.state.flow.rate)
         voice?.update()
