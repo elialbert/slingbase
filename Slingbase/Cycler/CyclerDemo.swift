@@ -2,6 +2,7 @@
 import CyclerCore
 import Foundation
 import SlingCore
+import UIKit
 
 /// DEBUG launch arguments that set cycler up for a screenshot or a frame-rate check:
 ///
@@ -25,6 +26,8 @@ import SlingCore
 /// - `-SBPickOther tide` (or `station1`, `seed`): a finger taps that, as `-SBPick`
 ///   does a probe. `-SBNudge` with `-SBFrom` then turns a gate.
 /// - `-SBChoose relay` (or `gate`): that chip is tapped once Tide is in hand.
+/// - `-SBPinch 2`: once its road has been framed, two fingers zoom by this much.
+/// - `-SBLandscape YES`: turned on its side.
 /// - `-SBFollow Tide`: the camera follows a planet.
 /// - `-SBHideStats YES`: no frame-rate line.
 @MainActor
@@ -34,7 +37,7 @@ struct CyclerDemo {
     private var pull: Vec2?
     private var start: Vec2?
     /// When the finger last did something for `-SBPick`.
-    private var touched = 0.0, isPressing = false, hasChosen = false
+    private var touched = 0.0, isPressing = false, hasChosen = false, hasPinched = false, hasTurned = false
 
     static func config() -> CyclerConfig {
         var c = CyclerConfig()
@@ -124,6 +127,10 @@ struct CyclerDemo {
 
     mutating func frame(_ scene: CyclerScene) {
         guard scene.view != nil, scene.game.time > 0.5 else { return }
+        if defaults.bool(forKey: "SBLandscape"), !hasTurned {
+            scene.view?.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+            hasTurned = true
+        }
         let picking = wanted(scene)
         if let picking, start == nil {
             keepPicked(picking, scene)
@@ -135,6 +142,17 @@ struct CyclerDemo {
             fingers.down(Self.finger, at: at, time: scene.game.time)
             fingers.up(Self.finger, at: at, time: scene.game.time)
             hasChosen = true
+        }
+        let factor = defaults.double(forKey: "SBPinch")
+        if factor > 0, !hasPinched, scene.game.time > 4 {
+            let fingers = scene.fingersForTesting, other = ObjectIdentifier(CyclerScene.self), time = scene.game.time, arm = Vec2(60, 0)
+            fingers.down(Self.finger, at: arm * -1, time: time)
+            fingers.down(other, at: arm, time: time)
+            fingers.move(Self.finger, to: arm * -1)
+            fingers.move(other, to: arm * (2 * factor - 1))
+            fingers.up(Self.finger, at: arm * -1, time: time)
+            fingers.up(other, at: arm, time: time)
+            hasPinched = true
         }
         guard let pull else { return }
         let fingers = scene.fingersForTesting
