@@ -295,6 +295,64 @@ struct CyclerCameraTests {
         expectHome(p, home)
     }
 
+    /// Where the finger lands while the view is on its way back.
+    enum Landing: CaseIterable { case tide, empty, pill }
+
+    /// It stops in the very frame, stays while the finger does, does nothing else, and then goes on home.
+    @Test(arguments: Landing.allCases)
+    func aFingerStopsTheWayHome(landing: Landing) async throws {
+        var p = CyclerPlayer()
+        let home = p.camera
+        try await pullFar(&p)
+        p.up(try #require(p.game.aim?.finger))
+        let wide = p.camera.scale
+        if landing == .pill {
+            // Tide in hand while its launch is watched: its pill is up, and the active camera has the way back.
+            try await p.fly(0.5)
+            p.tap(p.tide)
+        }
+        for _ in 0..<300 where p.camera.scale < wide * 1.1 { try await p.fly(1.0 / 60) }
+        #expect(p.camera.scale >= wide * 1.1 && p.camera.scale < home.scale * 0.97, "it is not on its way")
+        #expect(p.scene.framingForTesting.isActive == (landing == .pill))
+
+        let at = switch landing {
+        case .tide: p.tide
+        case .empty: p.empty
+        case .pill: p.scene.pill.middle
+        }
+        let stopped = p.scene.frameCamera, log = p.launches, thing = p.game.picked?.thing
+        p.down(at)
+        #expect((p.scene.pill.press != nil) == (landing == .pill))
+        try await p.fly(1) { #expect($0.scene.frameCamera == stopped) }
+        p.up(at)
+        #expect(p.launches == log && p.game.aim == nil && p.game.picked?.thing == thing)
+        try await p.fly(4)
+        expectHome(p, home)
+        #expect(p.launches == log)
+    }
+
+    @Test func aFingerStopsTheWayBackToAFollowedProbe() async throws {
+        var p = CyclerPlayer.flying()
+        let id = p.first
+        p.scene.follow(id)
+        p.frames(60)
+        try await pullFar(&p)
+        p.up(try #require(p.game.aim?.finger))
+        for _ in 0..<300 where p.scene.frameCamera.frame != id { try await p.fly(1.0 / 60) }
+        try await p.fly(0.4)
+        #expect(p.scene.frameCamera.isSwitching)
+        let star = p.at(Cycler.star), scale = p.camera.scale, log = p.launches, from = p.empty
+        p.down(from)
+        try await p.fly(1) { p in
+            #expect((p.at(Cycler.star) - star).length < 1e-9 && p.camera.scale == scale)
+        }
+        p.up(from)
+        #expect(p.launches == log && p.game.aim == nil && p.game.picked == nil)
+        // And then it is followed again.
+        try await p.fly(3)
+        #expect(p.scene.frameCamera.frame == id && p.at(id).length < 1 && p.launches == log)
+    }
+
     /// The opening view of a phone on its side is another one; and it is home there.
     @Test func turningThePhoneWhileItIsWideLeadsToTheNewOpeningView() async throws {
         var p = CyclerPlayer()

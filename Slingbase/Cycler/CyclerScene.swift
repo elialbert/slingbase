@@ -51,6 +51,8 @@ final class CyclerScene: SKScene, CyclerHands {
     private var framing = CyclerFraming(limits: CyclerScene.zoom, opening: .init(frame: Cycler.star, view: Camera(scale: 1)))
     /// The view keeps still until then (`CyclerGame.time`): a tap may be the first half of a double tap.
     private var stillUntil = 0.0
+    /// The change of frame there is, is the active camera's way back to a probe that is followed, and not the player's.
+    private var isSwitchingHome = false
     private var lastUpdateTime: TimeInterval?
     private var projection = CyclerProjection()
 
@@ -182,6 +184,7 @@ final class CyclerScene: SKScene, CyclerHands {
 
     /// The player's hand has the camera: where it is, or is being sent, is home.
     private func keepView() {
+        isSwitchingHome = false
         framing.letGo(pick: game.picked?.thing, at: .init(frame: frameCamera.frame, view: frameCamera.transition?.animation?.to ?? frameCamera.camera))
     }
 
@@ -199,6 +202,7 @@ final class CyclerScene: SKScene, CyclerHands {
     private func stayPut() {
         frameCamera.set(Cycler.star, camera: Camera(center: projection.middle, scale: frameCamera.camera.scale))
         framing.stop()
+        isSwitchingHome = false
     }
 
     /// Where things can be seen: inside the safe area, above the pill (whether or not it is up).
@@ -212,17 +216,16 @@ final class CyclerScene: SKScene, CyclerHands {
     private func frameSubject(_ seconds: Double) {
         let picked = game.picked?.thing, aim = game.aim, isPulling = (aim?.power ?? 0) > 0
         if fingers.hasCamera { keepView() }
-        framing.attend(pick: picked, isPulling: isPulling, isTouching: aim != nil)
+        framing.attend(pick: picked, isPulling: isPulling, isTouching: aim != nil || fingers.areDown)
         if framing.isActive, frameCamera.frame != Cycler.star, !Cycler.planets.contains(where: { $0.id == frameCamera.frame }) {
             stayPut()
             project()
         }
-        // A finger that has only landed, or a tap that may be half of a double one: nothing moves under it.
-        let isHeldStill = (aim != nil && !isPulling) || game.time < stillUntil
-        // On the way home, nor under any finger, nor while the frame is changing.
-        let isStill = isHeldStill || (!framing.isActive && (fingers.areDown || frameCamera.isSwitching))
+        // Any finger that isn't pulling, or a tap that may be half of a double one: nothing moves under it.
+        // (Nor on the way home while the frame is changing.)
+        let isStill = (!isPulling && (aim != nil || fingers.areDown)) || game.time < stillUntil || (!framing.isActive && frameCamera.isSwitching)
         let isHomeElsewhere = framing.home.frame != frameCamera.frame, isReduced = UIAccessibility.isReduceMotionEnabled
-        let subject = framing.isActive && !isHeldStill ? subject(aim, picked) : nil
+        let subject = framing.isActive && !isStill ? subject(aim, picked) : nil
         let camera = framing.frame(seconds, frameCamera.camera, subject: subject, in: room, isStill: isStill,
                                    isHomeElsewhere: isHomeElsewhere, reducesMotion: isReduced)
         if let camera {
@@ -234,6 +237,7 @@ final class CyclerScene: SKScene, CyclerHands {
             framing.stop()
             frameCamera.switchTo(framing.home.frame, camera: framing.home.view,
                                  duration: isReduced ? CyclerFraming.Tuning.reducedEase : CyclerFraming.Tuning.backEase)
+            isSwitchingHome = true
         }
     }
 
@@ -675,7 +679,10 @@ final class CyclerScene: SKScene, CyclerHands {
         voice?.update()
         flashes.fade(real)
         glitter(played)
+        // (the way back to a probe that is followed stops under a finger, too, before it moves again)
+        if isSwitchingHome, fingers.areDown, frameCamera.isSwitching { stayPut() }
         frameCamera.advance(to: game.time)
+        if !frameCamera.isSwitching { isSwitchingHome = false }
         project()
         frameSubject(real)
         draw(played: played)

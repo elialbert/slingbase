@@ -136,12 +136,12 @@ struct CyclerFraming {
 
     // MARK: Whose camera it is
 
-    /// What is in hand, whether a pull is out of its dead zone, and whether the
-    /// finger of one is down at all. A new pick or a pull takes the camera; with
+    /// What is in hand, whether a pull is out of its dead zone, and whether any
+    /// finger is down at all. A new pick or a pull takes the camera; with
     /// neither, it goes home.
     mutating func attend(pick now: CyclerThing?, isPulling: Bool, isTouching: Bool? = nil) {
         let isTouching = isTouching ?? isPulling, isNew = now != nil && now != pick
-        if isPulling, pull == nil { pull = (!isActive && now != nil && !isNew, nil) }
+        if isPulling, pull == nil { (pull, before) = ((!isActive && now != nil && !isNew, nil), nil) }
         if isPulling || isNew { (isActive, isComingHome, waited) = (true, false, 0) }
         // (Tide in hand has nothing more to show than what it has just launched)
         if isPulling || (isNew && now != .tide) { isLastLook = false }
@@ -250,11 +250,16 @@ struct CyclerFraming {
 
     /// A frame, `seconds` long. `subject`: nil when there is nothing to go by
     /// (its road isn't worked out yet, a finger has only just landed): it glides
-    /// to a stop. `isStill`: so it does on its way home. `isHomeElsewhere`: home
+    /// to a stop. `isStill`: it stops at once, whatever it was doing, and goes on
+    /// from there when that is over. `isHomeElsewhere`: home
     /// is in another frame than the camera, and it is for the caller to go
     /// there once `isComingHome`. Gives the camera, if it moves.
     mutating func frame(_ seconds: Double, _ camera: Camera, subject: Subject?, in room: Room, isStill: Bool = false,
                         isHomeElsewhere: Bool = false, reducesMotion: Bool = false) -> Camera? {
+        if isStill {
+            pause(seconds)
+            return nil
+        }
         let hasPull = subject?.pulled != nil
         if hasPull, !isPulling {
             if pull?.view == nil { pull?.view = camera }
@@ -264,13 +269,26 @@ struct CyclerFraming {
         }
         isPulling = hasPull
         if isLastLook, !isPulling {
-            watch(seconds, camera, subject, room, isStill)
+            watch(seconds, camera, subject, room)
         } else if isActive {
             hold(seconds, camera, subject, room, isHomeElsewhere)
         } else {
-            comeHome(seconds, camera, isStill, isHomeElsewhere)
+            comeHome(seconds, camera, isHomeElsewhere)
         }
         return ease(seconds, camera, reducesMotion)
+    }
+
+    private mutating func pause(_ seconds: Double) {
+        if isLastLook {
+            if goal != nil { look.isFitted = false }
+        } else if isActive {
+            // (half way back is no place to stay)
+            if let goal, isGoingBack { (isFresh, before) = (true, goal) }
+        } else {
+            waited += seconds
+        }
+        (isPulling, isComingHome) = (false, false)
+        stop()
     }
 
     private mutating func head(for view: Camera, isBack: Bool) {
@@ -279,12 +297,7 @@ struct CyclerFraming {
     }
 
     /// The road of a launch: brought into view if it isn't, never closed in on (the next launch may be a long one again).
-    private mutating func watch(_ seconds: Double, _ camera: Camera, _ subject: Subject?, _ room: Room, _ isStill: Bool) {
-        if isStill {
-            if goal != nil { look.isFitted = false }
-            goal = nil
-            return
-        }
+    private mutating func watch(_ seconds: Double, _ camera: Camera, _ subject: Subject?, _ room: Room) {
         if !look.isFitted {
             if let box = subject?.box, !box.isEmpty {
                 if !Self.holds(box, goal ?? camera, in: room.inset(Tuning.keepMargin)) {
@@ -346,13 +359,13 @@ struct CyclerFraming {
     }
 
     /// Nothing to hold. At home it never moves.
-    private mutating func comeHome(_ seconds: Double, _ camera: Camera, _ isStill: Bool, _ isHomeElsewhere: Bool) {
+    private mutating func comeHome(_ seconds: Double, _ camera: Camera, _ isHomeElsewhere: Bool) {
         guard isHomeElsewhere || camera != home.view else {
             (goal, isComingHome, waited) = (nil, false, 0)
             return
         }
         waited += seconds
-        isComingHome = !isStill && waited >= Tuning.dwell
+        isComingHome = waited >= Tuning.dwell
         goal = isComingHome && !isHomeElsewhere ? home.view : nil
         isGoingBack = true
     }
