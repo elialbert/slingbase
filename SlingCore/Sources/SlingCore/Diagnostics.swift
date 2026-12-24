@@ -1,4 +1,5 @@
 /// Conserved quantities, for tests and debug overlays. Not used by the step.
+/// (The massive totals aren't conserved with bodies on rails, which feel no force.)
 extension World {
     /// Kinetic plus (softened) potential energy of the massive bodies.
     /// Pinned bodies contribute potential but no kinetic energy.

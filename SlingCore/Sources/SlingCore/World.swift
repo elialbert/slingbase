@@ -8,7 +8,9 @@
 /// 1. Impulses due at step `n` are applied (see `Impulse`); finite burns due
 ///    at step `n` start (`activeBurns`).
 /// 2. A burning ship gets half of this step's thrust Δv; then opening half
-///    kick `v += a·dt/2` and drift `x += v·dt` for every free body.
+///    kick `v += a·dt/2` and drift `x += v·dt` for every free body. Bodies on
+///    rails are then placed where their rail is at step `n + 1` (`Rail`), in
+///    ascending id order; they are never kicked or drifted.
 /// 3. Accelerations are recomputed at the new positions, summed over massive
 ///    bodies in ascending id order; the result is cached for the next step's
 ///    opening kick (one force evaluation per step).
@@ -47,10 +49,29 @@ public struct World: Equatable, Sendable {
     var startPositions: [Vec2]
     let massiveIndices: [Int]
     let shipIndices: [Int]
+    /// Bodies on rails, ascending: a railed host comes before what rides round it.
+    let railedIndices: [RailedIndex]
+    /// The massive pairs whose contact is checked each step: all but those
+    /// that rails keep apart for good.
+    let contactPairs: [ContactPair]
     /// Close-encounter tracking, `shipIndices.count × massiveIndices.count`, row per ship.
     var encounters: [EncounterState]
     /// Massive–massive contact flags, `massiveIndices.count²`.
     var contacts: [Bool]
+
+    /// Where a railed body and its rail's host are in `bodies`, with a copy of
+    /// the rail to keep the step's loop tight.
+    struct RailedIndex: Equatable, Sendable {
+        let body: Int
+        let host: Int
+        let rail: Rail
+    }
+
+    /// Two entries of `massiveIndices`, `a < c`.
+    struct ContactPair: Equatable, Sendable {
+        let a: Int
+        let c: Int
+    }
 
     struct EncounterState: Equatable, Sendable {
         /// Distance at the previous step while inside the zone; +∞ when outside.
@@ -65,15 +86,20 @@ public struct World: Equatable, Sendable {
             try b.validate()
             if i > 0, sorted[i - 1].id == b.id { throw .duplicateBody(b.id) }
         }
+        try Self.validateRails(sorted, dt: config.dt)
         self.config = config
         self.step = step
         self.bodies = sorted
         massiveIndices = sorted.indices.filter { sorted[$0].kind == .massive }
         shipIndices = sorted.indices.filter { sorted[$0].kind == .ship }
+        railedIndices = Self.railedIndices(sorted)
+        contactPairs = Self.contactPairs(sorted, massiveIndices)
         accelerations = Array(repeating: .zero, count: sorted.count)
         startPositions = sorted.map(\.position)
         encounters = Array(repeating: EncounterState(), count: shipIndices.count * massiveIndices.count)
         contacts = Array(repeating: false, count: massiveIndices.count * massiveIndices.count)
+        placeRails(at: step)
+        for r in railedIndices { startPositions[r.body] = self.bodies[r.body].position }
         computeAccelerations()
         // Seed contact flags so bodies that start overlapping aren't reported
         // as a new collision on the first step.
@@ -82,22 +108,91 @@ public struct World: Equatable, Sendable {
     }
 
     /// A copy of a world with only the bodies at `keep` (ascending indices,
-    /// every massive body and ship among them). Caches, pending inputs and
-    /// event state carry over: they are indexed by massive body and ship,
-    /// whose order doesn't change.
+    /// every massive body among them). Caches and event state carry over, and
+    /// so do the inputs and burns of every ship kept.
     private init(_ w: World, keeping keep: [Int]) {
         config = w.config
         step = w.step
-        pendingInputs = w.pendingInputs
-        activeBurns = w.activeBurns
         bodies = keep.map { w.bodies[$0] }
         accelerations = keep.map { w.accelerations[$0] }
         startPositions = keep.map { w.startPositions[$0] }
         let kept = bodies
         massiveIndices = kept.indices.filter { kept[$0].kind == .massive }
         shipIndices = kept.indices.filter { kept[$0].kind == .ship }
-        encounters = w.encounters
+        railedIndices = Self.railedIndices(kept)
+        contactPairs = w.contactPairs
         contacts = w.contacts
+        if shipIndices.count == w.shipIndices.count {
+            pendingInputs = w.pendingInputs
+            activeBurns = w.activeBurns
+            encounters = w.encounters
+        } else {
+            let ships = shipIndices.map { kept[$0].id }
+            pendingInputs = w.pendingInputs.filter { ships.contains($0.shipID) }
+            activeBurns = w.activeBurns.filter { ships.contains($0.shipID) }
+            let m = w.massiveIndices.count
+            encounters = []
+            for (row, s) in w.shipIndices.enumerated() where ships.contains(w.bodies[s].id) {
+                encounters += w.encounters[(row * m)..<((row + 1) * m)]
+            }
+        }
+    }
+
+    // MARK: Rails
+
+    /// `bodies` ascending by id, ids unique.
+    private static func validateRails(_ bodies: [Body], dt: Double) throws(SimError) {
+        for b in bodies {
+            guard let rail = b.rail else { continue }
+            guard rail.isValid(dt: dt), let host = bodies.first(where: { $0.id == rail.host }),
+                  host.kind == .massive, host.pinned || (host.rail != nil && host.id < b.id)
+            else { throw .invalidRail(b.id) }
+        }
+    }
+
+    /// `bodies` with valid rails.
+    private static func railedIndices(_ bodies: [Body]) -> [RailedIndex] {
+        bodies.indices.compactMap { i in
+            guard let rail = bodies[i].rail, let h = bodies.firstIndex(where: { $0.id == rail.host }) else { return nil }
+            return RailedIndex(body: i, host: h, rail: rail)
+        }
+    }
+
+    /// Every pair of massive bodies, in ascending id order, except those on
+    /// rails that can never touch.
+    private static func contactPairs(_ bodies: [Body], _ massive: [Int]) -> [ContactPair] {
+        massive.indices.flatMap { a in
+            massive.indices.dropFirst(a + 1).compactMap { c in
+                railsKeepApart(bodies[massive[a]], bodies[massive[c]], in: bodies) ? nil : ContactPair(a: a, c: c)
+            }
+        }
+    }
+
+    /// Whether two bodies can never touch because of their rails: one rides
+    /// round the other, or both round the same body, on circles further apart
+    /// than their radii. Only for a pinned centre; the margin is far above the
+    /// rounding of a position.
+    private static func railsKeepApart(_ a: Body, _ c: Body, in bodies: [Body]) -> Bool {
+        let gap: Double, centre: BodyID
+        switch (a.rail, c.rail) {
+        case let (ra?, rc?) where ra.host == rc.host: (gap, centre) = (abs(ra.radius - rc.radius), ra.host)
+        case let (ra?, _) where ra.host == c.id: (gap, centre) = (ra.radius, c.id)
+        case let (_, rc?) where rc.host == a.id: (gap, centre) = (rc.radius, a.id)
+        default: return false
+        }
+        guard let host = bodies.first(where: { $0.id == centre }), host.pinned else { return false }
+        let reach = host.position.length + max(a.rail?.radius ?? 0, c.rail?.radius ?? 0)
+        return gap > a.radius + c.radius + 1e-9 * reach
+    }
+
+    /// Puts every railed body where its rail is at `step`, hosts first.
+    private mutating func placeRails(at step: Int) {
+        for r in railedIndices {
+            let s = r.rail.state(atStep: step, dt: config.dt,
+                                 hostPosition: bodies[r.host].position, hostVelocity: bodies[r.host].velocity)
+            bodies[r.body].position = s.position
+            bodies[r.body].velocity = s.velocity
+        }
     }
 
     /// This world without its particles. Particles feel gravity but exert
@@ -202,6 +297,7 @@ public struct World: Equatable, Sendable {
             bodies[i].velocity = bodies[i].velocity + accelerations[i] * halfDt
             bodies[i].position = bodies[i].position + bodies[i].velocity * dt
         }
+        placeRails(at: step + 1)
         computeAccelerations()
         for i in bodies.indices where bodies[i].isFree {
             bodies[i].velocity = bodies[i].velocity + accelerations[i] * halfDt
@@ -251,35 +347,37 @@ public struct World: Equatable, Sendable {
         if applied > 0 { pendingInputs.removeFirst(applied) }
     }
 
-    /// Recomputes every free body's acceleration from the massive bodies, in
-    /// ascending id order. Pinned and crashed bodies get zero.
+    /// Recomputes every body's acceleration (`acceleration(ofBodyAt:)`).
     mutating func computeAccelerations() {
+        for i in bodies.indices { accelerations[i] = acceleration(ofBodyAt: i) }
+    }
+
+    /// The acceleration of the body at index `i` from the massive bodies,
+    /// summed in ascending id order: a pure function of the positions. Zero
+    /// for a body that isn't integrated (pinned, railed or crashed).
+    @inline(__always)
+    private func acceleration(ofBodyAt i: Int) -> Vec2 {
         let g = config.gravitationalConstant
         let eps2 = config.softening * config.softening
         let minD = config.minimumForceDistance
         let minD2 = minD * minD
-        for i in bodies.indices {
-            guard bodies[i].isFree else {
-                accelerations[i] = .zero
-                continue
-            }
-            let p = bodies[i].position
-            var ax = 0.0, ay = 0.0
-            for j in massiveIndices where j != i {
-                let q = bodies[j].position
-                let dx = q.x - p.x, dy = q.y - p.y
-                let raw2 = dx * dx + dy * dy
-                // Coincident centres: no defined direction, no force.
-                guard raw2 > 0 else { continue }
-                // Below minimumForceDistance the distance is clamped, so a
-                // near-zero separation can't make the force inf/NaN.
-                let d2 = max(raw2 + eps2, minD2)
-                let s = g * bodies[j].mass / (d2 * d2.squareRoot())
-                ax += s * dx
-                ay += s * dy
-            }
-            accelerations[i] = Vec2(ax, ay)
+        guard bodies[i].isFree else { return .zero }
+        let p = bodies[i].position
+        var ax = 0.0, ay = 0.0
+        for j in massiveIndices where j != i {
+            let q = bodies[j].position
+            let dx = q.x - p.x, dy = q.y - p.y
+            let raw2 = dx * dx + dy * dy
+            // Coincident centres: no defined direction, no force.
+            guard raw2 > 0 else { continue }
+            // Below minimumForceDistance the distance is clamped, so a
+            // near-zero separation can't make the force inf/NaN.
+            let d2 = max(raw2 + eps2, minD2)
+            let s = g * bodies[j].mass / (d2 * d2.squareRoot())
+            ax += s * dx
+            ay += s * dy
         }
+        return Vec2(ax, ay)
     }
 
     /// Crashed ships ride along with the body they hit.
@@ -394,17 +492,14 @@ public struct World: Equatable, Sendable {
     /// Massive–massive contacts: reported once when they start.
     private mutating func updateMassiveContacts(events: inout [Event]) {
         let m = massiveIndices.count
-        guard m > 1 else { return }
-        for a in 0..<(m - 1) {
-            for c in (a + 1)..<m {
-                let ia = massiveIndices[a], ic = massiveIndices[c]
-                let d = (bodies[ia].position - bodies[ic].position).length
-                let touching = d <= bodies[ia].radius + bodies[ic].radius
-                if touching, !contacts[a * m + c] {
-                    events.append(Event(step: step, kind: .collision(body: bodies[ia].id, with: bodies[ic].id)))
-                }
-                contacts[a * m + c] = touching
+        for pair in contactPairs {
+            let ia = massiveIndices[pair.a], ic = massiveIndices[pair.c]
+            let d = (bodies[ia].position - bodies[ic].position).length
+            let touching = d <= bodies[ia].radius + bodies[ic].radius
+            if touching, !contacts[pair.a * m + pair.c] {
+                events.append(Event(step: step, kind: .collision(body: bodies[ia].id, with: bodies[ic].id)))
             }
+            contacts[pair.a * m + pair.c] = touching
         }
     }
 }

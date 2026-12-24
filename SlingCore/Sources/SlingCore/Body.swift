@@ -10,7 +10,8 @@ public struct BodyID: Hashable, Comparable, Sendable, CustomStringConvertible {
 /// A star, planet, moon or spacecraft.
 public struct Body: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
-        /// Attracts every other body and is attracted by the other massive bodies.
+        /// Attracts every other body and is attracted by the other massive
+        /// bodies, unless it is pinned or on a rail.
         case massive
         /// Massless spacecraft: feels gravity, exerts none, can take impulses.
         case ship
@@ -40,30 +41,40 @@ public struct Body: Equatable, Sendable {
     public let radius: Double
     /// A pinned body never moves (e.g. a fixed star). It still attracts.
     public let pinned: Bool
+    /// The circular track this massive body follows instead of being
+    /// integrated, if any. It still attracts.
+    public let rail: Rail?
     /// Set when a ship hits a massive body; it then rides along with it.
     public internal(set) var crash: Crash?
 
     public var isShip: Bool { kind == .ship }
     public var isParticle: Bool { kind == .particle }
-    /// Pinned or crashed bodies are not integrated.
-    var isFree: Bool { !pinned && crash == nil }
+    /// Pinned, railed or crashed bodies are not integrated.
+    var isFree: Bool { !pinned && crash == nil && rail == nil }
 
     public static func massive(
         id: BodyID, position: Vec2, velocity: Vec2 = .zero,
         mass: Double, radius: Double, pinned: Bool = false
     ) -> Body {
         Body(id: id, kind: .massive, position: position, velocity: pinned ? .zero : velocity,
-             mass: mass, radius: radius, pinned: pinned, crash: nil)
+             mass: mass, radius: radius, pinned: pinned, rail: nil, crash: nil)
+    }
+
+    /// A massive body on a rail. `World` places it for its step when it is
+    /// created; until then its position and velocity are zero.
+    public static func massive(id: BodyID, mass: Double, radius: Double, rail: Rail) -> Body {
+        Body(id: id, kind: .massive, position: .zero, velocity: .zero,
+             mass: mass, radius: radius, pinned: false, rail: rail, crash: nil)
     }
 
     public static func ship(id: BodyID, position: Vec2, velocity: Vec2 = .zero, radius: Double = 0) -> Body {
         Body(id: id, kind: .ship, position: position, velocity: velocity,
-             mass: 0, radius: radius, pinned: false, crash: nil)
+             mass: 0, radius: radius, pinned: false, rail: nil, crash: nil)
     }
 
     public static func particle(id: BodyID, position: Vec2, velocity: Vec2 = .zero) -> Body {
         Body(id: id, kind: .particle, position: position, velocity: velocity,
-             mass: 0, radius: 0, pinned: false, crash: nil)
+             mass: 0, radius: 0, pinned: false, rail: nil, crash: nil)
     }
 
     func validate() throws(SimError) {

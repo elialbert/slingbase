@@ -109,10 +109,13 @@ public enum SimError: Error, Equatable, Sendable {
     case invalidConfig(String)
     case invalidBody(BodyID)
     case duplicateBody(BodyID)
+    /// The body's rail has a bad number (see `Rail`), or its host is missing
+    /// or is neither pinned nor a railed body with a lower id.
+    case invalidRail(BodyID)
     case unknownBody(BodyID)
-    /// Impulses only go to ships.
+    /// Impulses only go to ships, and only ships can be added or removed.
     case notAShip(BodyID)
-    /// The ship has already crashed; it can't take impulses.
+    /// The ship has already crashed; it can't take impulses or be added to a world.
     case shipCrashed(BodyID)
     /// The impulse's step (or an advance target) is before the world's current step.
     case stepInPast(requested: Int, current: Int)
