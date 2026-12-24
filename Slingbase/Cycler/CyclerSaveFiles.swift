@@ -7,8 +7,9 @@ import Foundation
 ///
 /// At every moment there is a whole save on disk: a new one is written out in
 /// full under another name, and then takes the place of the last in one move.
-/// Nothing here ever deletes a game: one that can't be opened, or that another
-/// is to replace, is moved aside (`setAside`) under a name with the date.
+/// Nothing here ever deletes a game: one whose contents are bad, or that another
+/// is to replace, is moved aside (`setAside`) under a name with the date. One
+/// that may be good, but can't be read here and now, isn't touched at all.
 ///
 /// A value that holds only where it is: use it from any one queue.
 struct CyclerSaveFiles: Sendable {
@@ -25,9 +26,9 @@ struct CyclerSaveFiles: Sendable {
     private var disk: FileManager { .default }
 
     /// No save is anywhere near this big: a file that is isn't read.
-    private static let mostBytes = 16 << 20
+    private static let mostBytes = 4 << 20
 
-    enum Problem: Error { case notOpenable, tooBig, unreadableInPlace }
+    enum Problem: Error { case notOpenable, tooBig }
 
     // MARK: Writing
 
@@ -74,23 +75,42 @@ struct CyclerSaveFiles: Sendable {
 
     // MARK: Reading
 
-    /// The last game played: the newest save, or if that can't be opened the
-    /// previous one. Nil if there is none. What can't be opened is moved aside.
-    /// Throws only if such a file can be neither opened nor moved: then nothing
-    /// may be written here, or it would be lost.
+    /// The last game played: the newest save, or if what is in that is no game
+    /// the previous one. Nil if there is none. A bad one is moved aside.
+    ///
+    /// Throws if one can't be read for a reason that isn't its contents: a later
+    /// build wrote it, or the system won't give it (the phone hasn't been
+    /// unlocked since it was started, say). It may well be a good game, so it stays
+    /// where it is, and nothing may be written here until it has been read.
     func load() throws -> CyclerSave? {
-        for file in [newest, previous] where disk.fileExists(atPath: file.path) {
-            do { return try open(file) } catch {
-                CyclerKeeper.log.error("can't open \(file.lastPathComponent, privacy: .public): \(error, privacy: .public)")
-                guard (try? moveAside(file, as: "unreadable")) != nil else { throw Problem.unreadableInPlace }
+        for file in [newest, previous] {
+            do {
+                if let save = try open(file) { return save }
+            } catch where Self.isBad(error) {
+                CyclerKeeper.log.error("\(file.lastPathComponent, privacy: .public) is no game: \(error, privacy: .public)")
+                try moveAside(file, as: "unreadable")
             }
         }
         return nil
     }
 
-    private func open(_ file: URL) throws -> CyclerSave {
-        guard (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= Self.mostBytes else { throw Problem.tooBig }
-        return try CyclerSave(data: Data(contentsOf: file))
+    /// Whether a file was read, and there is no game in it for this build or any other.
+    private static func isBad(_ error: any Error) -> Bool {
+        switch error {
+        case CyclerSaveError.newer: false
+        case is CyclerSaveError, Problem.tooBig: true
+        default: false
+        }
+    }
+
+    /// Nil only if there is no such file. (Asked by reading it: `fileExists` also says no when it can't tell.)
+    private func open(_ file: URL) throws -> CyclerSave? {
+        do {
+            guard (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= Self.mostBytes else { throw Problem.tooBig }
+            return try CyclerSave(data: Data(contentsOf: file))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
     }
 
     /// Puts the game there is out of the way, kept under a name with the date

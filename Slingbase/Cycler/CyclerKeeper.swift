@@ -35,9 +35,11 @@ final class CyclerKeeper {
         return open(.standard)
     }
 
+    /// If there is a game that can't be read here and now, neither: a fresh one
+    /// is played and not kept, and the one on disk is there for the next launch.
     static func open(_ files: CyclerSaveFiles) -> (save: CyclerSave?, keeper: CyclerKeeper?) {
         do { return (try files.load(), CyclerKeeper(files: files)) } catch {
-            log.fault("the game can't be read or moved aside, so this one isn't kept: \(error, privacy: .public)")
+            log.fault("there is a game that can't be read now, so it is left alone and this one isn't kept: \(error, privacy: .public)")
             return (nil, nil)
         }
     }
