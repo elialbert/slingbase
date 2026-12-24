@@ -1,5 +1,5 @@
 ---
-id: TBD
+id: 0018
 title: Cycler rules in pure Swift: skimming, home, comets, stages, seeds, stations, gates, flow
 owner:
 depends-on: 0017
