@@ -421,6 +421,21 @@ struct CyclerBuildingTests {
         #expect(p.game.state.stations.isEmpty && p.thing == seed && seed?.probe != nil)
     }
 
+    /// The finger that unfolded a seed is still down when another lands, or the app leaves: the station stays in hand.
+    @Test(arguments: [true, false]) func aFingerTooManyAfterUnfoldingKeepsTheStation(isSecondFinger: Bool) async throws {
+        var p = CyclerPlayer.staged()
+        try await p.flingSeed(.gate)
+        let seed = try #require(p.seeds.first?.id)
+        for _ in 0..<2000 where p.game.track(for: seed) == nil { p.frames(1) }
+        p.down(p.pill(.unfold))
+        p.frames(30)
+        let gate = try #require(p.game.state.stations.first)
+        #expect(p.thing == .station(gate.id))
+        if isSecondFinger { p.secondFinger(Vec2(0, 200)) } else { p.scene.interrupt() }
+        p.frames(30)
+        #expect(p.thing == .station(gate.id) && p.scene.pill.buttons == [.letGo, .foldUp])
+    }
+
     /// Chips, refusals and a turned gate are heard, each once, and only when they happen.
     @Test func choosingRefusingAndTurningAreHeard() async throws {
         var p = CyclerPlayer.staged()
