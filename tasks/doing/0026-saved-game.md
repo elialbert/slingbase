@@ -1,10 +1,10 @@
 ---
 id: 0026
 title: The game is saved: a relaunch goes on from where it was, for ever
-owner:
+owner: slingbase-0026 worker (opus) (coordinator t18f)
 depends-on: 0025
 model: opus
-branch:
+branch: task/0026-saved-game
 ---
 
 # 0026: The game is saved
