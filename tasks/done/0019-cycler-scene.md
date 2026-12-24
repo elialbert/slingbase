@@ -1,7 +1,7 @@
 ---
 id: 0019
 title: Cycler on screen: the system, launching from Tide, probes at work
-owner: claude-opus (coordinator t18f)
+owner: slingbase-0019 worker (opus)
 depends-on: 0018
 model: opus
 branch: task/0019-cycler-scene
