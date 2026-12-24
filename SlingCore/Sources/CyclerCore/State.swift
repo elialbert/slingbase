@@ -23,7 +23,10 @@ public struct StationID: Hashable, Sendable {
 
 /// One flag per station slot.
 struct SlotSet: Equatable, Sendable {
-    private var bits: UInt8 = 0
+    private(set) var bits: UInt8 = 0
+
+    init(bits: UInt8 = 0) { self.bits = bits }
+
     subscript(id: StationID) -> Bool {
         get { bits & (1 << id.slot) != 0 }
         set { if newValue { bits |= 1 << id.slot } else { bits &= ~(1 << id.slot) } }
