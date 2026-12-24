@@ -214,29 +214,37 @@ struct CyclerEndgameTests {
         #expect(CyclerPill.buttons(for: .tide, in: p.game.state).contains(.builder) == false)
     }
 
-    /// A probe over a panel hands over to it there, and Tide has nothing to do with it.
+    /// A probe over a panel hands over what it has to it there, and Tide has nothing to do with it; and the road shown says where.
     @Test func aPanelTakesOreWhereItIsCrossed() async throws {
-        var p = CyclerPlayer.late(rings: [1]), handed: [Haven] = []
-        let a = p.ahead
-        p.game.commit(.launch(Launch(direction: Vec2(cos(a), sin(a)), dv: 11)))
-        p.game.skip(steps: 1)
-        let id = try #require(p.game.state.probes.first?.id)
-        p.game.pick(.probe(id))
-        let game = p.game
+        var p = CyclerPlayer.late(rings: [1]), handed: Set<BodyID> = [], isTide = false
+        for (degrees, dv) in [(0.0, 11.0), (30, 6), (60, 5), (90, 7), (150, 4)] {
+            let a = p.ahead + degrees * .pi / 180
+            p.game.commit(.launch(Launch(direction: Vec2(cos(a), sin(a)), dv: dv)))
+            p.game.skip(steps: 12)
+        }
+        let game = p.game, first = try #require(game.state.probes.first?.id)
+        p.game.pick(.probe(first))
         try await p.wait("no road") { game.look != nil }
         #expect(game.look?.road.reading.returns.contains { $0.place == .panel(Self.dune) } == true)
-        // (what it skims on its way out is Tide's, whose light is still fading as it comes to the panel)
-        p.scene.onEvent = { if case let .deliver(_, _, _, haven) = $0 { handed.append(haven) } }
-        var crossings = 0
-        for _ in 0..<3000 where crossings < 5 {
+        p.scene.onEvent = {
+            guard case let .deliver(id, _, _, haven) = $0 else { return }
+            if haven == .panel(Self.dune) { handed.insert(id) } else { isTide = true }
+        }
+        var crossings = 0, laden = 0
+        for _ in 0..<6000 where crossings < 5 {
             let home = p.scene.flashes.home
-            handed = []
+            (handed, isTide) = ([], false)
             p.frames(1)
-            guard handed.contains(.panel(Self.dune)), !handed.contains(.tide) else { continue }
+            let ring = game.state.rings[0], step = Double(game.session.step)
+            for probe in game.state.probes where probe.cargo > 0 {
+                guard let at = game.session.world.body(probe.id)?.position else { continue }
+                if ring.distance(to: at, atStep: step, dt: game.dt) != nil { laden += 1 }
+            }
+            guard !handed.isEmpty, !isTide else { continue }
             crossings += 1
             #expect(p.scene.flashes.home <= home && p.scene.flashes.beam.allSatisfy { $0 == 0 })
         }
-        #expect(crossings > 0)
+        #expect(crossings >= 5, "\(crossings) hand-overs; probes with ore were beside the panel in \(laden) frames")
     }
 
     /// Whatever there is of them, the same few nodes; one band each, none for one that is out of view.
