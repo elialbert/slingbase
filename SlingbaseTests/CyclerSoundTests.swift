@@ -39,6 +39,11 @@ struct CyclerSoundTests {
             (.lost(probe: probe, reason: .retired, position: at, velocity: at), .dissolve),
             (.lost(probe: probe, reason: .escape, position: at, velocity: at), .escaped),
             (.slot(1), .slot),
+            (.builderReady, .chip(on: true)),
+            (.convert(probe: probe, planet: BodyID(3), position: at), .deploy(gate: false, snapped: true)),
+            (.ringClosed(BodyID(3)), .slot),
+            (.homeRing, .slot),
+            (.finished, .slot),
         ]
     }
 

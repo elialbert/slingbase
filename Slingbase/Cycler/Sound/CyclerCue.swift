@@ -66,6 +66,10 @@ enum CyclerCue: Equatable, Sendable {
             case .escape: self = .escaped
             }
         case .slot: self = .slot
+        // (the endgame's own are to come: until then, those nearest)
+        case .builderReady: self = .chip(on: true)
+        case .convert: self = .deploy(gate: false, snapped: true)
+        case .ringClosed, .homeRing, .finished: self = .slot
         }
     }
 }
