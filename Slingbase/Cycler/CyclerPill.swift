@@ -75,6 +75,9 @@ struct CyclerPill {
             // (not a press begun on another's pill)
             if probe != picked { press = nil }
             probe = picked
+        } else {
+            // (what was being held went away under the finger)
+            press = nil
         }
         shown = CyclerEase.toward(picked == nil ? 0 : 1, from: shown, seconds)
         if let press, let button = press.button, let hold = button.hold {

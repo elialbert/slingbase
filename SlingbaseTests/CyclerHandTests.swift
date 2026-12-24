@@ -417,6 +417,24 @@ struct CyclerPillTests {
         #expect(p.game.state.probes.count == n && p.picked == p.first)
     }
 
+    /// The ring stops filling the moment there is nothing left to retire.
+    @Test func aHoldEndsWhenItsProbeIsLost() {
+        var p = CyclerPlayer.flying()
+        let id = p.first, n = p.game.state.probes.count, log = p.launches.count
+        p.pick(id)
+        p.down(p.pill(.retire))
+        p.frames(15)
+        let held = p.scene.pill.held
+        #expect(held > 0.3 && held < 1)
+        p.game.commit(.retire(id))
+        p.frames(2)
+        #expect(p.picked == nil && p.scene.pill.press == nil && p.scene.pill.held <= held)
+        p.frames(20)
+        #expect(p.scene.pill.held == 0)
+        p.up(p.pill(.retire))
+        #expect(p.game.state.probes.count == n - 1 && p.launches.count == log + 1)
+    }
+
     /// The pill is above everything: a pull that starts on it steers nothing, nor does it move the camera.
     @Test func thePillSwallowsWhatStartsOnIt() {
         var p = CyclerPlayer.flying()
