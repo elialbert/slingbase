@@ -36,6 +36,8 @@ final class CyclerScene: SKScene, CyclerHands {
     var onTouch: (() -> Void)?
     /// What the hand did that is no event of the rules, to be heard.
     var onHand: ((CyclerCue) -> Void)?
+    /// Keeps the game on disk; nil: nobody does.
+    var keeper: CyclerKeeper?
     /// A finger is on one of the pill's buttons.
     var isOnPillButton: Bool { pill.press?.button != nil }
 
@@ -140,6 +142,31 @@ final class CyclerScene: SKScene, CyclerHands {
     }
 
     required init?(coder aDecoder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Goes on with a saved game: the view is home, nothing is in hand, and what happened before is over.
+    convenience init(_ save: CyclerSave, size: CGSize = CGSize(width: 390, height: 844)) {
+        self.init(game: CyclerGame(save), size: size)
+        // (Tide shines as it did: it hasn't just begun to take in ore)
+        flow = CyclerFlowLight(rate: game.state.flow.rate)
+        func home(_ view: CyclerSave.View?) -> CyclerFraming.Home? {
+            guard let view, game.place(view.frame) != nil else { return nil }
+            return .init(frame: view.frame, view: Camera(center: view.center, scale: min(max(view.scale, Self.zoom.lowerBound), Self.zoom.upperBound)))
+        }
+        let star = home(save.table.home), followed = home(save.table.followed)
+        framing.restore(home: star?.frame == Cycler.star ? star : nil, followed: followed)
+        frameCamera.set(framing.home.frame, camera: framing.home.view)
+        project()
+    }
+
+    /// The game as it is, to be written down: the view that is home, and not what is in hand.
+    var save: CyclerSave {
+        func view(_ home: CyclerFraming.Home?) -> CyclerSave.View? {
+            home.map { .init(frame: $0.frame, center: $0.view.center, scale: $0.view.scale) }
+        }
+        let kept = framing.kept
+        return CyclerSave(session: game.session, table: .init(home: view(kept.home), followed: view(kept.followed),
+                                                              chosen: game.chosen, prefersLight: game.prefersLight))
+    }
 
     // MARK: Camera
 
@@ -485,7 +512,13 @@ final class CyclerScene: SKScene, CyclerHands {
         voice?.update()
     }
 
-    /// The app is leaving the screen (background, a call, a locked phone).
+    /// The app is leaving the screen (background, a call, a locked phone), perhaps for good.
+    func leave() {
+        interrupt()
+        keeper?.keepBeforeLeaving(save)
+    }
+
+    /// Whatever a finger was doing is off.
     func interrupt() {
         fingers.drop()
         game.interrupt()
@@ -687,6 +720,7 @@ final class CyclerScene: SKScene, CyclerHands {
         frameSubject(real)
         draw(played: played)
         onFrame?(real)
+        keeper?.frame(real, hasActed: game.takeActed()) { save }
 
         #if DEBUG
         demo.frame(self)

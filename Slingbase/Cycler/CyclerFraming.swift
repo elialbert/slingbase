@@ -134,6 +134,16 @@ struct CyclerFraming {
     /// `limits`: of the scale, points per world unit. `opening`: home, until the player chooses another view.
     init(limits: ClosedRange<Double>, opening: Home) { (self.limits, starHome) = (limits, opening) }
 
+    /// What to go back to in another launch: the view the player chose in the
+    /// star's frame, if they did, and the one since in the frame of a body that is followed.
+    var kept: (home: Home?, followed: Home?) { (hasChosen ? starHome : nil, followed) }
+
+    /// Goes on with what was `kept`.
+    mutating func restore(home: Home?, followed: Home?) {
+        if let home { (starHome, hasChosen) = (home, true) }
+        self.followed = followed
+    }
+
     // MARK: Whose camera it is
 
     /// What is in hand, whether a pull is out of its dead zone, and whether any
