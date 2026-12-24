@@ -24,11 +24,11 @@ struct SaveTests {
     /// A game a player could have had, by the log alone, in which everything
     /// happens: ten probes, nudges, seeds, stations, a turned gate, comets, all
     /// the stages. `each` is shown it before every step.
-    static func play(steps: Int, _ each: (inout CyclerSession) throws -> Void = { _ in }) throws -> CyclerSession {
+    static func play(system: CyclerSystem = .classic, steps: Int, _ each: (inout CyclerSession) throws -> Void = { _ in }) throws -> CyclerSession {
         var config = CyclerConfig()
         config.startProbes = 8
         config.stageScale = 0.04
-        var s = CyclerSession(config: config), kinds = [SeedKind.relay, .gate, .relay]
+        var s = CyclerSession(config: config, system: system), kinds = [SeedKind.relay, .gate, .relay]
         while s.step < steps {
             try each(&s)
             if s.step % 90 == 0, s.state.slotsReady > 0 {
@@ -54,10 +54,10 @@ struct SaveTests {
         return s
     }
 
-    @Test func aGameSavedAndGoneOnWithIsTheGameNeverSaved() throws {
-        let long = 14_400
+    @Test(arguments: [false, true]) func aGameSavedAndGoneOnWithIsTheGameNeverSaved(isGenerated: Bool) throws {
+        let long = 14_400, system = isGenerated ? try Self.fixture("v2-generated.sav").session.state.system : .classic
         var saves: [CyclerSession] = [], seen: Set<String> = [], marks: [CyclerSession] = []
-        let whole = try Self.play(steps: long) { s in
+        let whole = try Self.play(system: system, steps: long) { s in
             if s.step % 1200 == 0 { marks.append(s) }
             // At odd moments, and once in each kind of moment that is easily got wrong.
             var kinds: [String] = s.step % 1709 == 1 ? ["\(s.step)"] : []
@@ -66,7 +66,7 @@ struct SaveTests {
             if !s.pending.isEmpty { kinds.append("asked for") }
             if s.state.probes.contains(where: { $0.insideGates.bits != 0 }) { kinds.append("in a gate") }
             if s.state.probes.contains(where: { $0.gave > 0 }) { kinds.append("handing over") }
-            if s.state.probes.contains(where: { $0.passes[0].distance.isFinite || $0.passes[1].distance.isFinite }) { kinds.append("passing a planet") }
+            if s.state.probes.contains(where: { probe in (0..<Probe.Passes.count).contains { probe.passes[$0].distance.isFinite } }) { kinds.append("passing a planet") }
             if !s.state.cooling.isEmpty { kinds.append("cooling") }
             if Comet.present(at: Double(s.step) * dt, config: s.state.config, system: s.state.system) != nil { kinds.append("comet") }
             if s.state.probes.contains(where: { $0.seed != nil }) { kinds.append("seed") }
@@ -172,8 +172,9 @@ struct SaveTests {
         if s.system != .classic {
             let y = s.system
             lines.append("system \(y.seed.map(String.init) ?? "none"), star \(n(y.starMass)), reach \(n(y.extent)) and \(n(y.across)), "
-                + "belts \(y.belts.map { "\(n($0.inner)) + \(n($0.width)) x \($0.count)" }), trojans \(y.trojans.map { "\($0.planet) x \($0.count)" })")
-            for p in y.planets { lines.append("\(p.id) \(p.name) at \(n(p.orbitRadius)) from \(n(p.phase)), mass \(n(p.mass)), drawn \(n(p.drawnRadius)), \(p.color)") }
+                + "belts " + y.belts.map { "\(n($0.inner)) + \(n($0.width)) x \($0.count)" }.joined(separator: ", ")
+                + ", trojans " + y.trojans.map { "\($0.planet) x \($0.count)" }.joined(separator: ", "))
+            for p in y.planets { lines.append("\(p.id) \(p.name) at \(n(p.orbitRadius)) from \(n(p.phase)), mass \(n(p.mass)), drawn \(n(p.drawnRadius)), \(p.color.x) \(p.color.y) \(p.color.z)") }
         }
         lines.append("total \(n(s.total)), banked \(n(s.banked)) of \(n(s.goal)), flow \(n(s.flow.rate)), peak \(n(s.flow.peak))")
         lines.append("\(s.rocks.count) rocks with \(n(s.rocks.reduce(0) { $0 + $1.ore })), comet \(s.comet.number) with \(n(s.comet.ore.reduce(0, +)))")
@@ -258,6 +259,14 @@ struct SaveTests {
             if comet == nil, s.state.stage >= 3, s.state.comet.ore.contains(where: { $0 > 0 && $0 < Cycler.cometMoteOre }) { comet = s }
         }
         try write("built", CyclerSave(session: built ?? last, table: .init(home: .init(frame: Cycler.star, center: Vec2(40, -25), scale: 0.8), prefersLight: true)))
+        // One in a system from a seed with as many planets as there can be, everything built and a slingshot under way.
+        let seed = UInt64(try #require((1...).first { CyclerSystem.generated(seed: UInt64($0)).planets.count == CyclerSystem.mostPlanets }))
+        var far: CyclerSession?
+        _ = try Self.play(system: .generated(seed: seed), steps: 14_400) { s in
+            let isPassing = s.state.probes.contains { probe in (0..<Probe.Passes.count).contains { probe.passes[$0].distance.isFinite } }
+            if far == nil, s.state.stations.count == 3, isPassing { far = s }
+        }
+        try write("generated", CyclerSave(session: #require(far), table: .init(followed: .init(frame: BodyID(6), center: .zero, scale: 1.1), chosen: .relay)))
         try write("comet", CyclerSave(session: #require(comet), table: .init(followed: .init(frame: Cycler.dune, center: .zero, scale: 1.25), chosen: .relay)))
     }
 
