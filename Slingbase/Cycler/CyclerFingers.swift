@@ -12,6 +12,9 @@ protocol CyclerHands: AnyObject {
     func callOff()
     func pan(by delta: Vec2)
     func zoom(by factor: Double, about point: Vec2)
+    /// A finger came and went (after its `lift`, if it was taken). False: it was for something
+    /// that is done with it, and can't be the first half of a double tap.
+    func tap(at point: Vec2) -> Bool
     func doubleTap(at point: Vec2)
 }
 
@@ -90,7 +93,7 @@ final class CyclerFingers {
             lastTap = nil
             hands?.doubleTap(at: point)
         } else {
-            lastTap = (time, point)
+            lastTap = hands?.tap(at: point) == true ? (time, point) : nil
         }
     }
 

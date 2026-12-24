@@ -7,10 +7,14 @@ import SpriteKit
 struct WakeColors {
     private let colors: [SKColor]
 
-    init(_ hue: Glow) {
-        typealias RGB = (Double, Double, Double)
-        let cool = hue.rgb, deep: RGB = (cool.0 * 0.4 + 16, cool.1 * 0.45 + 30, cool.2 * 0.6 + 80)
-        let stops: [(at: Double, rgb: RGB)] = [(0, deep), (0.3, cool), (0.58, (255, 236, 190)), (1, (255, 176, 48))]
+    typealias RGB = (Double, Double, Double)
+
+    /// An attuned probe's: gold-white all the way.
+    static let attuned = WakeColors((255, 214, 140), full: (255, 244, 210))
+
+    init(_ cool: RGB, full: RGB = (255, 176, 48)) {
+        let deep: RGB = (cool.0 * 0.4 + 16, cool.1 * 0.45 + 30, cool.2 * 0.6 + 80)
+        let stops: [(at: Double, rgb: RGB)] = [(0, deep), (0.3, cool), (0.58, (255, 236, 190)), (1, full)]
         colors = (0..<16).map { i in
             let k = min(1, Double(i) / 15 * 1.1), n = stops.dropFirst().dropLast().firstIndex { $0.at >= k } ?? stops.count - 1
             let a = stops[n - 1], b = stops[n], e = (k - a.at) / (b.at - a.at)
@@ -21,49 +25,81 @@ struct WakeColors {
     subscript(load: Double) -> SKColor { colors[max(0, min(15, Int((load * 15).rounded())))] }
 }
 
-/// Probes: a wake, threads to whatever they are trading with, a halo that warms as the hold fills, a dart.
+/// Probes: a wake, threads to whatever they are trading with, a halo that warms
+/// as the hold fills, a dart. Gold-white once attuned; in overdrive its reach is
+/// an electric, turning ring. All but the one in hand are dimmed.
 @MainActor
 final class CyclerProbes {
     let node = SKNode()
     /// One for each of the game's wakes.
     private let wakes: [LinePool]
     /// What each was last drawn from: it is left alone while nothing in it would change.
-    private var drawn: [(version: Int, look: CyclerProjection.Look)]
-    private let colors = Glow.allCases.map(WakeColors.init)
+    private var drawn: [(version: Int, attuned: Bool, look: CyclerProjection.Look)]
+    /// The reach of each while it is in overdrive, and of those attuned.
+    private let electric: [CircleNode]
+    private let calm: RingPool
+    private let calmColor = SKColor.rgb(255, 233, 184)
+    private let colors = Glow.allCases.map { WakeColors($0.rgb) }
     private let threadColors = Glow.allCases.map(\.color)
 
     init(_ textures: CyclerTextures, wakes count: Int, z: Double) {
         wakes = (0..<count).map { _ in LinePool(WakeLog.capacity, textures, z: z) }
-        drawn = Array(repeating: (-1, CyclerProjection.Look()), count: count)
+        drawn = Array(repeating: (-1, false, CyclerProjection.Look()), count: count)
+        electric = (0..<count).map { _ in CircleNode(.rgb(125, 243, 255), width: 1.6, z: z + 0.5) }
+        calm = RingPool(count, textures, z: z + 0.5)
         wakes.forEach { node.addChild($0.node) }
+        electric.forEach { node.addChild($0.node) }
+        node.addChild(calm.node)
     }
 
     func draw(_ f: CyclerFrame, rocks: [Vec2], glows: GlowPool, lines: LinePool, marks: MarkPool) {
-        let s = f.game.state
+        let s = f.game.state, c = s.config
+        calm.begin()
+        defer { calm.end() }
         for (k, log) in f.game.wakes.enumerated() {
             guard let id = log.owner, let probe = s.probe(id), let place = f.game.place(id) else {
                 if wakes[k].count > 0 { wakes[k].clear() }
                 drawn[k].version = -1
+                electric[k].hide()
                 continue
             }
-            drawWake(k, log, probe, f.view.screen(place), f)
+            let at = f.view.screen(place), lit = f.spot.light(on: id)
+            // (dimmed as a whole, so that it needn't be drawn again for it)
+            wakes[k].node.alpha = lit
+            drawWake(k, log, probe, at, f)
+            // How far it skims, where that is more than usual.
+            let reach = probe.reach(c) * f.view.scale, left = Double(probe.overdriveEnd) - f.now
+            if probe.seed == nil, left > 0, f.shows(at, margin: 80) {
+                let over = min(1, left * Cycler.engine.dt / 2)
+                glows.glow(.cyan, at, reach * 1.25, 0.3 * over * lit)
+                electric[k].show(at, radius: reach, .dashes(5, 6), alpha: 0.75 * over * lit, turn: -(f.time * 34 / reach).truncatingRemainder(dividingBy: 2 * .pi))
+            } else {
+                electric[k].hide()
+                if probe.seed == nil, probe.isAttuned(c) { calm.ring(at, reach, width: 1, calmColor, 0.3 * lit) }
+            }
         }
         for probe in s.probes {
             guard let place = f.game.place(probe.id), let body = f.game.session.world.body(probe.id) else { continue }
             let at = f.view.screen(place)
             guard f.shows(at, margin: 80) else { continue }
-            let big = probe.heavy ? 1.45 : 1, load = probe.cargo / probe.hold(s.config)
-            drawThreads(probe, place, at, rocks, f, glows, lines)
-            glows.glow(.accent(of: probe), at, 13 * big, 0.55)
-            glows.glow(.gold, at, (9 + 17 * load) * big, 0.95 * load)
+            let big = probe.heavy ? 1.45 : 1, load = probe.cargo / probe.hold(c), lit = f.spot.light(on: probe.id)
+            drawThreads(probe, place, at, lit, rocks, f, glows, lines)
+            glows.glow(.accent(of: probe), at, 13 * big, 0.55 * lit)
+            glows.glow(.gold, at, (9 + 17 * load) * big, 0.95 * load * lit)
+            if probe.isAttuned(c) {
+                let n = Double(probe.id.rawValue)
+                glows.glow(.white, at, 17 * big, (0.36 + 0.1 * sin(f.time * 2.4 + n)) * lit)
+                glows.glint(at, 15 * big, (0.5 + 0.3 * sin(f.time * 1.7 + n)) * lit)
+            }
             // Nose to where it is going.
-            marks.mark(.dart(probe), at, angle: atan2(body.velocity.y, body.velocity.x), 1)
+            marks.mark(.dart(probe), at, angle: atan2(body.velocity.y, body.velocity.x), lit)
         }
     }
 
     /// A tapering ribbon, brightest at its head and where the probe was fast.
     private func drawWake(_ k: Int, _ log: WakeLog, _ probe: Probe, _ head: Vec2, _ f: CyclerFrame) {
-        let pool = wakes[k], width = probe.heavy ? 4.35 : 3.0, hues = colors[Glow.accent(of: probe).rawValue]
+        let pool = wakes[k], width = probe.heavy ? 4.35 : 3.0, attuned = probe.isAttuned(f.game.state.config)
+        let hues = attuned ? WakeColors.attuned : colors[Glow.accent(of: probe).rawValue]
         func piece(_ i: Int) -> (width: Double, color: SKColor, alpha: Double) {
             let q = 1 - Double(i) / Double(WakeLog.capacity), sample = log[i]
             let fast = 0.62 + 0.38 * max(0, min(1, (sample.speed - 14) / 46))
@@ -71,11 +107,11 @@ final class CyclerProbes {
         }
         func point(_ i: Int) -> Vec2 { f.view.screen(log[i].place, atStep: Double(log[i].step)) }
         guard log.count > 0 else { return pool.clear() }
-        if drawn[k].version == log.version, f.view.looksLike(drawn[k].look) {
+        if drawn[k].version == log.version, drawn[k].attuned == attuned, f.view.looksLike(drawn[k].look) {
             let p = piece(0)
             return pool.moveFirst(head, point(0), p.width, p.color, p.alpha)
         }
-        drawn[k] = (log.version, f.view.look)
+        drawn[k] = (log.version, attuned, f.view.look)
         pool.begin()
         var from = head
         for i in 0..<log.count {
@@ -87,7 +123,7 @@ final class CyclerProbes {
     }
 
     /// Threads of light from a probe to every rock and mote it is skimming, and to Tide while it hands over.
-    private func drawThreads(_ probe: Probe, _ place: Vec2, _ at: Vec2, _ rocks: [Vec2], _ f: CyclerFrame, _ glows: GlowPool, _ lines: LinePool) {
+    private func drawThreads(_ probe: Probe, _ place: Vec2, _ at: Vec2, _ lit: Double, _ rocks: [Vec2], _ f: CyclerFrame, _ glows: GlowPool, _ lines: LinePool) {
         let s = f.game.state, c = s.config, dt = Cycler.engine.dt
         guard probe.seed == nil else { return }
         let reach = probe.reach(c), far = place.length
@@ -95,7 +131,7 @@ final class CyclerProbes {
             guard abs(s.rocks[k].track.radius - far) < reach, s.rocks[k].ore > 0 else { continue }
             let d = (rocks[k] - place).length
             guard d < reach, probe.takes(grade: s.rocks[k].grade, c) else { continue }
-            thread(from: f.view.screen(rocks[k]), to: at, .grade(s.rocks[k].grade), min(1, 0.3 + 1.3 * (1 - d / reach)),
+            thread(from: f.view.screen(rocks[k]), to: at, .grade(s.rocks[k].grade), min(1, 0.3 + 1.3 * (1 - d / reach)) * lit,
                    phase: Double(k) * 1.7, weight: 1, f.time, glows, lines)
         }
         if let comet = Comet.present(at: f.now * dt, config: c), probe.takes(grade: comet.grade, c) {
@@ -103,14 +139,14 @@ final class CyclerProbes {
             for j in 0..<Cycler.cometMotes where s.comet.number != comet.number || s.comet.ore[j] > 0 {
                 let mote = comet.position(at: f.now * dt - Double(j) * Cycler.cometLag), d = (mote - place).length
                 guard d < wide else { continue }
-                thread(from: f.view.screen(mote), to: at, j % 2 == 1 ? .violet : .white, min(1, 0.4 + 1.3 * (1 - d / wide)),
+                thread(from: f.view.screen(mote), to: at, j % 2 == 1 ? .violet : .white, min(1, 0.4 + 1.3 * (1 - d / wide)) * lit,
                        phase: Double(j) * 2.3, weight: 1.3, f.time, glows, lines)
             }
         }
         // Handing over: a thicker gold thread, running the other way.
         let tide = Cycler.planets[0].position(atStep: f.now)
         if probe.cargo > 0, (tide - place).length < s.aura, (f.now - Double(probe.born)) * dt > Cycler.launchGrace {
-            thread(from: at, to: f.view.screen(tide), .gold, 1, phase: Double(probe.id.rawValue), weight: 1.8, f.time, glows, lines)
+            thread(from: at, to: f.view.screen(tide), .gold, lit, phase: Double(probe.id.rawValue), weight: 1.8, f.time, glows, lines)
         }
     }
 

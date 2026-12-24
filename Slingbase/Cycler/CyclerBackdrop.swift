@@ -80,6 +80,8 @@ struct CyclerFrame {
     let now: Double
     /// Real seconds played: what turns, breathes and twinkles goes by this.
     let time: Double
+    /// The probe in hand stands in the light.
+    let spot: CyclerSpot
 
     /// Is it on screen, or within `margin` points of it?
     func shows(_ p: Vec2, margin: Double = 20) -> Bool {

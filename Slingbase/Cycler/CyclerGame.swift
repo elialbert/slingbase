@@ -48,8 +48,8 @@ final class WakeLog {
     }
 }
 
-/// A game of cycler as the app runs it: the session, its clock, the launch
-/// being aimed, and the roads worked out ahead. No drawing and no SpriteKit;
+/// A game of cycler as the app runs it: the session, its clock, the launch or
+/// nudge being aimed, the probe in hand, and the roads worked out ahead. No drawing and no SpriteKit;
 /// `CyclerScene` hands it frames and fingers, and draws what it holds.
 ///
 /// It touches the session in two ways only: whole steps, and logged actions.
@@ -60,12 +60,19 @@ final class CyclerGame {
     /// Real seconds played (a gap counts as one short frame).
     private(set) var time = 0.0
 
-    /// The finger on Tide, if one is.
-    private(set) var aim: LaunchAim?
-    /// The road of the probe last thrown, for a while, until `until`.
+    /// The finger pulling back from Tide or on a probe, if one is.
+    private(set) var aim: CyclerAim?
+    /// The probe in hand. It is always there: one that is lost is let go of.
+    private(set) var picked: CyclerPick?
+    /// The road of the probe in hand, or for a while, until `until`, of one last thrown.
     private(set) var look: (road: CyclerRoad, until: Double)?
     /// How long that is, s: straight from the aim, or worked out after it left.
     static let lookSeconds = 5.0, lateLookSeconds = 6.0
+    /// And of one just let go of.
+    static let letGoLookSeconds = 0.8
+    /// The road of the probe in hand is worked out again this often, game s;
+    /// and this soon if none has come.
+    static let lookEvery = 8.0, lookAgain = 0.5
 
     /// Every event of the session, once, in order, after the steps of the frame it happened in.
     var onEvent: ((CyclerEvent) -> Void)?
@@ -79,6 +86,8 @@ final class CyclerGame {
     private var aims = 0
     /// A launch let go of before its road was known: it is worked out once it has left.
     private var lookFor: BodyID?
+    /// The step the road of the probe in hand was last asked for at.
+    private var lookAsked = 0
 
     init(config: CyclerConfig = CyclerConfig()) {
         session = CyclerSession(config: config)
@@ -115,12 +124,23 @@ final class CyclerGame {
     func frame(seconds: Double) -> Double {
         let real = seconds.isFinite ? min(max(seconds, 0), SimClock.maxFrameSeconds) : 0
         time += real
-        let config = session.state.config
-        let ran = clock.advance(seconds: real, toward: aim == nil ? config.speed : config.aimTimeScale, dt: dt)
+        // A pick doesn't outstay its use; a hand on something keeps it.
+        if aim != nil { keepPick() } else if let picked, time > picked.until { unpick() }
+        let ran = clock.advance(seconds: real, toward: rate, dt: dt)
         for _ in 0..<ran.steps { stepOnce() }
         for event in session.takeEvents() { heard(event) }
         lookAhead()
         return ran.gameSeconds
+    }
+
+    /// The clock's rate: slow under a finger.
+    private var rate: Double {
+        let config = state.config
+        return switch aim?.target {
+        case nil: config.speed
+        case .tide: config.aimTimeScale
+        case .probe: config.nudgeTimeScale
+        }
     }
 
     private func stepOnce() {
@@ -147,14 +167,83 @@ final class CyclerGame {
     }
 
     private func heard(_ event: CyclerEvent) {
-        if case let .launch(id, _) = event, id == lookFor {
+        switch event {
+        case let .launch(id, _) where id == lookFor:
             lookFor = nil
-            lookRunner.ask(.probe(id), of: session) { [weak self] road in
-                guard let self else { return }
-                look = (road, time + Self.lateLookSeconds)
-            }
+            askForLook(at: id)
+        case let .lost(id, _, _, _), let .deploy(id, _, _, _, _):
+            // There is nothing left to pull on.
+            if aim?.probe == id { cancelPull() }
+            if picked?.id == id { unpick() }
+        default: break
         }
         onEvent?(event)
+    }
+
+    // MARK: Picking
+
+    /// From now on a pull anywhere is for this one, and its road stays up.
+    func pick(_ id: BodyID) {
+        guard session.world.body(id) != nil, state.probe(id) != nil else { return }
+        picked = CyclerPick(id: id, since: time, until: time + CyclerTouch.pickSeconds)
+        if look?.road.probe != id { look = nil }
+        lookFor = nil
+        lookRunner.cancel()
+        askForLook(at: id)
+    }
+
+    func unpick() {
+        guard let id = picked?.id else { return }
+        picked = nil
+        if look?.road.probe == id { look?.until = time + Self.letGoLookSeconds }
+        lookFor = nil
+        lookRunner.cancel()
+    }
+
+    /// Something is being done with the pick: it stays a little longer.
+    func keepPick() {
+        guard let until = picked?.until else { return }
+        picked?.until = max(until, time + CyclerTouch.afterNudge)
+    }
+
+    /// A finger turned out to mean something else: what was picked before it came is picked again.
+    func restorePick(_ id: BodyID?) {
+        guard id != picked?.id else { return }
+        if let id, state.probe(id) != nil { pick(id) } else { unpick() }
+    }
+
+    /// Lets it go for good; its slot lights again after a while.
+    func retire(_ id: BodyID) { try? session.commit(.retire(id)) }
+
+    private func askForLook(at id: BodyID) {
+        lookAsked = session.step
+        lookRunner.ask(.probe(id), of: session) { [weak self] road in
+            guard let self, session.world.body(id) != nil else { return }
+            look = (road, time + Self.lateLookSeconds)
+        }
+    }
+
+    // MARK: Nudging
+
+    /// Nudge Δv a probe has left, less what nudges logged but not yet done will take.
+    private func fuel(of id: BodyID) -> Double {
+        var left = state.probe(id)?.fuel ?? 0
+        for entry in session.log.reversed() {
+            guard entry.step >= session.step else { break }
+            if case let .nudge(n) = entry.action, n.probe == id { left -= n.deltaV.length }
+        }
+        return max(0, left)
+    }
+
+    /// The most a nudge of it can be now. (The rules refuse one there isn't the
+    /// fuel for, all of it: so none is ever asked for.)
+    private func mostNudge(_ id: BodyID) -> Double { min(state.config.maxNudgeDv, fuel(of: id)) }
+
+    /// A finger at `point` that will bend the orbit of `id`; `onIt`: it came down on it.
+    func beginNudge(of id: BodyID, at point: Vec2, onIt: Bool) {
+        guard state.probe(id) != nil else { return }
+        aims += 1
+        aim = CyclerAim(serial: aims, target: .probe(id), isOnTarget: onIt, start: point, finger: point)
     }
 
     // MARK: Launching
@@ -192,25 +281,39 @@ final class CyclerGame {
     func beginPull(at point: Vec2) -> Bool {
         guard canLaunch else { return false }
         aims += 1
-        aim = LaunchAim(serial: aims, start: point, finger: point)
+        aim = CyclerAim(serial: aims, target: .tide, isOnTarget: true, start: point, finger: point)
         return true
+    }
+
+    // MARK: The pull
+
+    /// What the finger pulls moves this way, and this much of a push is all there is.
+    private func handle(_ target: CyclerAim.Target) -> (velocity: Vec2, most: Double)? {
+        switch target {
+        case .tide: session.world.body(Cycler.tide).map { ($0.velocity, state.config.maxLaunchDv) }
+        case let .probe(id): session.world.body(id).map { ($0.velocity, mostNudge(id)) }
+        }
     }
 
     func movePull(to point: Vec2) {
         guard var a = aim else { return }
         defer { aim = a }
         a.finger = point
-        a.power = Pull.strength(a.pull.length)
-        guard a.power > 0, let tide = session.world.body(Cycler.tide) else {
+        a.power = Pull.strength(a.pull.length, full: a.target == .tide ? CyclerTouch.fullPull : CyclerTouch.fullNudge)
+        guard a.power > 0, let (velocity, most) = handle(a.target), most >= Self.leastPush else {
             a.want = nil
             a.locked = false
             return
         }
         let config = state.config, way = config.slingshotDrag ? -1.0 : 1.0
-        let d = Pull.detent(atan2(a.pull.y * way, a.pull.x * way), ahead: atan2(tide.velocity.y, tide.velocity.x))
+        let d = Pull.detent(atan2(a.pull.y * way, a.pull.x * way), ahead: atan2(velocity.y, velocity.x))
         a.locked = d.locked
-        a.want = Launch(direction: Vec2(cos(d.angle), sin(d.angle)), dv: a.power * config.maxLaunchDv, load: load)
+        a.want = .init(direction: Vec2(cos(d.angle), sin(d.angle)), dv: a.power * most)
+        a.gentle = a.probe.flatMap(state.probe).map { $0.seed == nil && $0.streak > 0 } == true ? Pull.gentle(config.gentleNudge, most: most) : 0
     }
+
+    /// With less Δv than this to give, a pull does nothing.
+    private static let leastPush = 0.05
 
     /// Calls the pull off.
     func cancelPull() {
@@ -218,37 +321,79 @@ final class CyclerGame {
         aimRunner.cancel()
     }
 
-    /// Lets go: throws, unless the finger is back where the pull began.
-    func endPull() {
-        guard let a = aim else { return }
-        cancelPull()
-        guard let want = a.want, canLaunch else { return }
-        // What was on screen is what flies, to the bit, as long as its moment hasn't passed.
-        var throwing = PlannedLaunch(launch: want, step: session.step, id: probeID(leavingAt: session.step)), road: CyclerRoad?
-        if let shown = a.shown, let planned = shown.planned, planned.step >= session.step, planned.id == probeID(leavingAt: planned.step) {
-            throwing = planned
-            road = shown
-        }
-        guard (try? session.commit(.launch(throwing.launch), atStep: throwing.step)) != nil else { return }
-        lookRunner.cancel()
-        if let road {
-            look = (road, time + Self.lookSeconds)
-            lookFor = nil
-        } else {
-            look = nil
-            lookFor = throwing.id
+    /// What letting go of `a` would do, planned for `step`. Nil in the dead zone.
+    private func plan(_ a: CyclerAim, forStep step: Int) -> CyclerRoad.Question? {
+        guard let want = a.want else { return nil }
+        switch a.target {
+        case .tide:
+            return .launch(PlannedLaunch(launch: Launch(direction: want.direction, dv: want.dv, load: load),
+                                         step: step, id: probeID(leavingAt: step)))
+        case let .probe(id):
+            return .nudge(Nudge(probe: id, deltaV: want.direction * want.dv, startStep: step))
         }
     }
 
+    /// Lets go: throws or pushes, unless the finger is back where the pull
+    /// began. Gives what was done.
+    @discardableResult
+    func endPull() -> CyclerAction? {
+        guard let a = aim else { return nil }
+        cancelPull()
+        // What was on screen is what flies, to the bit, as long as its moment hasn't passed.
+        guard var doing = plan(a, forStep: session.step) else { return nil }
+        var road: CyclerRoad?
+        if let shown = a.shown, isStillGood(shown.question) {
+            doing = shown.question
+            road = shown
+        }
+        let action: CyclerAction, step: Int, id: BodyID
+        switch doing {
+        case let .launch(p):
+            guard canLaunch else { return nil }
+            (action, step, id) = (.launch(p.launch), p.step, p.id)
+        case let .nudge(n):
+            // (its fuel is set aside at once: it says itself when it burns)
+            guard state.probe(n.probe) != nil else { return nil }
+            (action, step, id) = (.nudge(n), session.step, n.probe)
+        case .probe: return nil
+        }
+        guard (try? session.commit(action, atStep: step)) != nil else { return nil }
+        // A road asked for before this doesn't have it in it.
+        lookRunner.cancel()
+        lookFor = nil
+        lookAsked = session.step
+        if let road {
+            look = (road, time + Self.lookSeconds)
+        } else {
+            look = nil
+            if a.target == .tide { lookFor = id } else { askForLook(at: id) }
+        }
+        // Done with it, unless another push follows soon.
+        if a.probe != nil, picked?.id == a.probe { picked?.until = time + CyclerTouch.afterNudge }
+        return action
+    }
+
+    /// A plan can still be carried out as it was drawn.
+    private func isStillGood(_ plan: CyclerRoad.Question) -> Bool {
+        guard let step = plan.step, step >= session.step else { return false }
+        if case let .launch(p) = plan { return p.id == probeID(leavingAt: p.step) }
+        return true
+    }
+
     /// Keeps the road under the thumb true: worked out again when the thumb
-    /// moves, or its moment is about to pass. The last whole one stays up meanwhile.
+    /// moves, or its moment is about to pass. The last whole one stays up
+    /// meanwhile. And the road of the probe in hand, every few seconds.
     private func lookAhead() {
         if let look {
-            let gone = look.road.probe < state.nextID && session.world.body(look.road.probe) == nil
-            if time > look.until || gone { self.look = nil }
+            let id = look.road.probe, gone = id < state.nextID && session.world.body(id) == nil
+            if (time > look.until && id != picked?.id) || gone { self.look = nil }
+        }
+        if let picked, aim?.want == nil {
+            let wait = look?.road.probe == picked.id ? Self.lookEvery : Self.lookAgain
+            if Double(session.step - lookAsked) * dt > wait { askForLook(at: picked.id) }
         }
         guard let a = aim else { return }
-        guard var want = a.want else {
+        guard a.want != nil else {
             aim?.asked = nil
             aim?.ready = nil
             aim?.shown = nil
@@ -259,13 +404,10 @@ final class CyclerGame {
             aim?.shown = ready
             aim?.ready = nil
         }
-        want.load = load
-        if let asked = a.asked, asked.launch == want, asked.step >= session.step + 3, asked.id == probeID(leavingAt: asked.step) { return }
-        let step = session.step + Cycler.lead
-        let plan = PlannedLaunch(launch: want, step: step, id: probeID(leavingAt: step))
-        aim?.want = want
-        aim?.asked = plan
-        aimRunner.ask(.launch(plan), of: session) { [weak self] road in
+        if let asked = a.asked, let step = asked.step, step >= session.step + 3, plan(a, forStep: step) == asked { return }
+        guard let question = plan(a, forStep: session.step + Cycler.lead) else { return }
+        aim?.asked = question
+        aimRunner.ask(question, of: session) { [weak self] road in
             guard let self, aim?.serial == a.serial, aim?.want != nil else { return }
             aim?.ready = road
         }

@@ -1,7 +1,7 @@
 ---
-id: TBD
+id: 0020
 title: Cycler in hand: picking a probe, nudging it, its pill
-owner:
+owner: slingbase-0020 worker (opus)
 depends-on: 0019
 model: opus
 branch: task/0020-cycler-hand
