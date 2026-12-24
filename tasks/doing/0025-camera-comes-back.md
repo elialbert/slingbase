@@ -1,10 +1,10 @@
 ---
 id: 0025
 title: Active camera comes back: the view closes in again when the reason to be wide is gone
-owner:
+owner: slingbase-0025 worker (opus) (coordinator t18f)
 depends-on: 0024
 model: opus
-branch:
+branch: task/0025-camera-comes-back
 ---
 
 # 0025: The active camera comes back
