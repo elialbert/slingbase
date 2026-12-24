@@ -209,8 +209,13 @@ final class CyclerScene: SKScene, CyclerHands {
     override func didMove(to view: SKView) {
         super.didMove(to: view)
         view.isMultipleTouchEnabled = true
+        // On the scene and not only the view: SpriteKit asks the scene, and left
+        // to itself offers every sprite of every pool.
+        let elements = voiceOverElements(in: view)
+        isAccessibilityElement = false
+        accessibilityElements = elements
         view.isAccessibilityElement = false
-        view.accessibilityElements = voiceOverElements(in: view)
+        view.accessibilityElements = elements
     }
 
     /// The app is leaving the screen (background, a call, a locked phone).
@@ -223,7 +228,7 @@ final class CyclerScene: SKScene, CyclerHands {
 
     /// Tide, then the scene behind it. (Tide first: of two under a finger, the first is found.)
     func voiceOverElements(in view: SKView) -> [UIAccessibilityElement] {
-        let tide = LiveElement(accessibilityContainer: view)
+        let tide = LiveElement(in: view)
         tide.accessibilityLabel = "Tide"
         tide.accessibilityHint = "Home. Double-tap and hold, then pull back and let go to fling a probe the other way."
         tide.accessibilityTraits = .button
@@ -233,7 +238,7 @@ final class CyclerScene: SKScene, CyclerHands {
             let p = view.convert(CGPoint(at), from: self), r = CyclerTouch.on * 0.7
             return CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)
         }
-        let whole = LiveElement(accessibilityContainer: view)
+        let whole = LiveElement(in: view)
         whole.accessibilityLabel = "Cycler"
         whole.accessibilityHint = "A star, three planets and belts of ore. Probes flung from Tide skim the belts and bring the ore home. "
             + "Drag to look around, pinch to zoom, double-tap a planet or a probe to follow it."
@@ -421,13 +426,21 @@ final class CyclerScene: SKScene, CyclerHands {
 /// An element that is asked where it is and how it is doing, so it is right
 /// however fast that changes.
 final class LiveElement: UIAccessibilityElement {
-    /// In the container's coordinates.
+    /// (not `accessibilityContainer`: SpriteKit makes itself that)
+    private weak var view: UIView?
+
+    init(in view: UIView) {
+        self.view = view
+        super.init(accessibilityContainer: view)
+    }
+
+    /// In the view's coordinates.
     var frame: () -> CGRect = { .null }
     var value: () -> String? = { nil }
 
     override var accessibilityFrame: CGRect {
         get {
-            guard let view = accessibilityContainer as? UIView else { return .null }
+            guard let view else { return .null }
             return UIAccessibility.convertToScreenCoordinates(frame(), in: view)
         }
         set {}

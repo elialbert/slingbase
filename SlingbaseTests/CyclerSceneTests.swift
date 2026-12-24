@@ -235,6 +235,16 @@ struct CyclerSceneTests {
         #expect(abs(camera.scale * CyclerScene.across - Double(p.scene.size.width) / 2) < 1e-9)
     }
 
+    @Test func turningThePhoneKeepsTheSystemInViewAndDropsNothing() {
+        var p = CyclerPlayer()
+        p.frames(10)
+        p.scene.size = CGSize(width: 844, height: 390)
+        p.frames(10)
+        let edge = p.scene.frameCamera.camera.scale * CyclerScene.across
+        #expect(edge <= 195 && edge > 100)
+        #expect(p.scene.grab(at: p.tide))
+    }
+
     @Test func emptySpacePansAndTwoFingersZoom() {
         var p = CyclerPlayer()
         let from = Vec2(-120, 250), scale = p.scene.frameCamera.camera.scale
@@ -285,12 +295,15 @@ struct CyclerSceneTests {
         var p = CyclerPlayer()
         let view = SKView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         view.presentScene(p.scene)
-        let elements = try #require(view.accessibilityElements as? [LiveElement])
+        // The scene's own list: without one SpriteKit offers every sprite.
+        let elements = try #require(p.scene.accessibilityElements as? [LiveElement])
+        #expect(!p.scene.isAccessibilityElement)
         #expect(elements.map(\.accessibilityLabel) == ["Tide", "Cycler"])
         #expect(elements.allSatisfy { $0.accessibilityHint?.isEmpty == false })
         #expect(elements[0].accessibilityValue == "3 of 3 probes ready")
         let before = elements[0].frame()
         #expect(before.width >= 44)
+        #expect(!elements[0].accessibilityFrame.isNull && elements[0].accessibilityFrame.width >= 44)
         p.frames(120)
         #expect(elements[0].frame() != before)      // it goes with Tide
         #expect(elements[1].frame() == view.bounds)
