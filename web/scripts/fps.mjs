@@ -1,15 +1,15 @@
-// Frame rate of the arcade in headless Chrome with CPU throttling (a stand-in
-// for a phone; docs/performance-plan.md, Phase 0). Needs the dev server.
+// Frame rate in headless Chrome with CPU throttling (a stand-in for a phone; docs/performance-plan.md,
+// Phase 0). Needs the dev server. The bare page is the game (cycler); the arcade is ?x=arcade&perf.
 //   node scripts/fps.mjs [url]        env RATE=4 (CPU slowdown), PROFILE=dir (write .cpuprofile per state)
 // States: aiming with the finger moving, the pilot flying (selected), zoomed out, and robots flying.
 // With an experiment that has the draft editor (?x=risk, ?x=lanes): editing, sliding the later burn, flying, and
 // (lanes) a loop being studied and robots flying. With ?x=trips: planning by arrival, and a fleet of 20.
-// With the toys (?x=cycler, ?x=breathe): watching, and a finger moving at their busiest.
+// Cycler: ten probes, watching, and a finger pulling back and moving.
 import { chromium } from 'playwright-core';
 import fs from 'fs';
 import path from 'path';
 
-const url = process.argv[2] ?? 'http://localhost:5173/?perf';
+const url = process.argv[2] ?? 'http://localhost:5173/';
 const rate = Number(process.env.RATE ?? 4);
 const profDir = process.env.PROFILE;
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome', args: ['--use-gl=angle', '--enable-unsafe-swiftshader'] });
@@ -20,10 +20,9 @@ await page.waitForTimeout(1200);
 
 if (await page.evaluate(() => !!window.toy)) { await toys(); await browser.close(); process.exit(0); }
 
-/** ?x=cycler, ?x=breathe: the toys at their busiest, a finger moving. */
+/** Cycler at its busiest, a finger moving. */
 async function toys() {
-  const cycler = await page.evaluate(() => window.toy.constructor.name.includes('Cycler') || !!window.toy.session.state.probes);
-  if (cycler) await page.evaluate(() => {
+  await page.evaluate(() => {
     const T = window.toy, s = T.session;
     s.state.slots = 11;
     for (let k = 0; k < 10; k++) { const t = s.world.body(2), a = Math.atan2(t.vy, t.vx) + 1 + k * 0.5; s.commitAction({ kind: 'launch', dx: Math.cos(a), dy: Math.sin(a), dv: 3 + k * 0.7 }); for (let i = 0; i < 240; i++) T.step(); }
@@ -35,20 +34,17 @@ async function toys() {
     const job = during?.();
     const d = await page.evaluate((ms) => new Promise((res) => { const ts = [], t0 = performance.now(), f = (t) => { ts.push(t); if (t - t0 < ms) requestAnimationFrame(f); else res(ts.slice(1).map((q, i) => q - ts[i]).sort((a, b) => a - b)); }; requestAnimationFrame(f); }), ms);
     await job;
-    console.log(`${label.padEnd(28)} ${String(Math.round(d.length / (ms / 1000))).padStart(3)} fps  median ${d[d.length >> 1].toFixed(1)} ms  p95 ${d[Math.floor(d.length * 0.95)].toFixed(1)}  max ${Math.round(d.at(-1))}  [canvas ${await page.evaluate(() => document.getElementById('c').width / innerWidth)}x, sparks ${await page.evaluate(() => window.toy.sparks.live)}${cycler ? `, probes ${await page.evaluate(() => window.toy.session.state.probes.length)}` : ''}]`);
+    console.log(`${label.padEnd(28)} ${String(Math.round(d.length / (ms / 1000))).padStart(3)} fps  median ${d[d.length >> 1].toFixed(1)} ms  p95 ${d[Math.floor(d.length * 0.95)].toFixed(1)}  max ${Math.round(d.at(-1))}  [canvas ${await page.evaluate(() => document.getElementById('c').width / innerWidth)}x, sparks ${await page.evaluate(() => window.toy.sparks.live)}, probes ${await page.evaluate(() => window.toy.session.state.probes.length)}]`);
   };
   const wiggle = (x, y, ms) => async () => { const t0 = Date.now(); for (let i = 0; Date.now() - t0 < ms; i++) { await page.mouse.move(x + 45 * Math.sin(i / 6), y + 45 * Math.cos(i / 9)); await page.waitForTimeout(16); } };
   await run('watching', 4000);
-  const [x, y] = cycler ? await page.evaluate(() => window.toy.screenOf(2)) : [195, 640];
+  const [x, y] = await page.evaluate(() => window.toy.screenOf(2));
   await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 40, y + 40, { steps: 3 });
-  await run(cycler ? 'pulling back, finger moving' : 'thrusting, finger moving', 4000, wiggle(x + 20, y + 20, 4000));
+  await run('pulling back, finger moving', 4000, wiggle(x + 20, y + 20, 4000));
   await page.mouse.up();
-  if (cycler) return;
-  // Beside Dune, where the road past it is worked out every frame.
-  await page.evaluate(() => { const T = window.toy; T.restart(); const w = T.session.world, b = w.body(100), d = w.body(4), k = Math.hypot(d.x, d.y); b.x = d.x * (1 + 45 / k); b.y = d.y * (1 + 45 / k); b.vx = d.vx; b.vy = d.vy; w.computeAccelerations(); });
-  await page.mouse.down(); await page.mouse.move(x + 14, y, { steps: 2 });
-  await run('thrusting beside Dune', 2500);
-  await page.mouse.up();
+  // A probe in hand (reticle, everything dimmed, its road) while a comet passes with every stage begun.
+  await page.evaluate(() => { const T = window.toy, s = T.session, c = T.cfg, n = Math.ceil((s.step / 120 - c.cometFirst) / c.cometEvery) + 1; while (s.step / 120 < c.cometFirst + n * c.cometEvery - 4) T.step(); s.state.total = 5000; T.pick(s.state.probes[0].id); });
+  await run('picked, comet, all stages', 4000);
 }
 
 await page.evaluate(() => window.app.fitView(420));

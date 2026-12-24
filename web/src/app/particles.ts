@@ -1,10 +1,10 @@
-// Light for the toys: soft glow sprites baked once and stamped with additive blending (never shadowBlur), and a
+// Light for the game: soft glow sprites baked once and stamped with additive blending (never shadowBlur), and a
 // fixed pool of particles in flat arrays, so sparks cost no allocations while playing.
 
 import type { View } from './toyshell';
 
-export const enum Glow { Gold, Cyan, Violet, Crimson, White, Blue, Amber }
-const RGB: [number, number, number][] = [[255, 200, 96], [110, 236, 255], [190, 150, 255], [255, 84, 72], [235, 245, 255], [86, 150, 255], [255, 140, 70]];
+export const enum Glow { Gold, Cyan, Violet, Crimson, White, Blue, Amber, Mint, Sky, Peri, Rose }
+export const RGB: [number, number, number][] = [[255, 200, 96], [110, 236, 255], [190, 150, 255], [255, 84, 72], [235, 245, 255], [86, 150, 255], [255, 140, 70], [120, 255, 190], [110, 170, 255], [168, 150, 255], [255, 150, 196]];
 
 const sprites: HTMLCanvasElement[] = [];
 

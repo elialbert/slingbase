@@ -1,10 +1,10 @@
 # slingbase · web prototype
 
 A browser build of slingbase for prototyping game mechanics quickly; the results get ported back to iOS.
-The current implementation handoff is the [web gameplay build plan](../docs/web-gameplay-build-plan.md),
-which develops the **Orbital Logistics** direction in [the vision](../docs/vision.md) §6:
-you are the planning AI of a robot company. You teach robot ships orbital routes, and they repeat
-those routes on their own.
+The game is **cycler** ([spec](../docs/toy-cycler-skimming.md), [what was built and why](../docs/web-gameplay-play-log.md)):
+probes that never stop, flung from a home planet onto loops that skim ore off rocks and bring it back.
+The older prototype, the arcade and its route experiments, is still here at `?x=arcade`
+([build plan](../docs/web-gameplay-build-plan.md)); it will be cleaned out later.
 
 ```sh
 cd web
@@ -14,9 +14,53 @@ npm test           # engine, session, and full-loop tests (about 2 min; the loop
 npm run build      # type-check and production bundle in dist/
 ```
 
-## The game
+## The game: cycler
 
-Arcade is the whole prototype now (the old logistics page with menus, HUD and scenarios is gone;
+No menus and no words on screen. Tide (the blue planet) is home. Pull back from it to fling a probe; the
+ribbon shows the next 90 s of its flight, gold where it will skim a rock, with a diamond and a ghost of Tide
+at every pass home. A probe skims every rock within reach (more when it goes the rock's way), and beams its
+hold home and recharges its nudges each time it passes through Tide's aura. Ore brought home lights more
+slots (the pips round Tide), up to ten probes.
+
+| | |
+| --- | --- |
+| pull back from Tide | fling a probe (and let go of whichever was picked) |
+| touch a probe | pick it: a turning reticle in its colour, everything else dims, its road shows, and a pill appears at the bottom |
+| pull back on a picked probe, or anywhere on empty space while one is picked | bend its orbit; an arrow at the probe shows the push, the band is under the thumb |
+| back to where the pull began, or a second finger | call it off |
+| the pill | ✕ lets go of the probe; the red button, held half a second, retires it (Delete on a keyboard) |
+| a pick | lapses by itself: 4 s after a nudge, 12 s if nothing is done with it; Esc or a tap on empty space ends it now |
+| tap Tide | the next pull anywhere launches |
+| drag on empty space, nothing picked | move the camera; pinch or wheel to zoom |
+| double tap | follow a planet or probe; empty space: back to the star |
+| three fingers, or G | tuning panel (M: sound) |
+
+Each probe has its own colour (five of them in turn; heavy probes are gold). Its dart points where it is
+going and its wake runs from its own colour when empty to molten gold when full. Threads of light join it to
+whatever it is skimming, and to Tide or a relay while it hands over.
+
+**What unfolds as it is played** (all of it rules, in `src/game/cycler.ts`, so all of it replays):
+
+- **Comets.** About once a minute one sweeps through on a parabola, trailing motes of grade 6 to 8 dust (belt
+  rocks are 1, the outer ring 3, Atlas's trojans 5). Its path ahead is a faint violet line, brighter while a
+  probe is in hand, and a preview that crosses its tail lights up violet.
+- **Attunement.** Three loads handed over in a row with no nudge between and a probe attunes: a gold-white
+  wake, a skim reach 20% wider, a fuller chord at home. A nudge undoes it.
+- **Slingshot overdrive.** A pass round Dune or Atlas gives 2 nudge fuel as before, and doubles the probe's
+  skim rate for 15 s: its halo turns electric cyan.
+- **Stages**, by all Tide has ever banked (`CYCLER.stages`: 120, 400, 900, 1800; the rim of Tide's aura fills
+  toward the next): 1, Tide's aura grows by a quarter. 2, the relay buoy at Dune's L4 wakes: probes hand over and
+  recharge there, and it throws the ore home in a long gold arc. 3, every fourth slot flies a heavy probe: a
+  hold three times the size, a reach half again as wide, slower to turn. 4, a second relay wakes among
+  Atlas's leading trojans. `stageScale` in the panel scales the four (0: none).
+
+Knobs changed in the panel (G) go in the address (`?t=`). `node scripts/toys-check.mjs` plays the game in
+headless Chrome with real pointer input; `npx tsx scripts/cycler-probe.ts` flies hundreds of launches without
+a screen, for tuning masses; `node scripts/fps.mjs` measures the frame rate with the CPU throttled.
+
+## The old arcade (`?x=arcade`)
+
+Arcade was the whole prototype before cycler (the old logistics page with menus, HUD and scenarios is gone;
 its engine, rules and scenarios remain in `src/`). An experiment toward a phone game with no controls and no words on screen. It uses its own
 system on fixed circular **rails** (an engine `Rail`, a deliberate break from Newtonian planets).
 The inner system has Ember, Tide, Dune, a belt, and Atlas with its moon and trojans. The outer
@@ -86,8 +130,8 @@ stays bare and a changed one is a preset. **Presets** copies the link or JSON an
 
 ## Route experiments
 
-Seven presets in the panel's **Experiments** folder, or `?x=draft|sortie|node|risk|lanes|trips` in the address. The bare
-page is the arcade. What each is for, what was measured and what to look for on a phone:
+Seven presets in the panel's **Experiments** folder, or `?x=draft|sortie|node|risk|lanes|trips` in the address.
+`?x=arcade` is the arcade. What each is for, what was measured and what to look for on a phone:
 [play log](../docs/web-gameplay-play-log.md). The panel's **Try** folder has their switches.
 
 In all but the arcade the clock stops while you plan and nothing launches by itself. Drag on your robot or press
@@ -97,25 +141,6 @@ Leaving home, the dashed arrow is what its launcher adds for nothing. Where a pa
 under it, by a house, the least any trip so far took home from there (orange: more than you'd have).
 Tapping a fleet robot only looks at it, and planning for it changes nothing: a launch is what takes it over.
 Keys: E plan, arrows burn (Shift: ×10), T target, N later burn, [ ] slide it, Delete remove it, Enter launch, Esc cancel, R retry.
-
-## The two toys
-
-Pages of their own, with none of the arcade's rules: `?x=cycler` ([spec](../docs/toy-cycler-skimming.md)) and
-`?x=breathe` ([spec](../docs/toy-orbit-breathing.md)). What was changed from the specs and what to ask on the phone:
-[play log](../docs/web-gameplay-play-log.md). Nothing on screen says what to do; this is all there is:
-
-| | cycler | breathe |
-| --- | --- | --- |
-| one finger | pull back from the blue planet: fling a probe; from a probe: bend its orbit; elsewhere: the same for whatever is picked, or pan with nothing picked | drag anywhere: thrust that way |
-| call it off | back to where the pull began, or a second finger | lift |
-| hold still | on a probe, 1.3 s: let it go | (osmos: thrust away from the finger) |
-| tap | a probe or home: pick it (its road stays up); empty space: pick nothing | |
-| double tap | follow a planet or probe; empty space: back to the star | the same, and the camera frames itself again |
-| two fingers | pinch, pan | pinch, pan |
-| three fingers, or G | tuning panel (M: sound) | the same (O: joystick / osmos) |
-
-Changed knobs go in the address (`&t=`). `node scripts/toys-check.mjs` plays both in Chrome;
-`npx tsx scripts/cycler-probe.ts` and `breathe-probe.ts` fly hundreds of launches without a screen, for tuning masses.
 
 ## Performance
 
@@ -147,9 +172,9 @@ src/game/
   lanevariants.ts  which taught lanes are kept, and how much ore fits beside a loop's fuel
   session.ts     timeline: input log + snapshots → rewind, undo, replay (bit-identical)
   scenarios.ts   Phase 1 system, System v2, logistics levels, puzzles
-src/boot.ts    picks the page: a toy, or main.ts
+src/boot.ts    picks the page: the game (cycler), or main.ts for the old arcade
 src/main.ts    the arcade's page: wires app, renderer, gestures, sound, panel
-src/app/       browser shell: canvas renderer, gestures, panel, WebAudio
+src/app/       the arcade's browser shell: canvas renderer, gestures, panel, WebAudio
   arcadeplay.ts  the player's robot: take-overs, crashes, write-offs, the last-robot rebuild
   arcadetuning.ts the game's default settings and ARCADE_APP knobs
   experiments.ts the route experiments' presets
@@ -161,19 +186,20 @@ src/app/       browser shell: canvas renderer, gestures, panel, WebAudio
   shift.ts       the shift view's pure parts: time→colour ramp, closed-form rail positions, ribbon, ghosts, verdict gating
   follow.ts      keeps a preview following the world; runner.ts + forecastworker.ts fill new ones in a worker
   perfhud.ts     the perf overlay
-The toys:
-  sim/osculating.ts    the orbit a body is on right now, closed form
+Cycler (the game):
   game/toysystem.ts    planets on rails, closed-form tracks, and a small session: logged inputs → bit-identical replay
-  game/cycler.ts, game/breathe.ts            their rules, above World.step
+  game/cycler.ts       its rules, above World.step: skimming, home and relays, comets, attunement, overdrive, stages
   app/toyshell.ts      canvas, camera, fingers, clock, panel; toyaim.ts: thumb → push
-  app/cyclertoy.ts, app/breathetoy.ts        what a touch means; cyclerrender.ts, breatherender.ts: the pictures
-  app/particles.ts, app/toydraw.ts, app/toysound.ts    sparks and glow, sky and planets and trails, sound
+  app/cyclertoy.ts     what a touch means: picking and its lifetime, the pill, launches and nudges, previews
+  app/cyclerrender.ts  the picture: reticle, darts and wakes, siphon threads, comet, relays, the road ahead
+  app/particles.ts, app/toydraw.ts, app/toysound.ts    sparks and glow; sky, dust, planets and ribbons; sound
 scripts/       headless tools: shot.mjs/drive.mjs (headless Chrome screenshots and UI scripts),
                loop.ts (plays the whole logistics loop), solve*.ts / puzzle.ts (transfer and medal search),
                bench.ts (engine and planner costs), fps.mjs (throttled-Chrome frame rate),
                route-probe.ts (routes and their fuel in the lab), edit-check.mjs (drives the draft editor in Chrome),
                edit-monkey.mjs (random touches at it: is the player ever stuck? PRESETS=trips for that one),
-               trips-check.mjs (plays ?x=trips in Chrome), fleet-run.ts (its fleet without a screen, minute by minute)
+               trips-check.mjs (plays ?x=trips in Chrome), fleet-run.ts (its fleet without a screen, minute by minute),
+               toys-check.mjs (plays cycler in Chrome), cycler-probe.ts (its launches without a screen)
 test/          vitest: engine contract, System v2, session determinism, full loop
 ```
 

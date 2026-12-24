@@ -1,18 +1,19 @@
-// Plays the two toys in headless Chrome at a phone's size with real pointer input, checks what should have
+// Plays the game (cycler) in headless Chrome at a phone's size with real pointer input, checks what should have
 // happened, and saves pictures. Needs the dev server.
-//   node scripts/toys-check.mjs [base=http://localhost:5173/] [cycler|breathe]      env SHOT_DIR=dir (pictures)
+//   node scripts/toys-check.mjs [base=http://localhost:5173/]      env SHOT_DIR=dir (pictures)
 import { chromium } from 'playwright-core';
 
-const base = process.argv[2] ?? 'http://localhost:5173/', only = process.argv[3], dir = process.env.SHOT_DIR;
+const base = process.argv[2] ?? 'http://localhost:5173/', dir = process.env.SHOT_DIR;
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome', args: ['--use-gl=angle', '--enable-unsafe-swiftshader'] });
 let failed = 0;
 const ok = (what, yes, more = '') => { console.log(`${yes ? 'ok  ' : 'FAIL'} ${what} ${more}`); if (!yes) failed++; };
 
-async function open(x) {
+async function open() {
+  const x = 'cycler';
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   page.on('pageerror', (e) => ok(`no page error (${x})`, false, e.stack ?? e.message));
   page.on('console', (m) => { if (m.type() === 'error') ok(`no console error (${x})`, false, m.text()); });
-  await page.goto(`${base}?x=${x}`);
+  await page.goto(base);
   await page.waitForFunction(() => window.toy);
   await page.waitForTimeout(600);
   return page;
@@ -23,7 +24,7 @@ const at = (page, id) => page.evaluate((id) => window.toy.screenOf(id), id);
 const skip = (page, sec) => page.evaluate((sec) => { for (let i = 0; i < sec * 120; i++) window.toy.step(); }, sec);
 
 async function cycler() {
-  const page = await open('cycler'), M = page.mouse;
+  const page = await open(), M = page.mouse;
   await shot(page, 'cycler-1-start');
   const fling = async (dx, dy) => {
     const [x, y] = await at(page, 2);
@@ -89,16 +90,46 @@ async function cycler() {
     ok('a pull on empty space steers the picked probe', (await count()) === logged + 1 && (await sel()) === id && await page.evaluate((id) => window.toy.session.log.at(-1).ship === id || JSON.stringify(window.toy.session.log.at(-1)).includes(String(id)), id));
     const box = await page.evaluate(() => { const r = window.shell.canvas.getBoundingClientRect(); return [r.width, r.height, innerWidth, innerHeight]; });
     ok('the picture is exactly the size of the screen', box[0] === box[2] && box[1] === box[3], JSON.stringify(box));
+    // A pick lapses by itself a few seconds after a nudge, and then a drag on empty space is the camera's again.
+    await page.waitForTimeout(4600);
+    ok('a pick lapses a few seconds after a nudge', (await sel()) === -1);
+    const cam = () => page.evaluate(() => [window.shell.view.cx, window.shell.view.cy]), c0 = await cam(), l0 = await count();
+    await M.move(...empty); await M.down(); await M.move(empty[0] + 40, empty[1] + 30, { steps: 6 }); await M.up();
+    const c1 = await cam();
+    ok('with nothing picked, a drag on empty space moves the camera and nothing else', (c1[0] !== c0[0] || c1[1] !== c0[1]) && (await count()) === l0);
+    await page.evaluate(() => { window.shell.setFocus(-1, 0, 0); });
+    // A finger resting on a probe picks it and does no more, however long it rests.
     const [hx2, hy2] = await at(page, id), n = await page.evaluate(() => window.toy.session.state.probes.length);
-    await M.move(hx2, hy2); await M.down(); await page.waitForTimeout(700);
-    await shot(page, 'cycler-6-letting-go');
-    await page.waitForTimeout(700); await M.up();
-    ok('holding a probe still lets it go', (await page.evaluate(() => window.toy.session.state.probes.length)) === n - 1);
+    await M.move(hx2, hy2); await M.down(); await page.waitForTimeout(1600); await M.up();
+    ok('holding a probe still only picks it', (await page.evaluate(() => window.toy.session.state.probes.length)) === n && (await sel()) === id);
+    await page.waitForTimeout(350);
+    await shot(page, 'cycler-6-picked');
+    // The pill: ✕ lets go of it; the other button has to be held.
+    const pill = await page.evaluate(() => { const v = window.shell.view; return [v.W / 2, v.H - 14 - 14 - 27]; });
+    await M.click(pill[0] - 49, pill[1]);
+    ok('the pill\'s ✕ lets go of the probe', (await sel()) === -1 && (await page.evaluate(() => window.toy.session.state.probes.length)) === n);
+    const [hx3, hy3] = await at(page, id);
+    await M.click(hx3, hy3); await page.waitForTimeout(350);
+    await M.click(pill[0] + 49, pill[1]); await page.waitForTimeout(150);
+    ok('a tap on retire is not enough', (await page.evaluate(() => window.toy.session.state.probes.length)) === n && (await sel()) === id);
+    await M.move(pill[0] + 49, pill[1]); await M.down(); await page.waitForTimeout(350);
+    await shot(page, 'cycler-6b-retiring');
+    await page.waitForTimeout(500); await M.up(); await page.waitForTimeout(100);
+    ok('holding retire lets the probe go', (await page.evaluate(() => window.toy.session.state.probes.length)) === n - 1 && (await sel()) === -1);
+    // A launch lets go of whatever was picked.
+    const other = await page.evaluate(() => window.toy.session.state.probes.at(-1)?.id);
+    if (other) {
+      await page.evaluate(() => { window.toy.session.state.slots = 6; });
+      await M.click(...(await at(page, other))); await page.waitForTimeout(200);
+      const was = await sel();
+      await fling(50, 50); await M.up(); await page.waitForTimeout(100);
+      ok('launching from home lets go of the picked probe', was === other && (await sel()) === -1 && (await page.evaluate(() => !!window.toy.look && window.toy.look.p.id !== window.toy.picked.id)));
+    }
   }
   // Real touches on every probe of a bunch, while another is picked: early, late, off the mark, slipping.
   {
     const p2 = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
-    await p2.goto(`${base}?x=cycler`); await p2.waitForFunction(() => window.toy); await p2.waitForTimeout(400);
+    await p2.goto(base); await p2.waitForFunction(() => window.toy); await p2.waitForTimeout(400);
     await p2.evaluate(() => { const T = window.toy; T.session.state.slots = 8; for (let k = 0; k < 8; k++) { const t = T.session.world.body(2), a = Math.atan2(t.vy, t.vx) + 1 + k * 0.7; T.session.commitAction({ kind: 'launch', dx: Math.cos(a), dy: Math.sin(a), dv: 4 + k }); for (let i = 0; i < 500; i++) T.step(); } });
     const c = await p2.context().newCDPSession(p2), send = (type, x, y) => c.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
     let hit = 0, n = 0, none = 0, burns = 0;
@@ -124,66 +155,21 @@ async function cycler() {
   await page.waitForTimeout(1500);
   await shot(page, 'cycler-8-aquarium');
   ok('ore came home', (await page.evaluate(() => window.toy.session.state.total)) > 0);
+  // What unfolds: a comet passing, and the system with every stage begun.
+  await page.evaluate(() => { const T = window.toy, s = T.session, c = T.cfg, n = Math.ceil((s.step / 120 - c.cometFirst) / c.cometEvery) + 1, t0 = c.cometFirst + n * c.cometEvery; while (s.step / 120 < t0 - 3) T.step(); });
+  await page.waitForTimeout(1200);
+  ok('a comet is passing', await page.evaluate(() => window.toy.session.state.comet.n >= 0));
+  await shot(page, 'cycler-9-comet');
+  await page.evaluate(() => { const T = window.toy; T.session.state.total = 5000; for (let i = 0; i < 4; i++) T.step(); });
+  await page.waitForTimeout(700);
+  ok('every stage has begun', (await page.evaluate(() => window.toy.session.state.stage)) === 4);
+  await shot(page, 'cycler-10-stages');
   await page.keyboard.press('g'); await page.waitForTimeout(300);
   ok('G opens the panel', await page.locator('#gui').isVisible());
   await page.close();
 }
 
-async function breathe() {
-  const page = await open('breathe'), M = page.mouse;
-  await shot(page, 'breathe-1-start');
-  const orbit = () => page.evaluate(() => { const o = window.toy.ring.o; return { ra: o.ra, rp: o.rp, fuel: window.toy.session.world.body(100)?.fuel }; });
-  const way = () => page.evaluate(() => { const b = window.toy.session.world.body(100), v = Math.hypot(b.vx, b.vy); return [b.vx / v, -b.vy / v]; });
-  const push = async (along, ms, name) => {
-    await M.move(195, 640); await M.down();
-    const t0 = Date.now();
-    while (Date.now() - t0 < ms) { const [x, y] = await way(); await M.move(195 + 60 * along * x, 640 + 60 * along * y); await page.waitForTimeout(30); }
-    if (name) await shot(page, name);
-    await M.up();
-  };
-  const a = await orbit();
-  await push(1, 700, 'breathe-2-swelling');
-  const b = await orbit();
-  ok('pushing ahead swells the far side', b.ra > a.ra + 15, `${a.ra.toFixed(0)} → ${b.ra.toFixed(0)}`);
-  ok('and costs plasma', b.fuel < a.fuel);
-  const n = await page.evaluate(() => window.toy.session.log.length);
-  await page.waitForTimeout(400);
-  ok('lifting the thumb is the end of it', (await page.evaluate(() => window.toy.session.log.length)) === n && !(await page.evaluate(() => window.toy.thrust)));
-  await skip(page, 9);
-  await push(-1, 1100, 'breathe-3-cinching');
-  const c = await orbit();
-  ok('pushing back cinches it in', c.rp < b.rp - 10, `${b.rp.toFixed(0)} → ${c.rp.toFixed(0)}`);
-  await page.waitForTimeout(1500);
-  await shot(page, 'breathe-4-gliding');
-  // By the star, with a haul on, and past Dune: set up by hand.
-  const put = (r, code) => page.evaluate(([r, code]) => { const T = window.toy, w = T.session.world, b = w.body(100); new Function('T', 'w', 'b', 'r', code)(T, w, b, r); w.computeAccelerations(); T.trail.clear(); }, [r, code]);
-  await put(75, 'const v = Math.sqrt(270000 / r) * 1.14; b.x = r; b.y = 0; b.vx = 0; b.vy = v; b.fuel = 6; T.session.state.tail = [1,2,2,4,8,2,1,4,4,2,2,1,8,8,2,2]');
-  await page.waitForTimeout(1300);
-  await shot(page, 'breathe-5-sunlight');
-  ok('sunlight fills the ring', (await orbit()).fuel > 9, String((await orbit()).fuel));
-  await put(0, 'const d = w.body(4), k = Math.hypot(d.x, d.y), x = d.x / k, y = d.y / k; b.x = d.x + x * 52 - y * 26; b.y = d.y + y * 52 + x * 26; b.vx = d.vx - x * 16; b.vy = d.vy - y * 16');
-  await page.waitForTimeout(1100);
-  ok('a planet near bends the road', await page.evaluate(() => window.toy.bendK > 0 && !!window.toy.bend));
-  await shot(page, 'breathe-6-dune');
-  await page.waitForTimeout(1800);
-  await shot(page, 'breathe-7-slung');
-  await put(0, 'const s = T.session.state, m = s.motes[42], q = s.streams[m.stream], a = m.m0 + q.w * T.session.step / 120, v = Math.sqrt(270000 / q.a) + 5; b.x = q.a * Math.cos(a - 0.1); b.y = q.a * Math.sin(a - 0.1); b.vx = -v * Math.sin(a - 0.1); b.vy = v * Math.cos(a - 0.1)');
-  await page.waitForTimeout(2500);
-  await shot(page, 'breathe-8-stream');
-  ok('a stream fills the tail', (await page.evaluate(() => window.toy.session.state.tail.length)) > 3);
-  await page.keyboard.press('o');
-  const [sx, sy] = await at(page, 100), l0 = await page.evaluate(() => window.toy.session.log.length);
-  await M.move(sx - 80, sy + 60); await M.down(); await page.waitForTimeout(500);
-  const T = await page.evaluate(() => window.toy.thrust);
-  ok('osmos: pushes away from the finger', !!T && T.x > 0 && T.y > 0, JSON.stringify(T));
-  await shot(page, 'breathe-9-osmos');
-  await M.up();
-  ok('osmos thrust is logged too', (await page.evaluate(() => window.toy.session.log.length)) > l0);
-  await page.close();
-}
-
-if (only !== 'breathe') await cycler();
-if (only !== 'cycler') await breathe();
+await cycler();
 await browser.close();
 console.log(failed ? `${failed} FAILED` : 'all ok');
 process.exit(failed ? 1 : 0);

@@ -49,6 +49,8 @@ export class ToyShell {
   minScale = 0.2;
   maxScale = 5;
   /** A tap: how far a finger may slip (css px) and how long it may stay (ms). */
+  /** The strip at the bottom a phone keeps for itself (its home bar), css px. */
+  safeBottom = 0;
   tapSlip = 8;
   tapFor = 280;
   gui!: GUI;
@@ -115,6 +117,11 @@ export class ToyShell {
       const pinned = Number(new URLSearchParams(location.search).get('dpr'));
       this.dpr = pinned > 0 ? pinned : Math.min(2, window.devicePixelRatio || 1);
     }
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;left:0;bottom:0;width:0;height:env(safe-area-inset-bottom,0px);visibility:hidden';
+    document.body.append(probe);
+    this.safeBottom = probe.offsetHeight;
+    probe.remove();
     // Exactly what is visible: 100vh reaches behind a phone's address bar, which would stretch the picture away from the finger.
     this.canvas.style.width = `${v.W}px`;
     this.canvas.style.height = `${v.H}px`;

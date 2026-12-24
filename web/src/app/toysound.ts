@@ -1,5 +1,5 @@
-// The toys' sounds, on top of the arcade's synth: pentatonic plucks, chords for home, whooshes for slingshots,
-// and (breathe) a thruster and a warm pad that follow the flying.
+// The game's sounds, on top of the arcade's synth: pentatonic plucks for skimming, chords for home, a whoosh for
+// a slingshot, a harp run for a comet's dust.
 
 import { buzz, Sound } from './audio';
 
@@ -13,34 +13,8 @@ const PLUCKS = 6;
 export class ToySound extends Sound {
   private last = -1;
   private walk = 0;
-  private roar: { g: GainNode; f: BiquadFilterNode; o: OscillatorNode } | null = null;
-  private pad: GainNode | null = null;
-
-  /** Also starts the voices that only change in loudness. */
-  override unlock() {
-    const fresh = !this.ctx;
-    super.unlock();
-    const ctx = this.ctx;
-    if (!fresh || !ctx || !this.master || !this.noise) return;
-    const g = ctx.createGain(), f = ctx.createBiquadFilter(), src = ctx.createBufferSource(), o = ctx.createOscillator(), og = ctx.createGain();
-    g.gain.value = 0;
-    f.type = 'lowpass'; f.frequency.value = 300; f.Q.value = 2;
-    src.buffer = this.noise; src.loop = true;
-    o.type = 'triangle'; o.frequency.value = 70; og.gain.value = 0.5;
-    src.connect(f); o.connect(og).connect(f); f.connect(g).connect(this.master);
-    src.start(); o.start();
-    this.roar = { g, f, o };
-    this.pad = ctx.createGain();
-    this.pad.gain.value = 0;
-    this.pad.connect(this.master);
-    for (const [k, hz] of [146.83, 220, 293.66, 369.99].entries()) {
-      const q = ctx.createOscillator(), qg = ctx.createGain(), lfo = ctx.createOscillator(), lg = ctx.createGain();
-      q.type = 'sine'; q.frequency.value = hz; qg.gain.value = 0.22;
-      lfo.frequency.value = 0.13 + 0.07 * k; lg.gain.value = 0.1;
-      lfo.connect(lg).connect(qg.gain); q.connect(qg).connect(this.pad);
-      q.start(); lfo.start();
-    }
-  }
+  private run = 0;
+  private lastSurf = -1;
 
   private pluck(hz: number, vol: number, delay = 0) {
     this.tone(hz, 0.9, 'sine', vol, delay);
@@ -59,38 +33,58 @@ export class ToySound extends Sound {
     if (grade >= 3) this.tone(PENTA[this.walk] * up * 2, 0.5, 'triangle', 0.02);
   }
 
-  /** Cargo arriving home; `k` 0..1 how much. */
-  home(k: number) { [293.66, 440, 587.33, 880].forEach((f, i) => this.tone(f, 0.9 + 0.4 * k, 'triangle', 0.05 + 0.04 * k, i * 0.09)); buzz([6, 40, 6]); }
-  /** One mote home: a quick fountain when there are many. */
-  bank(left: number) { this.pluck(HARP[Math.min(HARP.length - 1, 3 + (left % 9))], 0.05); buzz(4); }
+  /** A comet's dust: a harp run that climbs for as long as the probe stays in the tail, and starts over after a rest. */
+  surf() {
+    const t = this.ctx?.currentTime ?? 0;
+    if (t - this.lastSurf < 0.075) return;
+    if (t - this.lastSurf > 1.2) this.run = 0;
+    this.lastSurf = t;
+    const i = this.run++ % (2 * HARP.length - 2), hz = HARP[i < HARP.length ? i : 2 * HARP.length - 2 - i];
+    this.pluck(hz, 0.085);
+    this.tone(hz * 2, 0.7, 'triangle', 0.025, 0.03);
+    this.tone(hz * 1.5, 0.5, 'sine', 0.02, 0.06);
+    buzz(4);
+  }
+
+  /** A comet is in the system: glass, far off. */
+  comet() {
+    this.hiss(2.2, 5200, 2400, 0.035);
+    [1975.53, 1567.98, 2349.32, 1760].forEach((f, i) => this.tone(f, 1.4, 'sine', 0.022, i * 0.16));
+  }
+
+  /** Cargo arriving; `k` 0..1 how much. `rich`: from an attuned probe, a fuller chord. `far`: at a relay, a fifth up. */
+  home(k: number, rich = false, far = false) {
+    const up = far ? 1.5 : 1;
+    [293.66, 440, 587.33, 880].forEach((f, i) => this.tone(f * up, 0.9 + 0.4 * k, 'triangle', 0.05 + 0.04 * k, i * 0.09));
+    if (rich) [739.99, 1108.73, 1479.98, 2217.46].forEach((f, i) => this.tone(f * up, 1.5, 'sine', 0.03, 0.05 + i * 0.09));
+    buzz([6, 40, 6]);
+  }
   sling(k: number) {
     this.hiss(0.9, 180, 1800 + 1200 * k, 0.14 + 0.16 * k);
     this.tone(55, 0.9, 'sine', 0.25 + 0.2 * k, 0, 1.6);
     [440, 880].forEach((f, i) => this.tone(f, 0.8, 'sine', 0.05 + 0.03 * k, 0.12 + i * 0.08));
+    // The overdrive coming on.
+    this.tone(220, 1.1, 'sawtooth', 0.018, 0.1, 3);
     buzz(24);
   }
   /** A second or third pass home lit up on the preview. */
   resonance(n: number) { this.pluck([1174.66, 1567.98, 1760, 2093][Math.min(3, Math.max(0, n - 2))], 0.08); buzz(8); }
   slot() { [587.33, 739.99, 880, 1174.66, 1479.98].forEach((f, i) => this.tone(f, 0.9, 'triangle', 0.08, i * 0.1)); buzz([15, 40, 25]); }
+  /** A probe has attuned: a bell with its octaves. */
+  attune() {
+    [587.33, 880, 1174.66, 1479.98, 1760, 2349.32].forEach((f, i) => { this.tone(f, 2.2 - 0.2 * i, 'sine', 0.06, i * 0.07); this.tone(f * 2.005, 1.2, 'sine', 0.015, i * 0.07); });
+    buzz([10, 30, 10, 30, 20]);
+  }
+  detune() { this.tone(880, 0.5, 'sine', 0.04, 0, 0.7); }
+  /** The system has woken a little more. */
+  stage(n: number) {
+    this.tone(73.42, 2.6, 'sine', 0.3, 0, 1);
+    [146.83, 220, 293.66, 369.99, 440, 587.33, 739.99, 880 * (1 + 0.125 * n)].forEach((f, i) => this.tone(f, 2.4, i % 2 ? 'triangle' : 'sine', 0.06, 0.12 * i));
+    this.hiss(1.8, 600, 5000, 0.06, 0.2);
+    buzz([20, 50, 20, 50, 40]);
+  }
   fling(k: number) { this.hiss(0.45, 250, 1200 + 1600 * k, 0.12 + 0.1 * k); this.tone(140, 0.35, 'sine', 0.16, 0, 1.9); buzz(12); }
   dissolve() { this.hiss(0.5, 2400, 400, 0.08); this.tone(880, 0.4, 'sine', 0.04, 0, 0.5); }
   thud() { this.hiss(0.5, 700, 70, 0.22); this.tone(62, 0.55, 'sine', 0.35, 0, 0.6); buzz([25, 25, 35]); }
   detent() { this.tone(2100, 0.03, 'sine', 0.035); buzz(5); }
-  /** One more mote in the flow: the harp climbs. */
-  mote(flow: number, value: number) {
-    this.pluck(HARP[Math.min(HARP.length - 1, flow - 1)], 0.075);
-    if (value >= 4) this.tone(HARP[Math.min(HARP.length - 1, flow - 1)] * 2, 0.6, 'sine', 0.02);
-    buzz(5);
-  }
-
-  /** Thrust 0..1; `deep` 0..1 how far down the well: the same thrust sounds richer there. */
-  thrust(k: number, deep: number) {
-    const t = this.ctx?.currentTime, r = this.roar;
-    if (t === undefined || !r) return;
-    r.g.gain.setTargetAtTime(k > 0 ? 0.05 + 0.13 * k : 0, t, 0.05);
-    r.f.frequency.setTargetAtTime(220 + 900 * k + 900 * deep * k, t, 0.06);
-    r.o.frequency.setTargetAtTime(58 + 40 * k + 30 * deep, t, 0.08);
-  }
-  /** Sunlight on the hull 0..1. */
-  sun(k: number) { if (this.ctx && this.pad) this.pad.gain.setTargetAtTime(0.16 * k, this.ctx.currentTime, 0.25); }
 }

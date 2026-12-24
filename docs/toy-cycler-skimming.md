@@ -3,13 +3,12 @@
 > **Design & build specification** for a physics-first orbital toy (`?x=cycler` in
 > `web/`, later portable to native iOS in `SlingCore/` + `Slingbase/`).
 >
-> **Companion spec:** [Toy 2: Real-Time Orbit Breathing](toy-orbit-breathing.md).
 > **Product north star:** [docs/vision.md](vision.md) — especially §1 ("visual
 > pleasure of a continuously operating physical simulation"), §5 ("the simulation
 > itself is the artwork"), §6 ("looking into an aquarium or watching an elaborate
 > mechanical clock"), and §13 ("Make the toy before making the game").
 >
-> **Built** as `?x=cycler`. Where it differs from this page, and why: [play log](web-gameplay-play-log.md#two-toys-cyclers-and-flying-it-xcycler-xbreathe).
+> **Built**: it is the web prototype's game (the bare page). Where it differs from this page, what was added since (selection, comets, attunement, overdrive, stages), and why: [play log](web-gameplay-play-log.md#cycler-the-game).
 
 ---
 

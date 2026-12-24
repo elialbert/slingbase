@@ -8,7 +8,7 @@ work, not proven best ones.
 ## How to open them
 
 Tuning panel (G, or a three-finger tap) → **Experiments**. Or add `?x=` to the page's address: `draft`,
-`sortie`, `node`, `risk`, `lanes`. The bare page is the arcade as before. **Try** in the panel holds the
+`sortie`, `node`, `risk`, `lanes`. The arcade itself (`?x=arcade` now) is as before. **Try** in the panel holds the
 switches worth comparing; ↺ means it restarts.
 
 From preset 2 on, **only a body you tap catches you**. While planning, tap the rock (or home); the brackets
@@ -99,31 +99,63 @@ the first trip takes 0.7 s, and 3 s slowed 4×, with stutter (23 fps) while it l
 
 Not in it yet: stations at Lagrange points, and a reward for changing a trip at the last minute.
 
-## Two toys: cyclers, and flying it (`?x=cycler`, `?x=breathe`)
+## Cycler, the game
 
-Built from [toy-cycler-skimming.md](toy-cycler-skimming.md) and [toy-orbit-breathing.md](toy-orbit-breathing.md).
-Changed from the specs, each for a measured reason (`scripts/cycler-probe.ts`, `scripts/breathe-probe.ts`; five game minutes a flight):
+Cycler is the web prototype's game now: the bare page opens it, and the arcade is at `?x=arcade`. The second toy
+(breathe: fly one ship, thrust to reshape its orbit) was built beside it and taken out; cycler's verb was the
+one that was fun on its own.
+
+Built from [toy-cycler-skimming.md](toy-cycler-skimming.md). Changed from the spec, each for a measured reason
+(`scripts/cycler-probe.ts`; five game minutes a flight):
 
 | Spec | Found | Built |
 | --- | --- | --- |
-| planets of 4,500 to 18,000 | cycler: 98 in 100 launches lost in 5 min, almost nothing brought home. breathe: a ship left alone lasts about 30 s | Tide 1 (a net, not a well), Dune 2,000, Atlas 6,000, Ember 500. Cycler: 6 in 10 random launches still fly after 5 min, 10 of 12 aimed ones. Breathe: most last all 5 min |
+| planets of 4,500 to 18,000 | 98 in 100 launches lost in 5 min, almost nothing brought home | Tide 1 (a net, not a well), Dune 2,000, Atlas 6,000. 6 in 10 random launches still fly after 5 min, 10 of 12 aimed ones |
 | planets solid at their drawn size | on a flat plane every loop home runs into Tide | only the core is solid; you pass over the rest |
 | belt outside Tide only | throws inward met no ore | a second, small belt at 112 to 130 |
 | launch up to 22 | the system is left at 16.8; 5 already reaches Dune | up to 14 |
 | preview 75 s, aura 42, first slot at 150 | a 3:2 loop comes home at 77 s | 90 s, 50, 70 |
-| motes 24 to 36 a stream, in long arcs, 1.6 s flow | riding along met one every 6 s, so only crashing through backwards made a flow | arcs of 120 units, 2.2 s |
-| thrust 22 u/s² | two thirds of a second of it leaves the system | 14 |
 | inputs through `Session`, scenarios in `scenarios.ts` | both are built round docking, lanes and drafts | a small session of their own, same contract |
 | rocks of mass 0.05 | a probe would crash into what it should brush past | rocks ride closed-form tracks and pull on nothing |
-| double tap a probe: follow it, and also retire it | one gesture, two meanings | double tap follows, holding still 1.3 s retires |
+| double tap a probe: follow it, and also retire it | one gesture, two meanings | double tap follows; retiring is a button of its own (below) |
 | a pull starts on the probe; a tap shows its road for 6 s | played on a phone: hard to pick, hard to control. Small moving targets, a thumb over what it steers, and a picture stretched past the visible screen (100vh) | picking lasts; a pull anywhere steers what is picked; the probe nearest the finger always wins, from further off and allowing for a late thumb (a row of probes along the bottom was tried and taken out: touching the probe itself has to work); the canvas is the visible size |
 
-Not built: comet clusters (rocks regrow instead), shepherding asteroids, the fly-then-lock hybrid.
+Not built: shepherding asteroids, the fly-then-lock hybrid.
 
 A comfort for tuning by hand: aiming pays about double (112 worth in 5 min against about 65 for a random throw).
 
-Frame rate (`RATE=4 node scripts/fps.mjs "http://localhost:5173/?x=…"`, 390×844 at 2×, CPU slowed 4×): 60 fps, p95 at
-most 16.8 ms, with 10 probes and the finger moving, and thrusting beside Dune. A real phone is not measured.
+### Selection and control, second pass
+
+Played on a phone, picking and steering were still unclear. What was wrong, and what it is now:
+
+| Found | Now |
+| --- | --- |
+| the ring that showed a pick closed and vanished in half a second; after that all probes were the same dot | the picked probe keeps a turning reticle (with a tick ahead and a shorter one behind, its skim reach, and its nudge fuel), and everything else dims to 40% |
+| all probes looked alike | five colours in turn, on the dart's edge, its halo, its wake, its reticle and the pill; heavy probes gold |
+| launching from Tide left an old probe picked, so the next drag nudged it | a hand on Tide lets go of the picked probe |
+| with something picked, every drag on empty space steered it, even long after | a pick lapses by itself: 4 s after a nudge, 12 s untouched. Steering from anywhere stays, for as long as the reticle shows |
+| the pull's band was drawn at the probe, away from the thumb, with nothing showing which way the push went | the band is under the thumb (a ring where the pull began), and an arrow at the probe shows the push, longer the harder |
+| a thumb resting on a probe for 1.3 s retired it | a finger on a probe only ever picks it. A pill at the bottom while one is picked: ✕ lets go, the red button held half a second retires |
+
+### The look, second pass
+
+Still baked sprites and plain strokes, no shadowBlur: threads of light from a probe to each rock it is skimming
+and to Tide while it hands over; probes as darts with wakes that warm from their own colour to gold as the hold
+fills; light running down the previewed road at the probe's own pace, and a ghost of Tide at each pass home; a
+nebula wash behind the stars; dust rings (one picture each) under faceted, turning rocks that glint; a tilted
+ring round Atlas; a lens round Dune and Atlas that shimmers when a probe whips through.
+
+### What unfolds
+
+Minute ten was minute one with more probes. Added, all as rules that replay (tests in `test/cycler.test.ts`):
+comets (a closed-form parabola each, so a preview sees one coming), attunement after three untouched loads
+home, a slingshot's 15 s of doubled skimming, and four stages by what Tide has banked (a wider aura, a relay
+at Dune's L4, heavy probes, a relay among Atlas's trojans). The numbers (`CYCLER.stages`, comet ore and
+grade, the relay radius, the heavy probe's hold and reach) are first guesses and not yet tuned by play.
+
+Frame rate (`RATE=4 node scripts/fps.mjs`, 390×844 at 2×, CPU slowed 4×): 60 fps, p95 at most 16.8 ms, with 10
+probes, watching and with the finger moving. A real phone is not measured.
+
 
 ## Performance
 
@@ -146,5 +178,6 @@ Fill in under each as played.
    the fleet fun once there are ten robots? Too fast, too slow?
 7. **cycler**: the five questions in its spec, §6. Also: is a weightless Tide missed? Is the pull the right way round
    (`slingshotDrag`)?
-8. **breathe**: the five in its spec, §6. Also: joystick or osmos? Is 14 too strong for a short push? Does the camera
-   moving by itself help or get in the way?
+8. **cycler, second pass**: can you always tell which probe is in hand? Is 4 s after a nudge the right time for a
+   pick to lapse, or does it drop while you are still deciding? Is the retire button found without being told?
+   Do comets come too often, and can you actually catch one? Do the stages come at a good pace?

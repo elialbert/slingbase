@@ -1,7 +1,7 @@
-// What the two toys (cycler.ts, breathe.ts) share: planets on circular rails round a pinned star, things that
-// ride the same kind of closed-form track without being engine bodies (rocks, motes), and a small session.
+// What cycler (cycler.ts) stands on: planets on circular rails round a pinned star, things that ride the same
+// kind of closed-form track without being engine bodies (rocks, relays), and a small session.
 //
-// The toys don't use game/session.ts: that one is tied to the logistics rules (docking, lanes, courses). The
+// It doesn't use game/session.ts: that one is tied to the logistics rules (docking, lanes, courses). The
 // contract is the same: every input goes through the engine or a logged action, at a step, so a run replays
 // bit for bit from any checkpoint.
 
