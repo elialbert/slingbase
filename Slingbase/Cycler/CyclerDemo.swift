@@ -13,6 +13,7 @@ import UIKit
 /// - `-SBAim "60,-40"`: a finger pulled back from Tide by this much, points, y up, and held.
 ///   (A value that starts with a minus needs a space before it: `" -60,50"`.)
 /// - `-SBFling YES`: that finger lets go once its road is up.
+/// - `-SBFlingAt 5`: or once it is up and this many real seconds have been played.
 /// - `-SBWiggle YES`: or keeps moving, so roads are worked out all the time.
 /// - `-SBPick 2`: a finger taps this probe (1 is the oldest), and again whenever the pick lapses.
 /// - `-SBNudge "60,-40"`: then pulls by this much and holds; from the probe, or with
@@ -165,7 +166,8 @@ struct CyclerDemo {
         }
         if defaults.bool(forKey: "SBWiggle") {
             fingers.move(Self.finger, to: start + pull + Vec2(12 * sin(scene.game.time * 3), 12 * cos(scene.game.time * 2)))
-        } else if defaults.bool(forKey: "SBFling"), scene.game.aim?.shown != nil, scene.game.time > 1.5 {
+        } else if defaults.bool(forKey: "SBFling") || defaults.double(forKey: "SBFlingAt") > 0, scene.game.aim?.shown != nil,
+                  scene.game.time > max(1.5, defaults.double(forKey: "SBFlingAt")) {
             fingers.up(Self.finger, at: start + pull, time: scene.game.time)
             self.pull = nil
         }
