@@ -281,9 +281,11 @@ final class CyclerSaveTests {
 
     // MARK: Costs
 
-    /// Logs timing only; never gates.
+    /// Everything built: nine probes, two relays and a gate. Logs timing only; never gates.
     @Test func whatTheMainThreadPays() throws {
-        var p = CyclerPlayer.staged()
+        let built = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/v1-built.sav").standardizedFileURL
+        var p = CyclerPlayer(scene: CyclerScene(try CyclerSave(data: Data(contentsOf: built))))
+        #expect(p.game.state.probes.count == 9 && p.game.state.stations.count == 3)
         p.frames(60)
         let keeper = keep(p), clock = ContinuousClock()
         p.scene.keeper = nil
