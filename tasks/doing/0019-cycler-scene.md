@@ -1,7 +1,7 @@
 ---
 id: 0019
 title: Cycler on screen: the system, launching from Tide, probes at work
-owner:
+owner: claude-opus (coordinator t18f)
 depends-on: 0018
 model: opus
 branch: task/0019-cycler-scene
