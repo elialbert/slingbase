@@ -11,14 +11,14 @@ import UIKit
 /// - a seed's: itself, its fuel; unfold (dim where it can't settle); call home.
 /// - a station's: what a relay has sent home, or which way a gate pushes; fold up.
 /// - Tide's: what it takes in a minute, over how near that is to all its
-///   light; a chip for each thing it can fling, the chosen one lit.
+///   light; a chip for each thing it can fling, the chosen one lit; start over.
 @MainActor
 final class CyclerPillView {
     let node = SKNode()
     private let edge: SKSpriteNode
     private let probe: ProbeFace, seed: SeedFace, relay: RelayFace, gate: GateFace, tide: TideFace
     private let letGo: SKSpriteNode
-    private let retire: HoldButton, foldUp: HoldButton, unfold: UnfoldButton
+    private let retire: HoldButton, foldUp: HoldButton, startOver: HoldButton, unfold: UnfoldButton
     private let dart: Chip, relaySeed: Chip, gateSeed: Chip
     private let hues = Glow.allCases.map(\.color)
 
@@ -82,6 +82,21 @@ final class CyclerPillView {
             g.addLines(between: [CGPoint(x: x + 5, y: y + 1.5), CGPoint(x: x, y: y), CGPoint(x: x + 1, y: y + 5.5)])
             g.strokePath()
         }
+        // A star, and a way round it back to the beginning. The quietest there is: nobody is to be drawn to it.
+        startOver = HoldButton(disc: .rgb(150, 176, 214), ring: .rgb(170, 194, 230)) { g in
+            let pale = SKColor.rgb(170, 194, 230, 0.8).cgColor
+            g.setFillColor(pale)
+            g.fillEllipse(in: CGRect(x: -2.4, y: -2.4, width: 4.8, height: 4.8))
+            g.setStrokeColor(pale)
+            g.setLineWidth(1.6)
+            g.setLineCap(.round)
+            g.setLineJoin(.round)
+            g.addArc(center: .zero, radius: 9, startAngle: -1.1, endAngle: -2.2, clockwise: false)
+            g.strokePath()
+            let x = 9 * cos(-2.2), y = 9 * sin(-2.2)
+            g.addLines(between: [CGPoint(x: x - 4.6, y: y + 0.6), CGPoint(x: x + 0.4, y: y - 0.2), CGPoint(x: x + 0.2, y: y + 5)])
+            g.strokePath()
+        }
         unfold = UnfoldButton()
         let pale = SKColor.rgb(190, 236, 255), gold = SKColor.rgb(255, 208, 120), cyan = SKColor.rgb(125, 243, 255)
         dart = Chip([(pale, { PillPaint.chipDart($0, heavy: false, pale) }), (gold, { PillPaint.chipDart($0, heavy: true, gold) })])
@@ -100,7 +115,7 @@ final class CyclerPillView {
             g.strokePath()
         })])
         for child in [back, edge, letGo, probe.node, seed.node, relay.node, gate.node, tide.node,
-                      retire.node, foldUp.node, unfold.node, dart.node, relaySeed.node, gateSeed.node] { node.addChild(child) }
+                      retire.node, foldUp.node, startOver.node, unfold.node, dart.node, relaySeed.node, gateSeed.node] { node.addChild(child) }
         node.zPosition = z
         node.isHidden = true
     }
@@ -118,13 +133,13 @@ final class CyclerPillView {
 
         let sway = pill.shake * 4 * sin(f.time * 55)
         func x(_ button: CyclerPill.Button) -> Double? { pill.offset(of: button).map { $0 + (pill.refused == button ? sway : 0) } }
-        func held(_ button: CyclerPill.Button) -> Double { pill.down == button ? pill.held : 0 }
         letGo.position.x = x(.letGo) ?? 0
         letGo.alpha = pill.down == .letGo ? 1 : 0.85
-        retire.draw(at: x(.retire), held: held(.retire))
-        foldUp.draw(at: x(.foldUp), held: held(.foldUp))
+        retire.draw(at: x(.retire), held: pill.held(.retire))
+        foldUp.draw(at: x(.foldUp), held: pill.held(.foldUp))
+        startOver.draw(at: x(.startOver), held: pill.held(.startOver))
         if let probe = pill.thing?.probe.flatMap(f.game.state.probe), let kind = probe.seed {
-            unfold.draw(at: x(.unfold), kind, can: f.build?.track != nil, held: held(.unfold), time: f.time)
+            unfold.draw(at: x(.unfold), kind, can: f.build?.track != nil, held: pill.held(.unfold), time: f.time)
         } else { unfold.draw(at: x(.unfold), nil, can: false, held: 0, time: f.time) }
         guard pill.thing == .tide else {
             for chip in [dart, relaySeed, gateSeed] { chip.hide() }

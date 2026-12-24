@@ -147,7 +147,7 @@ final class CyclerProbes {
             thread(from: f.view.screen(rocks[k]), to: at, .grade(s.rocks[k].grade), min(1, 0.3 + 1.3 * (1 - d / reach)) * lit,
                    phase: Double(k) * 1.7, weight: 1, f.time, glows, lines)
         }
-        if let comet = Comet.present(at: f.now * dt, config: c), probe.takes(grade: comet.grade, c) {
+        if let comet = Comet.present(at: f.now * dt, config: c, system: s.system), probe.takes(grade: comet.grade, c) {
             let wide = reach * Cycler.cometReach
             for j in 0..<Cycler.cometMotes where s.comet.number != comet.number || s.comet.ore[j] > 0 {
                 let mote = comet.position(at: f.now * dt - Double(j) * Cycler.cometLag), d = (mote - place).length
@@ -158,7 +158,7 @@ final class CyclerProbes {
         }
         // Handing over: a thicker gold thread, running the other way.
         guard probe.cargo > 0 else { return }
-        let tide = Cycler.planets[0].position(atStep: f.now)
+        let tide = f.game.system.home.position(atStep: f.now)
         var haven: Vec2?
         if (tide - place).length < s.aura {
             if (f.now - Double(probe.born)) * dt > Cycler.launchGrace { haven = tide }

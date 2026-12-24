@@ -58,8 +58,8 @@ final class CyclerBuildView {
     private let hues = Glow.allCases.map(\.color)
     private static let most = 240
 
-    init(_ textures: CyclerTextures, z: Double) {
-        rings = LagrangePoint.all.map { _ in CircleNode(.white, width: 1.4, z: z) }
+    init(_ system: CyclerSystem, _ textures: CyclerTextures, z: Double) {
+        rings = system.lagrangeTracks.map { _ in CircleNode(.white, width: 1.4, z: z) }
         marks = MarkPool(rings.count, textures, z: z)
         // (the track is a new one every step: pieces of line cost less than a new shape)
         dashes = LinePool(Self.most, textures, z: z)
@@ -82,7 +82,7 @@ final class CyclerBuildView {
         let glow = build.kind == .gate ? Glow.cyan : .gold, hue = hues[glow.rawValue], R = f.game.state.config.snapRadius * f.view.scale
         marks.begin()
         glows.begin()
-        for (ring, l) in zip(rings, LagrangePoint.all) {
+        for (ring, l) in zip(rings, f.game.system.lagrangeTracks) {
             let at = f.view.screen(l.orbit.position(atStep: f.now, dt: Cycler.engine.dt)), on = build.track?.snap == l.point
             guard f.shows(at, margin: R) else {
                 ring.hide()
@@ -267,7 +267,7 @@ final class CyclerStations {
         look.dashes.show(at, radius: R * 0.8, .dashes(3, 9), alpha: 0.25, turn: (f.time * 12 / (R * 0.8)).truncatingRemainder(dividingBy: 2 * .pi))
         if beam > 0.01 {
             // The long throw home: an arc bowed away from the star, with light running down it.
-            let tide = Cycler.planets[0].position(atStep: f.now), middle = (place + tide) * 0.5
+            let tide = f.game.system.home.position(atStep: f.now), middle = (place + tide) * 0.5
             let bend = f.view.screen(middle + middle * (0.3 * (tide - place).length / max(1, middle.length))), home = f.view.screen(tide)
             func point(_ t: Double) -> Vec2 { at * ((1 - t) * (1 - t)) + bend * (2 * (1 - t) * t) + home * (t * t) }
             var from = at

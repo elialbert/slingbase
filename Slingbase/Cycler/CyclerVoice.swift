@@ -19,6 +19,10 @@ final class CyclerVoice {
     private var probes: [(id: BodyID, element: LiveElement)] = []
     private var stations: [(id: StationID, element: LiveElement)] = []
     private var picked: CyclerThing?, isListed = false
+    /// The game's end has been asked for once, and is waiting to be asked for again, from and until then.
+    private var asked: ClosedRange<ContinuousClock.Instant>?
+    /// The time that goes on whatever the game's does, and while the phone sleeps. Tests have their own.
+    var now: () -> ContinuousClock.Instant = { .now }
 
     init(_ scene: CyclerScene, in view: SKView) {
         self.scene = scene
@@ -26,7 +30,7 @@ final class CyclerVoice {
         tide = LiveElement(in: view)
         whole = LiveElement(in: view)
 
-        tide.accessibilityLabel = "Tide"
+        tide.accessibilityLabel = scene.game.system.home.name
         tide.accessibilityHint = "Home. Picks it, to see and choose what it flings. Then double-tap and hold, pull back and let go to fling that the other way."
         tide.traits = { [weak scene] in scene?.game.picked?.thing == .tide ? [.button, .selected] : .button }
         tide.value = { [weak scene] in
@@ -42,7 +46,7 @@ final class CyclerVoice {
         tide.frame = { [weak self] in self?.box(round: self?.scene?.screenPoint(of: Cycler.tide), CyclerTouch.on * 0.7) ?? .null }
 
         whole.accessibilityLabel = "Cycler"
-        whole.accessibilityHint = "A star, three planets and belts of ore. Probes flung from Tide skim the belts and bring the ore home. "
+        whole.accessibilityHint = "A star, \(Self.count(scene.game.system.planets.count)) planets and belts of ore. Probes flung from Tide skim the belts and bring the ore home. "
             + "Drag to look around, pinch to zoom, double-tap a planet or a probe to follow it."
         whole.value = { [weak scene] in
             guard let n = scene?.game.state.probes.count else { return nil }
@@ -66,6 +70,7 @@ final class CyclerVoice {
         guard !isListed || thing != picked || now != listed || !state.probes.elementsEqual(probes, by: { $0.id == $1.id })
             || !state.stations.elementsEqual(stations, by: { $0.id == $1.id }) else { return }
         isListed = true
+        if thing != picked { asked = nil }
         picked = thing
         listed = now
         probes = state.probes.map { probe in (probe.id, probes.first { $0.id == probe.id }?.element ?? element(for: probe, in: view)) }
@@ -108,7 +113,7 @@ final class CyclerVoice {
             element.value = { [weak scene] in
                 guard let game = scene?.game, let id = game.picked?.probe else { return nil }
                 guard let track = game.track(for: id) else { return "Can't settle here" }
-                guard let snap = track.snap, let planet = Cycler.planets.first(where: { $0.id == snap.planet }) else { return "Can settle here" }
+                guard let snap = track.snap, let planet = game.system.planet(snap.planet) else { return "Can settle here" }
                 return "Settles \(snap.side == .ahead ? "ahead of" : "behind") \(planet.name)"
             }
         case .foldUp:
@@ -128,9 +133,45 @@ final class CyclerVoice {
                 : "Tide flings it next. Unfolded, it is a station that takes ore and recharges probes, far from home."
             element.value = { [weak scene] in scene.map { "\(max(0, $0.game.seedsReady(kind))) at home" } }
             element.traits = { [weak scene] in scene?.game.chosen == kind ? [.button, .selected] : .button }
+        case .startOver:
+            element.accessibilityLabel = "Start over"
+            element.accessibilityHint = "Hold to end this game and begin in a new system"
+            // (the one button here that asks first: by touch, the long hold does)
+            element.value = { [weak self] in self?.isAsked == true ? Self.question : nil }
+            element.activate = { [weak self] in self?.askToStartOver() }
         }
         return element
     }
+
+    static let question = "Double-tap again to end this game"
+    /// How long the question stands, and how soon it can be answered, s.
+    private static let askedFor = Duration.seconds(10), atOnce = Duration.seconds(0.4)
+
+    private var isAsked: Bool {
+        guard let asked else { return false }
+        return now() <= asked.upperBound
+    }
+
+    /// The app has left the screen, or the like: what was asked before that is forgotten.
+    func interrupt() { asked = nil }
+
+    private func askToStartOver() {
+        guard let scene else { return }
+        scene.onTouch?()
+        let time = now()
+        if isAsked {
+            guard let asked, time >= asked.lowerBound else { return }
+            self.asked = nil
+            scene.act(.startOver)
+        } else {
+            asked = time.advanced(by: Self.atOnce)...time.advanced(by: Self.askedFor)
+            scene.game.keepPick()
+            scene.onWindDown?()
+            UIAccessibility.post(notification: .announcement, argument: Self.question)
+        }
+    }
+
+    private static func count(_ n: Int) -> String { [2: "two", 3: "three", 4: "four", 5: "five"][n] ?? "\(n)" }
 
     private static func name(_ station: Station, among all: [Station]) -> String {
         let alike = all.filter { $0.kind == station.kind }, name = station.kind == .gate ? "Sling gate" : "Relay station"

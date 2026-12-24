@@ -45,8 +45,12 @@ final class CyclerFeedback {
         self.sound = sound
     }
 
+    /// From now on it is `scene` that is heard, and nothing is left of one before it.
     func attach(to scene: CyclerScene) {
         game = scene.game
+        sound.beginAgain()
+        (locked, empty, pick, pressing) = (false, 0, nil, false)
+        (aim, road, beads) = (nil, nil, 0)
         scene.onEvent = { [weak self] in self?.happened($0) }
         scene.onHand = { [weak self] in self?.play($0) }
         scene.onTouch = { [weak self] in self?.touched() }

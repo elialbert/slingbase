@@ -6,15 +6,17 @@ import SlingCore
 /// **Never change what is in the JSON**: not a name, not a type, not a field
 /// more or less. Files in this form are on phones. The structs below are the
 /// form; they are written out in full, apart from the live types, so that a
-/// change of those can't change it. When the live types change, what changes
-/// here is only `save()`, which makes them from this; and once there is a
-/// version 2, `init(_:)` can go, but reading stays.
+/// change of those can't change it. No build writes it any more; what it says is
+/// brought up to version 2 (`upgraded`), and that makes the live types.
 ///
-/// A version 1 game is one in the classic system: the star and the three
-/// planets of `Cycler.planets`. There is no seed or system section, because
-/// there was nothing to say; a later version that has one takes a game
-/// without it to be classic.
-struct SaveV1: Codable {
+/// A version 1 game is one in the classic system (`CyclerSystem.classic`):
+/// there is no section about it, because there was nothing to say.
+///
+/// Version 2 is made of many of these same types. Those have the ways from and
+/// to the live types below; those that changed have theirs in SaveV2.swift.
+struct SaveV1: SaveForm {
+    static let version = 1
+
     struct Vec: Codable {
         var x, y: SaveBits
         init(_ v: Vec2) { (x, y) = (SaveBits(v.x), SaveBits(v.y)) }
@@ -183,34 +185,11 @@ struct SaveV1: Codable {
     var rules: Rules
     var asked: [Action]
     var app: App
-
-    // MARK: JSON
-
-    func json() throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(self)
-    }
-
-    static func read(_ body: Data) throws(CyclerSaveError) -> SaveV1 {
-        do {
-            let form = try JSONDecoder().decode(SaveV1.self, from: body)
-            // Is all of it there again? Compared as values, not as text, which is the library's affair.
-            let was = try JSONSerialization.jsonObject(with: body) as? NSDictionary
-            let now = try JSONSerialization.jsonObject(with: form.json()) as? NSDictionary
-            guard let was, was == now else { throw CyclerSaveError.invalid("there is something in it that version 1 doesn't have") }
-            return form
-        } catch let error as CyclerSaveError {
-            throw error
-        } catch {
-            throw .invalid("\(error)")
-        }
-    }
 }
 
 // MARK: - From the live types
 
-private extension SeedKind {
+extension SeedKind {
     var saved: String {
         switch self {
         case .relay: "relay"
@@ -219,7 +198,7 @@ private extension SeedKind {
     }
 }
 
-private extension Load {
+extension Load {
     var saved: String {
         switch self {
         case .light: "light"
@@ -229,20 +208,7 @@ private extension Load {
     }
 }
 
-extension SaveV1 {
-    init(_ save: CyclerSave) {
-        let session = save.session, w = session.world, s = session.state
-        world = World(w)
-        config = Settings(s.config)
-        rules = Rules(s)
-        asked = session.pending.map(Action.init)
-        let table = save.table
-        app = App(home: table.home.map(View.init), followed: table.followed.map(View.init),
-                  chosenSeed: table.chosen?.saved, prefersLight: table.prefersLight)
-    }
-}
-
-private extension SaveV1.World {
+extension SaveV1.World {
     init(_ w: SlingCore.World) {
         step = w.step
         let c = w.config
@@ -260,7 +226,7 @@ private extension SaveV1.World {
     }
 }
 
-private extension SaveV1.Push {
+extension SaveV1.Push {
     init(_ i: Impulse) {
         ship = i.shipID.rawValue
         deltaV = .init(i.deltaV)
@@ -269,7 +235,7 @@ private extension SaveV1.Push {
     }
 }
 
-private extension SaveV1.Settings {
+extension SaveV1.Settings {
     init(_ c: CyclerConfig) {
         func n(_ value: Double) -> SaveBits { SaveBits(value) }
         self.init(
@@ -287,43 +253,30 @@ private extension SaveV1.Settings {
     }
 }
 
-private extension SaveV1.Rules {
-    init(_ s: CyclerState) {
-        rocks = s.rocks.map { r in
-            .init(trackRadius: SaveBits(r.track.radius), angularSpeed: SaveBits(r.track.angularSpeed), phase: SaveBits(r.track.phase),
+extension SaveV1.Rock {
+    init(_ r: Rock) {
+        self.init(trackRadius: SaveBits(r.track.radius), angularSpeed: SaveBits(r.track.angularSpeed), phase: SaveBits(r.track.phase),
                   radius: SaveBits(r.radius), grade: SaveBits(r.grade), cap: SaveBits(r.cap), ore: SaveBits(r.ore), touched: r.touched)
-        }
-        probes = s.probes.map { p in
-            func pass(_ pass: Probe.Pass) -> SaveV1.Pass { .init(distance: SaveBits(pass.distance), counted: pass.counted) }
-            return .init(id: p.id.rawValue, born: p.born, heavy: p.heavy, seed: p.seed?.saved,
-                         cargo: SaveBits(p.cargo), worth: SaveBits(p.worth), fuel: SaveBits(p.fuel), streak: p.streak, gave: SaveBits(p.gave),
-                         overdriveEnd: p.overdriveEnd, brought: SaveBits(p.brought), dunePass: pass(p.dunePass), atlasPass: pass(p.atlasPass),
-                         insideGates: (0..<8).filter { p.insideGates.bits & (1 << $0) != 0 })
-        }
-        slots = s.slots
-        cooling = s.cooling
-        nextID = s.nextID.rawValue
-        (banked, goal, total) = (SaveBits(s.banked), SaveBits(s.goal), SaveBits(s.total))
-        stage = s.stage
-        cometNumber = s.comet.number
-        cometOre = s.comet.ore.map(SaveBits.init)
-        stations = s.stations.map { t in
-            let o = t.orbit
-            return .init(slot: t.id.slot, kind: t.kind.saved,
-                         orbit: .init(semiMajorAxis: SaveBits(o.semiMajorAxis), eccentricity: SaveBits(o.eccentricity),
-                                      periapsisAngle: SaveBits(o.periapsisAngle), meanMotion: SaveBits(o.meanMotion),
-                                      meanAnomalyAtStart: SaveBits(o.meanAnomalyAtStart)),
-                         born: t.born, snap: t.snap.map { .init(planet: $0.planet.rawValue, ahead: $0.side == .ahead) },
-                         turn: SaveBits(t.turn), relayed: SaveBits(t.relayed))
-        }
-        returningSeeds = s.returningSeeds.map { .init(kind: $0.kind.saved, until: $0.until) }
-        flowSecond = s.flow.second
-        flowBuckets = s.flow.buckets.map(SaveBits.init)
-        (flowRate, flowPeak) = (SaveBits(s.flow.rate), SaveBits(s.flow.peak))
     }
 }
 
-private extension SaveV1.Action {
+extension SaveV1.Pass {
+    init(_ pass: Probe.Pass) { self.init(distance: SaveBits(pass.distance), counted: pass.counted) }
+}
+
+extension SaveV1.Station {
+    init(_ t: Station) {
+        let o = t.orbit
+        self.init(slot: t.id.slot, kind: t.kind.saved,
+                  orbit: .init(semiMajorAxis: SaveBits(o.semiMajorAxis), eccentricity: SaveBits(o.eccentricity),
+                               periapsisAngle: SaveBits(o.periapsisAngle), meanMotion: SaveBits(o.meanMotion),
+                               meanAnomalyAtStart: SaveBits(o.meanAnomalyAtStart)),
+                  born: t.born, snap: t.snap.map { .init(planet: $0.planet.rawValue, ahead: $0.side == .ahead) },
+                  turn: SaveBits(t.turn), relayed: SaveBits(t.relayed))
+    }
+}
+
+extension SaveV1.Action {
     init(_ entry: CyclerSession.LogEntry) {
         step = entry.step
         switch entry.action {
@@ -341,8 +294,27 @@ private extension SaveV1.Action {
     }
 }
 
-private extension SaveV1.View {
+extension SaveV1.View {
     init(_ v: CyclerSave.View) { self.init(frame: v.frame.rawValue, center: .init(v.center), scale: SaveBits(v.scale)) }
+}
+
+// MARK: - To version 2
+
+extension SaveV1 {
+    /// The same game, in the classic system.
+    var upgraded: SaveV2 {
+        // The slingers a probe passes were two, by name.
+        let probes = rules.probes.map { p in
+            SaveV2.Probe(id: p.id, born: p.born, heavy: p.heavy, seed: p.seed, cargo: p.cargo, worth: p.worth, fuel: p.fuel, streak: p.streak,
+                         gave: p.gave, overdriveEnd: p.overdriveEnd, brought: p.brought, passes: [p.dunePass, p.atlasPass], insideGates: p.insideGates)
+        }
+        let r = rules
+        return SaveV2(system: .init(.classic), world: world, config: config,
+                      rules: .init(rocks: r.rocks, probes: probes, slots: r.slots, cooling: r.cooling, nextID: r.nextID, banked: r.banked, goal: r.goal,
+                                   total: r.total, stage: r.stage, cometNumber: r.cometNumber, cometOre: r.cometOre, stations: r.stations,
+                                   returningSeeds: r.returningSeeds, flowSecond: r.flowSecond, flowBuckets: r.flowBuckets, flowRate: r.flowRate, flowPeak: r.flowPeak),
+                      asked: asked, app: app)
+    }
 }
 
 // MARK: - To the live types
@@ -353,7 +325,7 @@ private extension SaveV1.View {
 /// it, multiplied and divided as the rules and the picture do, comes to
 /// infinity or nothing over nothing, that a loop goes by it for long, or that it is too big
 /// for an `Int`. (`everyFieldSpoiled…`, here and in the app's tests, tries them all.)
-private enum Sound {
+enum Sound {
     /// Whole numbers (steps, ids, counts) up to here can be added to and turned
     /// into a `Double` without a second thought: two million years of steps.
     static let most = 1 << 53
@@ -410,35 +382,8 @@ private enum Sound {
     }
 }
 
-extension SaveV1 {
-    func save() throws(CyclerSaveError) -> CyclerSave {
-        let world = try self.world.live(), state = try rules.live(config: config.live())
-        // The rules look a probe's body up, and a body's probe: they come and go together.
-        let ships = world.bodies.filter(\.isShip).map(\.id.rawValue), probes = state.probes.map(\.id.rawValue)
-        try Sound.check(ships.sorted() == probes.sorted() && Set(probes).count == probes.count, "probes \(probes) and ships \(ships)")
-        try Sound.check(state.flow.second <= world.step, "flow at second \(state.flow.second)")
-        var log: [CyclerSession.LogEntry] = []
-        // (each is a pull or a tap within the last fraction of a second)
-        try Sound.few(asked, "things asked for", atMost: 4096)
-        for action in asked {
-            let entry = try action.live()
-            try Sound.check(entry.step >= log.last?.step ?? world.step, "something asked for out of order")
-            log.append(entry)
-        }
-        func view(_ v: View?) -> CyclerSave.View? {
-            guard let v else { return nil }
-            let view = CyclerSave.View(frame: BodyID(v.frame), center: Vec2(v.center.x.value, v.center.y.value), scale: v.scale.value)
-            // (a bad view is no reason to lose the game)
-            return view.isSound ? view : nil
-        }
-        return CyclerSave(session: CyclerSession(world: world, state: state, log: log),
-                          table: .init(home: view(app.home), followed: view(app.followed), chosen: try Sound.seed(ifAny: app.chosenSeed),
-                                       prefersLight: app.prefersLight))
-    }
-}
-
-private extension SaveV1.World {
-    func live() throws(CyclerSaveError) -> SlingCore.World {
+extension SaveV1.World {
+    func live(in system: CyclerSystem) throws(CyclerSaveError) -> SlingCore.World {
         let config = Config(gravitationalConstant: try Sound.real(engine.gravitationalConstant, "gravity", in: 0...1e3),
                             dt: try Sound.real(engine.dt, "dt", in: 1e-4...0.1),
                             softening: try Sound.real(engine.softening, "softening", in: 0...1e3),
@@ -462,7 +407,7 @@ private extension SaveV1.World {
             }
         }
         let ids = bodies.map(\.id)
-        try Sound.check(ids == [Cycler.star] + Cycler.planets.map(\.id) && bodies[0].pinned && bodies.dropFirst().allSatisfy { $0.rail != nil },
+        try Sound.check(ids == [Cycler.star] + system.planets.map(\.id) && bodies[0].pinned && bodies.dropFirst().allSatisfy { $0.rail != nil },
                         "not the star and its planets: \(ids)")
         for s in ships {
             _ = try Sound.whole(s.id, "ship", from: Cycler.firstProbe)
@@ -482,7 +427,7 @@ private extension SaveV1.World {
     }
 }
 
-private extension SaveV1.Push {
+extension SaveV1.Push {
     func thrust() throws(CyclerSaveError) -> Impulse.Thrust {
         guard let acceleration else { return .instant }
         return .finite(acceleration: try Sound.real(acceleration, "thrust", in: 1e-3...1e6))
@@ -494,7 +439,7 @@ private extension SaveV1.Push {
     }
 }
 
-private extension SaveV1.Settings {
+extension SaveV1.Settings {
     func live() throws(CyclerSaveError) -> CyclerConfig {
         func n(_ value: SaveBits, _ what: String, in range: ClosedRange<Double>) throws(CyclerSaveError) -> Double { try Sound.real(value, what, in: range) }
         // What is divided by, and what a circle is drawn at, is not nothing; and no
@@ -551,85 +496,25 @@ private extension SaveV1.Settings {
     }
 }
 
-private extension SaveV1.Rules {
-    func live(config: CyclerConfig) throws(CyclerSaveError) -> CyclerState {
-        func n(_ value: SaveBits, _ what: String) throws(CyclerSaveError) -> Double { try Sound.real(value, what) }
-        var s = CyclerState(config: config)
-
-        // (the app draws each of these stones)
-        try Sound.check(rocks.count == CyclerCore.Rock.field.count, "\(rocks.count) rocks")
-        s.rocks = []
-        for r in rocks {
-            s.rocks.append(CyclerCore.Rock(
-                track: Track(radius: try Sound.real(r.trackRadius, "a rock's track", in: 1e-3...1e4),
-                             angularSpeed: try Sound.real(r.angularSpeed, "a rock's pace", within: 1e3),
-                             phase: try Sound.real(r.phase, "a rock's phase", within: 1e9)),
-                radius: try Sound.real(r.radius, "a rock's radius", in: 0...100), grade: try Sound.real(r.grade, "a rock's grade", in: 0...1e3),
-                cap: try Sound.real(r.cap, "a rock's cap", in: 1e-3...1e6), ore: try Sound.real(r.ore, "a rock's ore", in: 0...1e6),
-                touched: try Sound.whole(r.touched, "a rock touched at")))
-        }
-
-        for p in probes { s.probes.append(try p.live(config: config)) }
-        try Sound.check((0...100).contains(slots), "\(slots) slots")
-        s.slots = slots
-        try Sound.few(cooling, "slots cooling", atMost: 1000)
-        for step in cooling { s.cooling.append(try Sound.whole(step, "a slot cooling until")) }
-        s.nextID = BodyID(try Sound.whole(nextID, "next probe", from: Cycler.firstProbe))
-        try Sound.check(probes.allSatisfy { $0.id < nextID }, "next probe \(nextID)")
-
-        s.banked = try n(banked, "banked")
-        s.goal = try n(goal, "goal")
-        // (what is banked is paid out a goal at a time)
-        try Sound.check(s.goal == 0 || s.goal >= 1e-6, "goal \(s.goal)")
-        s.total = try n(total, "total")
-        try Sound.check((0...Cycler.stages.count).contains(stage), "stage \(stage)")
-        s.stage = stage
-
-        try Sound.check(cometNumber < 0 ? cometOre.isEmpty : cometOre.count == Cycler.cometMotes, "\(cometOre.count) motes")
-        var ore: [Double] = []
-        for mote in cometOre { ore.append(try Sound.real(mote, "a mote's ore", in: 0...1e6)) }
-        s.comet = .init(number: try Sound.whole(cometNumber, "comet", from: -1), ore: ore)
-
-        for t in stations { s.stations.append(try t.live()) }
-        try Sound.check(Set(stations.map(\.slot)).count == stations.count, "two stations in one slot")
-        try Sound.few(returningSeeds, "seeds on their way back", atMost: 1000)
-        for seed in returningSeeds {
-            s.returningSeeds.append(.init(kind: try Sound.seed(seed.kind), until: try Sound.whole(seed.until, "a seed back at")))
-        }
-
-        try Sound.check(flowBuckets.count == Cycler.flowWindow, "\(flowBuckets.count) seconds of flow")
-        var buckets: [Double] = []
-        for bucket in flowBuckets { buckets.append(try n(bucket, "a second of flow")) }
-        s.flow = .init(second: try Sound.whole(flowSecond, "flow at second", from: 0), buckets: buckets, rate: try n(flowRate, "flow"), peak: try n(flowPeak, "peak flow"))
-        return s
+extension SaveV1.Rock {
+    func live() throws(CyclerSaveError) -> Rock {
+        Rock(track: Track(radius: try Sound.real(trackRadius, "a rock's track", in: 1e-3...1e4),
+                          angularSpeed: try Sound.real(angularSpeed, "a rock's pace", within: 1e3),
+                          phase: try Sound.real(phase, "a rock's phase", within: 1e9)),
+             radius: try Sound.real(radius, "a rock's radius", in: 0...100), grade: try Sound.real(grade, "a rock's grade", in: 0...1e3),
+             cap: try Sound.real(cap, "a rock's cap", in: 1e-3...1e6), ore: try Sound.real(ore, "a rock's ore", in: 0...1e6),
+             touched: try Sound.whole(touched, "a rock touched at"))
     }
 }
 
-private extension SaveV1.Probe {
-    func live(config: CyclerConfig) throws(CyclerSaveError) -> Probe {
-        func n(_ value: SaveBits, _ what: String) throws(CyclerSaveError) -> Double { try Sound.real(value, "\(what) of probe \(id)") }
-        func pass(_ saved: SaveV1.Pass) throws(CyclerSaveError) -> Probe.Pass {
-            try Sound.check(saved.distance.value >= 0, "a pass at \(saved.distance.value)")
-            return .init(distance: saved.distance.value, counted: saved.counted)
-        }
-        let kind = try Sound.seed(ifAny: seed)
-        try Sound.check(!heavy || kind == nil, "a heavy seed")
-        var p = Probe(id: BodyID(id), born: try Sound.whole(born, "launched at"), load: kind.map { .seed($0) } ?? (heavy ? .heavy : .light), config: config)
-        p.cargo = try Sound.real(cargo, "cargo of probe \(id)", in: 0...1e9)
-        p.worth = try n(worth, "worth")
-        p.fuel = try Sound.real(fuel, "fuel of probe \(id)", in: 0...1e9)
-        p.streak = try Sound.whole(streak, "streak", from: 0)
-        p.gave = try n(gave, "what was given")
-        p.overdriveEnd = try Sound.whole(overdriveEnd, "overdrive until")
-        p.brought = try n(brought, "what was brought")
-        p.dunePass = try pass(dunePass)
-        p.atlasPass = try pass(atlasPass)
-        for slot in insideGates { p.insideGates[try Sound.slot(slot)] = true }
-        return p
+extension SaveV1.Pass {
+    func live() throws(CyclerSaveError) -> Probe.Pass {
+        try Sound.check(distance.value >= 0, "a pass at \(distance.value)")
+        return .init(distance: distance.value, counted: counted)
     }
 }
 
-private extension SaveV1.Station {
+extension SaveV1.Station {
     func live() throws(CyclerSaveError) -> Station {
         func n(_ value: SaveBits, _ what: String) throws(CyclerSaveError) -> Double { try Sound.real(value, "\(what) of station \(slot)") }
         // (Kepler's equation is solved in a fixed number of turns, enough for any orbit a seed can settle on)
@@ -644,7 +529,7 @@ private extension SaveV1.Station {
     }
 }
 
-private extension SaveV1.Action {
+extension SaveV1.Action {
     func live() throws(CyclerSaveError) -> CyclerSession.LogEntry {
         func who() throws(CyclerSaveError) -> BodyID { BodyID(try Sound.whole(Sound.needed(probe, "probe to \(what)"), "probe")) }
         func which() throws(CyclerSaveError) -> StationID { try Sound.slot(Sound.needed(station, "station to \(what)")) }

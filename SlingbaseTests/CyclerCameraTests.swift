@@ -377,7 +377,7 @@ struct CyclerCameraTests {
     /// In the frame of a planet the fit is made as the road is drawn there; a followed probe is let go of for its road.
     @Test func aFollowedPlanetStaysTheFrameAndAProbeDoesNot() async throws {
         var p = CyclerPlayer.flying()
-        let dune = Cycler.planets[1].id
+        let dune = p.game.system.planets[1].id
         p.scene.follow(dune)
         p.frames(60)
         p.game.pick(.probe(p.first))

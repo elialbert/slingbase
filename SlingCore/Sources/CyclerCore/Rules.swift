@@ -19,7 +19,7 @@ enum CyclerRules {
         case let .launch(launch):
             let load = launch.load ?? s.defaultLoad, id = s.nextID
             guard launch.isValid, s.canLaunch(load),
-                  let with = try? world.adding(probeBody(id: id, direction: launch.direction, dv: launch.dv, atStep: step, dt: dt))
+                  let with = try? world.adding(probeBody(id: id, direction: launch.direction, dv: launch.dv, atStep: step, system: s.system, dt: dt))
             else { return }
             world = with
             s.nextID = BodyID(id.rawValue + 1)
@@ -39,7 +39,7 @@ enum CyclerRules {
         case let .deploy(id):
             guard let i = s.index(ofProbe: id), let seed = s.probes[i].seed, let body = world.body(id), body.crash == nil,
                   let slot = (0..<Cycler.stationSlots).first(where: { slot in !s.stations.contains { $0.id.slot == slot } }),
-                  let track = deployOrbit(position: body.position, velocity: body.velocity, atStep: step, config: s.config, dt: dt)
+                  let track = deployOrbit(position: body.position, velocity: body.velocity, atStep: step, config: s.config, system: s.system, dt: dt)
             else { return }
             let station = StationID(slot: slot)
             s.stations.append(Station(id: station, kind: seed, orbit: track.orbit, born: step, snap: track.snap))
@@ -68,18 +68,18 @@ enum CyclerRules {
         cool(&s, step: step, events: &events)
         rollFlow(&s.flow, second: step / steps(1, dt))
         noticeNudges(&s, world: world, events: &events)
-        let comet = Comet.present(at: Double(step) * dt, config: s.config)
+        let comet = Comet.present(at: Double(step) * dt, config: s.config, system: s.system)
         if let comet, s.comet.number != comet.number {
             s.comet = .init(number: comet.number, ore: Comet.untouched)
             events.append(.comet(comet.number))
         }
 
-        let aura = s.aura
+        let aura = s.aura, lost = s.system.lost
         var gone: [BodyID] = []
         for i in s.probes.indices {
             let id = s.probes[i].id
             guard let body = world.body(id) else { continue }
-            if let reason = loss(of: body) {
+            if let reason = loss(of: body, lost: lost) {
                 lose(s.probes[i], body, reason, state: &s, world: world, events: &events)
                 gone.append(id)
                 continue
@@ -91,7 +91,7 @@ enum CyclerRules {
             let tell = (step + id.rawValue) % Cycler.eventEvery == 0
             if s.probes[i].seed == nil { skim(&s, probe: i, body: body, comet: comet, step: step, dt: dt, tell: tell, events: &events) }
             visit(&s, probe: i, body: body, aura: aura, world: world, tell: tell, events: &events)
-            sling(&s.probes[i], body: body, world: world, config: s.config, events: &events)
+            sling(&s.probes[i], body: body, system: s.system, world: world, config: s.config, events: &events)
         }
         if !gone.isEmpty {
             s.probes.removeAll { gone.contains($0.id) }
@@ -184,7 +184,7 @@ enum CyclerRules {
         _ s: inout CyclerState, probe i: Int, body: Body, aura: Double, world: World, tell: Bool, events: inout [CyclerEvent]
     ) {
         let c = s.config, step = world.step, dt = world.config.dt
-        guard let haven = haven(at: body.position, stations: s.stations, aura: aura, born: s.probes[i].born, step: step, config: c, dt: dt)?.haven else {
+        guard let haven = haven(at: body.position, system: s.system, stations: s.stations, aura: aura, born: s.probes[i].born, step: step, config: c, dt: dt)?.haven else {
             // Out the other side: a pass that brought something counts toward attuning.
             if s.probes[i].gave > 0 {
                 if s.probes[i].gave >= 1 {
@@ -218,9 +218,9 @@ enum CyclerRules {
     /// far that is: Tide's aura (not just after its launch), else a relay's reach
     /// (of two, the one unfolded last). `readPath` asks the same of a path.
     static func haven(
-        at position: Vec2, stations: [Station], aura: Double, born: Int, step: Int, config c: CyclerConfig, dt: Double
+        at position: Vec2, system: CyclerSystem, stations: [Station], aura: Double, born: Int, step: Int, config c: CyclerConfig, dt: Double
     ) -> (haven: Haven, distance: Double)? {
-        let home = (position - Cycler.tideRail.state(atStep: step, dt: dt).position).length
+        let home = (position - system.home.rail.state(atStep: step, dt: dt).position).length
         if home < aura { return Double(step - born) * dt > Cycler.launchGrace ? (.tide, home) : nil }
         for station in stations.reversed() where station.kind == .relay {
             let d = (position - station.orbit.position(atStep: Double(step), dt: dt)).length
@@ -233,20 +233,18 @@ enum CyclerRules {
         p.fuel = max(p.fuel, min(p.tank(c), p.fuel + dv))
     }
 
-    /// The nearest moment of a pass by Dune or Atlas gives fuel and an overdrive.
-    private static func sling(_ p: inout Probe, body: Body, world: World, config c: CyclerConfig, events: inout [CyclerEvent]) {
-        func shot(_ planet: Cycler.Planet, _ pass: inout Probe.Pass) -> Double? {
-            guard let at = world.body(planet.id)?.position else { return nil }
-            return pass.move(to: (body.position - at).length, zone: Cycler.slingRadius(planet))
-        }
-        func take(_ closeness: Double, _ planet: Cycler.Planet) {
+    /// The nearest moment of a pass by a planet other than home gives fuel and an overdrive.
+    private static func sling(
+        _ p: inout Probe, body: Body, system: CyclerSystem, world: World, config c: CyclerConfig, events: inout [CyclerEvent]
+    ) {
+        for k in 1..<system.planets.count {
+            let planet = system.planets[k]
+            guard let at = world.body(planet.id)?.position,
+                  let closeness = p.passes[k - 1].move(to: (body.position - at).length, zone: planet.slingRadius) else { continue }
             p.overdriveEnd = world.step + steps(c.overdriveSec, world.config.dt)
             events.append(.slingshot(probe: p.id, planet: planet.id, closeness: closeness))
             refuel(&p, by: c.slingshotCharge, c)
         }
-        let dune = Cycler.slingers[0], atlas = Cycler.slingers[1]
-        if let closeness = shot(dune, &p.dunePass) { take(closeness, dune) }
-        if let closeness = shot(atlas, &p.atlasPass) { take(closeness, atlas) }
     }
 
     private static func lightSlots(_ s: inout CyclerState, events: inout [CyclerEvent]) {

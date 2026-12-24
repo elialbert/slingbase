@@ -30,6 +30,8 @@ enum CyclerTouch {
     /// The retire and fold-up buttons have to be held this long, s; unfold a
     /// little less (it is what the seed is for).
     static let retireHold = 0.55, unfoldHold = 0.4
+    /// Starting over, much longer: a whole game goes.
+    static let startOverHold = 1.5
     /// Turning a gate: a pull this long is all the way, and the four ways it
     /// leans to (ahead, out, back, in) are this wide either side.
     static let fullTurn = 44.0, turnDetentDegrees = 9.0

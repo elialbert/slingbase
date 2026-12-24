@@ -87,6 +87,18 @@ final class CyclerKeeper {
         }
     }
 
+    /// `old` is over, and `new` is the game from now on. Back once that is so on disk, with
+    /// `old` kept beside it; if it throws, `old` is the game there still.
+    func startOver(leaving old: CyclerSave, with new: CyclerSave) async throws {
+        since = 0
+        count += 1
+        let assertion = Assertion()
+        defer { assertion.end() }
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            queue.async { [files] in done.resume(with: Result { try files.startOver(leaving: old, with: new) }) }
+        }
+    }
+
     /// The app is leaving the screen, and may never be back: it isn't suspended before `save` is written.
     func keepBeforeLeaving(_ save: CyclerSave) {
         let assertion = Assertion()

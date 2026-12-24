@@ -1,74 +1,19 @@
 import Foundation
 import SlingCore
 
-/// The constants of cycler (`CYCLER` in web/src/game/cycler.ts): the system
-/// and everything about the rules that isn't in `CyclerConfig`.
+/// The constants of cycler (`CYCLER` in web/src/game/cycler.ts): everything
+/// about the rules that isn't in `CyclerConfig` and is the same in every system
+/// (what isn't is in `CyclerSystem`).
 public enum Cycler {
     // MARK: The system
 
     public static let star = BodyID(1)
-    /// Home: probes leave from it and hand over what they skim.
+    /// Home, in every system: probes leave from it and hand over what they skim.
     public static let tide = BodyID(2)
-    public static let dune = BodyID(3)
-    public static let atlas = BodyID(4)
-
-    /// The pinned star's mass (G = 1) and collision radius.
-    public static let starMass = 270_000.0
-    public static let starRadius = 16.0
-
-    /// A planet on a circular rail round the star.
-    public struct Planet: Equatable, Sendable {
-        public let id: BodyID
-        public let name: String
-        /// Radius of its track.
-        public let orbitRadius: Double
-        public let mass: Double
-        /// Collision radius: its solid core, smaller than it is drawn.
-        public let radius: Double
-        /// How big it is drawn. Slingshot zones are measured in this.
-        public let drawnRadius: Double
-        /// Angle on its track at step 0.
-        public let phase: Double
-        /// sRGB, 0…255.
-        public let color: SIMD3<UInt8>
-
-        /// Its track. The star is pinned at the origin, so the track alone says where it is.
-        public var rail: Rail {
-            Rail(host: Cycler.star, radius: orbitRadius,
-                 angularSpeed: Cycler.orbitRate(radius: orbitRadius), phase: phase)
-        }
-    }
-
-    /// Light, and solid only at the core: planets at 2–5% of the star's mass
-    /// undo any loop in a lap or two, and a heavy Tide pulls in a loop that
-    /// comes home slowly. Tide is a net, not a well.
-    public static let planets = [
-        Planet(id: tide, name: "Tide", orbitRadius: 165, mass: 1, radius: 0.5, drawnRadius: 10, phase: -1.2, color: [92, 170, 255]),
-        Planet(id: dune, name: "Dune", orbitRadius: 265, mass: 2000, radius: 5, drawnRadius: 9, phase: 0.6, color: [240, 176, 92]),
-        Planet(id: atlas, name: "Atlas", orbitRadius: 390, mass: 6000, radius: 8, drawnRadius: 13, phase: 2.4, color: [132, 122, 235]),
-    ]
-    static let tideRail = planets[0].rail
-
-    /// Angular speed (rad/s) of a circular orbit of `radius` round the star.
-    public static func orbitRate(radius r: Double) -> Double { (starMass / (r * r * r)).squareRoot() }
 
     /// The engine's settings: its standard ones, without encounter events
     /// (a ship touches a planet and it's over; everything else is a flyby).
     public static let engine = Config(closeEncounterFactor: 0)
-
-    /// The star and the planets on their rails at step 0, no ships.
-    static func makeWorld(planets: [Planet] = planets) -> World {
-        let bodies = [Body.massive(id: star, position: .zero, mass: starMass, radius: starRadius, pinned: true)]
-            + planets.map { Body.massive(id: $0.id, mass: $0.mass, radius: $0.radius, rail: $0.rail) }
-        do { return try World(config: engine, bodies: bodies) } catch {
-            preconditionFailure("cycler's own system is invalid: \(error)")
-        }
-    }
-
-    /// The radius that shows everything.
-    public static let extent = 410.0
-    /// Past this distance from the star a probe is gone.
-    public static let lost = 410 * 1.4
 
     // MARK: Probes
 
@@ -102,10 +47,6 @@ public enum Cycler {
 
     /// A slingshot counts inside this many drawn planet radii.
     public static let slingZone = 5.5
-    /// The planets that give one.
-    static let slingers = [planets[1], planets[2]]
-    /// The distance inside which `planet` gives a slingshot.
-    public static func slingRadius(_ planet: Planet) -> Double { planet.drawnRadius * slingZone }
 
     // MARK: Stages
 
@@ -155,10 +96,6 @@ public enum Cycler {
 
     /// A rock regrows after being left alone this long, s.
     public static let regenAfter = 60.0
-    /// Rocks in the belt inside Tide's track.
-    public static let innerRocks = 14
-    /// The belt between Tide and Dune: its inner edge and its width.
-    public static let belt = (inner: 205.0, width: 30.0)
 
     // MARK: Comets
 

@@ -171,7 +171,7 @@ struct CyclerSceneTests {
         try await p.aim(Self.pull)
         p.up(try #require(p.game.aim?.finger))
         p.frames(60)
-        let dune = Cycler.planets[1].id, at = try #require(p.scene.screenPoint(of: dune))
+        let dune = p.game.system.planets[1].id, at = try #require(p.scene.screenPoint(of: dune))
         for _ in 0..<2 {
             p.down(at)
             p.up(at)
@@ -321,7 +321,7 @@ struct CyclerSceneTests {
     @Test func theOpeningViewHoldsTheBeltAndDuneAcross() {
         let p = CyclerPlayer(), camera = p.scene.frameCamera.camera
         #expect(camera.center == .zero)
-        #expect(abs(camera.scale * CyclerScene.across - Double(p.scene.size.width) / 2) < 1e-9)
+        #expect(abs(camera.scale * p.scene.game.system.across - Double(p.scene.size.width) / 2) < 1e-9)
     }
 
     @Test func turningThePhoneKeepsTheSystemInViewAndDropsNothing() {
@@ -329,7 +329,7 @@ struct CyclerSceneTests {
         p.frames(10)
         p.scene.size = CGSize(width: 844, height: 390)
         p.frames(10)
-        let edge = p.scene.frameCamera.camera.scale * CyclerScene.across
+        let edge = p.scene.frameCamera.camera.scale * p.scene.game.system.across
         #expect(edge <= 195 && edge > 100)
         #expect(p.scene.grab(at: p.tide))
     }

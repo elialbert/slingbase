@@ -50,6 +50,12 @@ struct CyclerSound {
         self.pad = pad
     }
 
+    /// Another game is heard from now on: its clock and its steps begin again, and what is rationed by them too.
+    mutating func beginAgain() {
+        (lastPluck, lastSurf) = (-.infinity, -.infinity)
+        lastDelivery = [:]
+    }
+
     private func tone(_ hz: Double, _ length: Double, _ wave: SynthNote.Wave = .sine, _ level: Double, after delay: Double = 0, glide: Double = 1) {
         note(SynthNote(wave: wave, hz: hz, length: length, level: level, delay: delay, glide: glide))
     }

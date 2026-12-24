@@ -5,6 +5,11 @@ import Testing
 
 let dt = Cycler.engine.dt
 
+/// The classic system's other planets.
+extension Cycler {
+    static let dune = BodyID(3), atlas = BodyID(4)
+}
+
 extension Vec2 {
     init(angle: Double, length: Double = 1) { self.init(length * cos(angle), length * sin(angle)) }
 }
@@ -37,7 +42,7 @@ extension CyclerSession {
     /// Puts one on a circle round the star, `angle` round. `direction` 1: with the planets.
     @discardableResult
     mutating func put(radius r: Double, angle: Double, direction: Double = 1, load: Load = .light, cargo: Double = 0) throws -> BodyID {
-        let v = (Cycler.starMass / r).squareRoot() * direction
+        let v = (state.system.starMass / r).squareRoot() * direction
         return try put(Vec2(angle: angle, length: r), Vec2(-v * sin(angle), v * cos(angle)), load: load, cargo: cargo)
     }
 

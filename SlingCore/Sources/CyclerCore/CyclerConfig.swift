@@ -62,7 +62,7 @@ public struct CyclerConfig: Equatable, Sendable {
 
     // MARK: Rocks and slingshots
 
-    /// Nudge Δv from a slingshot at Dune or Atlas.
+    /// Nudge Δv from a slingshot at any planet but home.
     public var slingshotCharge = 2.0
     /// Whether rocks grow back.
     public var renewal = Renewal.slowRegen

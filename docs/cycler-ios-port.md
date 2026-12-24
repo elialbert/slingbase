@@ -186,23 +186,55 @@ reboot, an update, a phone restored from its backup.
   state field needs one too, and one that no real game can leave: a save that wouldn't open isn't written.
 - **When.** After every action the player commits, every 5 s of play, and as the app leaves the
   screen. The main thread only takes a copy of the session, a value.
-- **What.** The world, `CyclerState` whole, the actions asked for and not yet done, the config; and the
+- **What.** The world, `CyclerState` whole (the system too), the actions asked for and not yet done, the config; and the
   app's home view and what was chosen on Tide's pill. Not what is in hand, sparks, wakes or sound.
   Loaded and run on, it equals to the bit the game that was never saved (a test pins it).
 - **The format, for ever.** A line `cycler-save <version> <checksum>`, then JSON with every number
-  that isn't whole as its bit pattern in hex. `CyclerSave` reads and writes it; `SaveV1` is version 1.
+  that isn't whole as its bit pattern in hex. `CyclerSave` reads and writes it; `SaveV1` is version
+  1, `SaveV2` version 2 (0027: the system is in it, whole, and not only its seed).
   **A save made by any build opens in every later one.** So a version that has shipped is never
   edited. A change of what is saved adds a version (new types beside `SaveV1`), keeps reading the
   older ones, and adds fixtures of the new one to `fixtures/cycler/saves/`
   (`CYCLER_WRITE_SAVES=1 swift test --package-path SlingCore --filter writeTheFixtures`, then what it
   prints goes in `SaveFixtures.swift`). `everySaveEverMadeOpens` is the promise. A version 1 save is of
-  the classic system (`Cycler.planets`): it has no system or seed section, and a later version that
-  has one takes a save without it to be classic.
+  the classic system, and is brought up to version 2 as it is read (`SaveV1.upgraded`).
 - **In Debug.** A launch with an `-SB…` argument, or for unit tests, neither loads nor saves, unless
   `-SBSave YES`. `-SBFresh YES` moves the game aside and starts over.
 - **Long games.** A step is an `Int`; a time is `step·dt`. After a hundred years without a pause the
   angles' last bit is 1e-4 units at the system's edge, and nothing shows. The session's log of done
   actions is trimmed (`trimLog`); nothing else grows but the numbers.
+
+## Systems, and starting over
+
+(0027; the web has one system.) Where a game is played is data, `CyclerSystem`: the star, home and the
+other planets on their rails, belts, trojans, comets, how far out it goes. It is in `CyclerState`,
+and never changes while a game lasts. Rules, previews and the picture ask the game's own.
+`CyclerSystem.classic` is the web's, the one `golden.json` is about; the first game ever is in it, and so
+is every game from before 0027.
+
+- **From a seed.** `CyclerSystem.generated(seed:)` draws drafts from the seed (SplitMix64) until one
+  passes `Proof`: it has room; a plain throw skims a belt and comes home; another whips round a planet and
+  flies on; and that first throw, repeated whenever there is a probe, makes the first stage within
+  180 s. So every seed gives a good system. About two drafts in five are refused, most for want of room.
+  The generator may change from one version of the app to the next: a save has the system in it.
+- **What varies.** Planets beyond home, 2 to 4, one of them heavy (1.4–2.3% of the star, anywhere in the order), the
+  rest light (0.4–1%); every track and phase; home's track 140–180; the star's mass ±10%; belts (the inner
+  one is missing in one system of seven; the rich one lies beyond any of the planets), their rocks and ore; trojans;
+  comets; colours, names, bands and rings. **What doesn't:** Tide's mass, size, colour and
+  name; the rules, the stages and what they take.
+- **What holds in all of them.** Slingshot zones and belts are each to themselves (in classic they overlap); nothing
+  is further out than 510, and the opening view shows all of it, either way up. `SystemTests` checks
+  this and more by other means than the generator's: 2000 seeds optimised (`scripts/ci.sh`), 16 in a debug build.
+- **Starting over.** On Tide's pill, at the far end: held for 1.5 s, while the light and the game's clock go down.
+  Under VoiceOver it asks once, and a second activation answers. `CyclerGames` makes the next system during the
+  hold, and changes the scenes in the dark, once the new game is on disk and not before. If it can't be written, the
+  light comes back and the old game goes on. On disk there is one deciding move, of the new game onto
+  `game.sav`: what fails before it calls the start-over off, and after it nothing is undone. If the game that was left can't be
+  put in its place then, or the app is killed, it waits as `game.sav.last.new` for the next launch or start-over
+  (`CyclerSaveFiles.startOver`). So the game on screen is always the one in `game.sav`.
+- **The last game.** The game that was left is kept as `game.sav.last`: one, and the next start-over takes its
+  place. There is no way back to it in the app. By hand: put it in the place of `game.sav`.
+- **In Debug.** `-SBSeed 7` starts in the system of that seed.
 
 ## Not in scope
 

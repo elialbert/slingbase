@@ -11,21 +11,21 @@ import SlingCore
 /// the climb out. Only where Tide is at `step` is asked of the world, so it
 /// can be planned ahead.
 @inline(never)
-public func probeBody(id: BodyID, direction d: Vec2, dv: Double, atStep step: Int, dt: Double) -> Body {
-    let rail = Cycler.tideRail, tide = rail.state(atStep: step, dt: dt), mass = Cycler.planets[0].mass, pad = Cycler.pad
+public func probeBody(id: BodyID, direction d: Vec2, dv: Double, atStep step: Int, system: CyclerSystem, dt: Double) -> Body {
+    let home = system.home, rail = home.rail, tide = rail.state(atStep: step, dt: dt), mass = home.mass, pad = Cycler.pad
     // The climb is only as far as Tide's pull reaches (its Hill radius): paid
     // to infinity, a light Tide would throw too hard.
-    let hill = rail.radius * cbrt(mass / (3 * Cycler.starMass))
+    let hill = rail.radius * cbrt(mass / (3 * system.starMass))
     let climb = 2 * Cycler.engine.gravitationalConstant * mass * max(0, 1 / pad - 1 / max(pad, hill))
     let speed = (dv * dv + climb).squareRoot()
     return .ship(id: id, position: tide.position + d * pad, velocity: tide.velocity + d * speed, radius: Cycler.probeRadius)
 }
 
-/// Why a probe is gone after a step, if it is.
+/// Why a probe is gone after a step, if it is. `lost`: how far out that is (`CyclerSystem.lost`).
 @inline(never)
-func loss(of body: Body) -> LossReason? {
+func loss(of body: Body, lost: Double) -> LossReason? {
     if body.crash != nil { return .crash }
-    return body.position.length > Cycler.lost ? .escape : nil
+    return body.position.length > lost ? .escape : nil
 }
 
 /// The way a gate pushes at `step`, as an angle.
