@@ -31,6 +31,7 @@ struct CyclerPlayer {
     func move(_ p: Vec2) { scene.fingersForTesting.move(finger, to: p) }
     func up(_ p: Vec2) { scene.fingersForTesting.up(finger, at: p, time: clock) }
     func secondFinger(_ p: Vec2) { scene.fingersForTesting.down(other, at: p, time: clock) }
+    func secondMove(_ p: Vec2) { scene.fingersForTesting.move(other, to: p) }
     func secondUp(_ p: Vec2) { scene.fingersForTesting.up(other, at: p, time: clock) }
 
     /// Frames until `done`, giving work off the main actor time to come back. (Frozen frames: no game time passes.)
@@ -362,7 +363,7 @@ struct CyclerSceneTests {
         #expect(p.scene.frameCamera.frame == id)
         p.frames(60)
         #expect(try #require(p.scene.screenPoint(of: id)).length < 1)
-        // Gone: nothing jumps, and the view eases back to the star.
+        // Gone: nothing jumps, and the view stays where it was, in the star's frame.
         let before = try #require(p.scene.screenPoint(of: Cycler.star))
         p.game.commit(.retire(id))
         while !p.game.state.probes.isEmpty { p.frames(1) }
@@ -370,7 +371,7 @@ struct CyclerSceneTests {
         #expect((after - before).length < 5, "the view jumped")
         p.frames(90)
         #expect(p.scene.frameCamera.frame == Cycler.star)
-        #expect(p.scene.screenPoint(of: Cycler.star)!.length < 1e-6)
+        #expect(p.scene.screenPoint(of: Cycler.star) == after)
     }
 
     // MARK: VoiceOver

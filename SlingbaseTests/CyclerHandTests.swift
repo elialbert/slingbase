@@ -161,6 +161,7 @@ struct CyclerPickingTests {
         #expect(p.picked == id && p.game.aim == nil)
         p.up(p.tide)
         p.secondUp(p.tide + Vec2(80, 80))
+        p.frames(20)        // (the hand settles)
 
         let log = p.launches.count
         try await p.aim(CyclerSceneTests.pull)
