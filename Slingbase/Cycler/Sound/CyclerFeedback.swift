@@ -106,7 +106,9 @@ final class CyclerFeedback {
         // And as something is picked, or a button of its pill is pressed.
         let picked = game.picked?.thing
         if (picked != nil && picked != pick) || (nowPressing && !pressing) { play(.detent) }
-        (pick, pressing) = (picked, nowPressing)
+        pressing = nowPressing
+        // (a hand on Tide lets go of what was in it, and a pinch gives it back: that is nothing picked)
+        if picked != nil || game.aim == nil { pick = picked }
 
         // A second or third pass home lighting up on the road.
         if game.aim?.serial != aim { (aim, beads) = (game.aim?.serial, 0) }

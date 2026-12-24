@@ -43,6 +43,8 @@ enum CyclerTouch {
     /// A second tap this soon and this near makes a double tap.
     static let doubleTapSeconds = 0.33
     static let doubleTapReach = 36.0
+    /// A finger that lands this soon after a pinch does nothing, s.
+    static let settleSeconds = 0.25
 }
 
 /// Thumb to direction and size (web/src/app/toyaim.ts).
