@@ -88,8 +88,12 @@ struct CyclerFrame {
     let flashes: CyclerFlashes
     /// What Tide is taking in, as its light shows it.
     let flow: CyclerFlowLight
+    /// The rings as they look: how far each is laid, open and lit.
+    let rings: CyclerRingLight
     /// A seed in hand or about to be flung.
     let build: CyclerBuild?
+    /// Of the screen, in a point.
+    let pixels: Double
 
     /// Is it on screen, or within `margin` points of it?
     func shows(_ p: Vec2, margin: Double = 20) -> Bool {

@@ -17,6 +17,9 @@ struct CyclerFlowLight {
 
     /// 1: all of Tide's light.
     var part: Double { min(1, rate / Cycler.flowFull) }
+    /// What there is over all of it, 0..<1: panels on the way hand over far more than any loop
+    /// does, and Tide goes on brightening, ever more slowly, and is never as bright as can be.
+    var beyond: Double { let over = rate / Cycler.flowFull - 1; return over > 0 ? over / (over + 1.5) : 0 }
     /// The light comes in parts, each easing in 0...1: a gold rim, a second ring
     /// outside it, then glints running round both and a white heart.
     var rim: Double { tier(0.1, 0.24) }

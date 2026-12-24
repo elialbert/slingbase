@@ -95,7 +95,7 @@ struct CyclerFraming {
 
     /// The camera is this one's to move, and not the player's.
     private(set) var isActive = false
-    /// A launch was let go of: its road is fitted once, and watched for a while.
+    /// A launch was let go of: its road is fitted once, and watched for a while. Or the builder has arrived, and the planet is (`behold`).
     private(set) var isLastLook = false
     /// How much of that is left, s, and whether its road has been fitted.
     private var look = (left: 0.0, isFitted: false)
@@ -202,6 +202,15 @@ struct CyclerFraming {
         guard isActive else { return }
         isLastLook = true
         look = (Tuning.look, false)
+    }
+
+    /// What was in hand is gone, and what it became is worth a look, for as long as the road of a launch
+    /// is. Not if the player has the camera, or something else in hand. True: it will look, at what it is given while `isLastLook`.
+    mutating func behold(after gone: CyclerThing) -> Bool {
+        guard pick == nil || (pick == gone && isActive), pull == nil else { return false }
+        (isActive, isLastLook, isComingHome, waited) = (true, true, false, 0)
+        look = (Tuning.look, false)
+        return true
     }
 
     /// The camera's coordinates are other ones now.

@@ -5,8 +5,9 @@ import SpriteKit
 /// One road ahead: a ribbon that fades with every lap, with light running down
 /// it at the pace the probe will; gold where it will skim, violet where that is
 /// a comet's dust, cyan round a slingshot, a bead and a ghost of Tide (or the
-/// relay) at every pass home, each gate it threads as it will be then, a red
-/// burst if it ends in a crash.
+/// relay) at every pass home, a lit piece of panel where it passes one, each gate it threads as it will be then, a red
+/// burst if it ends in a crash; and where the builder's ends, the planet as it will be then in two
+/// rings of the panel's colour, with the first arc through it.
 ///
 /// What doesn't move with time (the ribbon, its gold) is laid out only when the
 /// road, the view, its fade or the first sample ahead changes.
@@ -20,7 +21,12 @@ final class CyclerRoadView {
     private let rings: RingPool
     /// The way each gate pushes.
     private let axes: LinePool
-    private let ghosts: [SKSpriteNode]
+    /// Of Tide, and of the planet the builder converts.
+    private let ghosts: [SKSpriteNode], hub: SKSpriteNode
+    private let balls: [(planet: BodyID, texture: SKTexture)]
+    /// Panel: where the road passes some, and what the builder will make.
+    private let panels: LinePool
+    private static let arcPieces = 4
     private struct Key {
         let serial: Int, from: Int, alpha: Double, aiming: Bool, stage: Int
         let look: CyclerProjection.Look
@@ -31,7 +37,7 @@ final class CyclerRoadView {
     private static let auraColor = SKColor.rgb(120, 200, 255), beadColor = SKColor.rgb(216, 251, 255)
     private static let relayColor = SKColor.rgb(255, 200, 96), gateColor = SKColor.rgb(159, 246, 255)
 
-    init(_ textures: CyclerTextures, tide: SKTexture, z: Double) {
+    init(_ textures: CyclerTextures, tide: SKTexture, balls: [(planet: BodyID, texture: SKTexture)], z: Double) {
         ribbon = LinePool(900, textures, z: z)
         still = GlowPool(420, textures, z: z + 0.1)
         live = GlowPool(110, textures, z: z + 0.1)
@@ -39,7 +45,13 @@ final class CyclerRoadView {
         marks = MarkPool(24, textures, z: z + 0.4)
         axes = LinePool(12, textures, z: z + 0.2)
         ghosts = (0..<5).map { _ in SKSpriteNode(texture: tide) }
-        for pool in [ribbon, still, live, rings, marks, axes] as [SpritePool] { node.addChild(pool.node) }
+        panels = LinePool(2 * ghosts.count + Self.arcPieces, textures, z: z + 0.2)
+        hub = SKSpriteNode(texture: tide)
+        hub.zPosition = z + 0.3
+        hub.isHidden = true
+        self.balls = balls
+        node.addChild(hub)
+        for pool in [ribbon, still, live, rings, marks, axes, panels] as [SpritePool] { node.addChild(pool.node) }
         for ghost in ghosts {
             ghost.zPosition = z + 0.3
             ghost.isHidden = true
@@ -84,20 +96,27 @@ final class CyclerRoadView {
         let pulse = 0.5 + 0.5 * sin(time * 5)
         marks.begin()
         rings.begin()
+        panels.begin()
         var lap = 0, seen = 0
         for pass in read.returns where pass.sample >= from {
             let i = pass.sample, step = Double(steps[i]), at = point(i), a = alpha * max(0.55, fade(i))
-            var relay: Station?
-            if case let .relay(id) = pass.place {
+            // (what is past the first few is only a bead)
+            let isNear = lap < ghosts.count
+            switch pass.place {
+            case let .relay(id):
                 // (folded up since the road was worked out)
-                guard let station = f.game.state.station(id) else { continue }
-                relay = station
-            }
-            if lap < ghosts.count, let relay {
+                guard let relay = f.game.state.station(id) else { continue }
+                guard isNear else { break }
                 let place = f.view.screen(relay.orbit.position(atStep: step, dt: Cycler.engine.dt), atStep: step)
                 rings.ring(place, f.game.state.config.relayRadius * scale, width: 1, Self.relayColor, 0.34 * a)
                 live.glow(.gold, place, 9, 0.7 * a)
-            } else if lap < ghosts.count {
+            case let .panel(planet):
+                // As much of the panel as is in reach of it, across the way it goes.
+                guard isNear, let ring = f.game.state.rings[planet] else { break }
+                let angle = atan2(places[i].y, places[i].x), half = Cycler.panelReach / ring.track.radius
+                arc(ring.track.radius, from: angle - half, to: angle + half, pieces: 2, width: 3, 0.95 * a, atStep: step, f)
+            case .tide:
+                guard isNear else { break }
                 let place = f.game.system.home.position(atStep: step), tide = f.view.screen(place, atStep: step)
                 rings.ring(tide, f.game.state.aura * scale, width: 1, Self.auraColor, 0.34 * a)
                 let ghost = ghosts[seen], side = max(3.5, f.game.system.home.drawnRadius * scale) * CyclerTextures.ballSpread
@@ -129,6 +148,23 @@ final class CyclerRoadView {
             live.glow(.white, point(i), 9 + 3 * pulse, 0.9 * a)
         }
         axes.end()
+        // Not a crash: what the planet will be.
+        if let end = road.path.end, let planet = road.path.converts.flatMap(f.game.system.planet) {
+            let step = Double(end.step), place = planet.position(atStep: step), at = f.view.screen(place, atStep: step), way = atan2(place.y, place.x)
+            let r = CyclerSlingers.radius(of: planet, scale: scale)
+            live.glow(.gold, at, 3.4 * r + 14 + 4 * pulse, 0.55 * alpha)
+            arc(planet.orbitRadius, from: way - Cycler.firstArc / 2 / planet.orbitRadius, to: way + Cycler.firstArc / 2 / planet.orbitRadius,
+                pieces: Self.arcPieces, width: max(3, 2 * CyclerRingsView.halfWidth * scale), 0.9 * alpha, atStep: step, f)
+            rings.ring(at, r + 7, width: 2.4, CyclerRingsView.color, 0.95 * alpha)
+            rings.ring(at, r + 12 + 4 * pulse, width: 1.2, CyclerRingsView.color, (0.75 - 0.4 * pulse) * alpha)
+            if let ball = balls.first(where: { $0.planet == planet.id })?.texture, hub.texture !== ball { hub.texture = ball }
+            hub.isHidden = false
+            hub.position = CGPoint(at)
+            hub.size = CGSize(width: r * CyclerTextures.ballSpread, height: r * CyclerTextures.ballSpread)
+            hub.zRotation = way + .pi
+            hub.alpha = 0.75 * alpha
+        } else if !hub.isHidden { hub.isHidden = true }
+        panels.end()
         if road.crashes, let end = road.path.end {
             let at = f.view.screen(end.position, atStep: Double(end.step))
             live.glow(.crimson, at, 24 + 5 * pulse, alpha)
@@ -137,6 +173,15 @@ final class CyclerRoadView {
         rings.end()
         marks.end()
         live.end()
+    }
+
+    /// A piece of a track as panel, where it is seen at `step`.
+    private func arc(_ radius: Double, from: Double, to: Double, pieces: Int, width: Double, _ alpha: Double, atStep step: Double, _ f: CyclerFrame) {
+        func point(_ k: Int) -> Vec2 {
+            let a = from + (to - from) * Double(k) / Double(pieces)
+            return f.view.screen(Vec2(radius * cos(a), radius * sin(a)), atStep: step)
+        }
+        for k in 0..<pieces { panels.line(point(k), point(k + 1), width, CyclerRingsView.color, alpha) }
     }
 
     private func isLaid(_ road: CyclerRoad, _ from: Int, _ alpha: Double, _ aiming: Bool, _ f: CyclerFrame) -> Bool {
@@ -228,7 +273,7 @@ final class CyclerAimView {
         case .tide: (place, clear) = (f.game.system.home.position(atStep: f.now), CyclerTide.radius(of: f.game.system.home, scale: f.view.scale) + 26)
         case let .probe(id):
             guard let at = f.game.place(id) else { return }
-            (place, clear) = (at, 29)
+            (place, clear) = (at, f.game.state.probe(id)?.isBuilder == true ? max(29, CyclerBuilder.radius(scale: f.view.scale) + 22) : 29)
         case let .station(id):
             guard let at = f.game.place(id) else { return }
             (place, clear) = (at, f.game.state.config.gateRadius * f.view.scale + 8)
