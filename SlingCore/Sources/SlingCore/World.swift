@@ -138,6 +138,63 @@ public struct World: Equatable, Sendable {
         }
     }
 
+    /// A copy of `w` with `ship` (an uncrashed ship, its id not in `w`) put in
+    /// at body index `at`. Everything known about the other bodies carries over.
+    private init(_ w: World, inserting ship: Body, at: Int) {
+        config = w.config
+        step = w.step
+        pendingInputs = w.pendingInputs
+        activeBurns = w.activeBurns
+        contacts = w.contacts
+        var all = w.bodies
+        all.insert(ship, at: at)
+        bodies = all
+        massiveIndices = all.indices.filter { all[$0].kind == .massive }
+        shipIndices = all.indices.filter { all[$0].kind == .ship }
+        railedIndices = Self.railedIndices(all)
+        contactPairs = w.contactPairs
+        accelerations = w.accelerations
+        accelerations.insert(.zero, at: at)
+        startPositions = w.startPositions
+        startPositions.insert(ship.position, at: at)
+        let m = w.massiveIndices.count
+        let row = w.shipIndices.count { $0 < at }
+        encounters = w.encounters
+        encounters.insert(contentsOf: Array(repeating: EncounterState(), count: m), at: row * m)
+        accelerations[at] = acceleration(ofBodyAt: at)
+    }
+
+    // MARK: Ships that come and go
+
+    /// This world with `ship` added at the current step. Nothing is attracted
+    /// by a ship, so every other body evolves bit-identically with or without
+    /// it; and the ship moves exactly as if it had been in this state in the
+    /// world all along (only the close encounters it is already in begin anew).
+    /// A ship added inside a massive body crashes at the start of the next step.
+    ///
+    /// Not an input: a caller that replays (cycler's rules) must log what it
+    /// adds and removes, and do the same between the same steps.
+    public func adding(_ ship: Body) throws(SimError) -> World {
+        guard ship.kind == .ship else { throw .notAShip(ship.id) }
+        guard ship.crash == nil else { throw .shipCrashed(ship.id) }
+        try ship.validate()
+        guard index(of: ship.id) == nil else { throw .duplicateBody(ship.id) }
+        let at = bodies.firstIndex { $0.id > ship.id } ?? bodies.count
+        return World(self, inserting: ship, at: at)
+    }
+
+    /// This world without the ships `ids` (flying or crashed), and without
+    /// their pending inputs and active burns, at the current step. Every other
+    /// body evolves bit-identically to how it would have with them present.
+    /// Throws, for the first id at fault, if one isn't here or isn't a ship.
+    public func removing(ships ids: [BodyID]) throws(SimError) -> World {
+        for id in ids {
+            guard let b = body(id) else { throw .unknownBody(id) }
+            guard b.kind == .ship else { throw .notAShip(id) }
+        }
+        return ids.isEmpty ? self : World(self, keeping: bodies.indices.filter { !ids.contains(bodies[$0].id) })
+    }
+
     // MARK: Rails
 
     /// `bodies` ascending by id, ids unique.
