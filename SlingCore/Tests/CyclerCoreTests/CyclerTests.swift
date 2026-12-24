@@ -78,7 +78,7 @@ struct CyclerTests {
         func pass(_ direction: Double) throws -> Double {
             var s = CyclerSession()
             // Far from any planet the whole way; two seconds either way.
-            let planets = Cycler.planets.map { s.world.body($0.id)!.position }
+            let planets = s.state.system.planets.map { s.world.body($0.id)!.position }
             func room(_ angle: Double) -> Double { planets.map { ($0 - Vec2(angle: angle, length: 220)).length }.min()! }
             let angle = (0..<24).map { Double($0) / 24 * 6.283 }.max { room($0) < room($1) }!
             try s.put(radius: 220, angle: angle, direction: direction)
@@ -151,31 +151,31 @@ struct CyclerTests {
     @Test("comets come on time, on a parabola round the star, and are gone between")
     func cometsComeAndGo() throws {
         for n in 0..<6 {
-            let k = Comet(number: n, config: c)
+            let k = Comet(number: n, config: c, system: .classic)
             if n > 0 {
-                let gap = k.periapsisTime - Comet(number: n - 1, config: c).periapsisTime
+                let gap = k.periapsisTime - Comet(number: n - 1, config: c, system: .classic).periapsisTime
                 #expect(gap > c.cometEvery * 0.8 && gap < c.cometEvery * 1.2)
             }
             #expect(abs(k.position(at: k.periapsisTime).length - k.periapsisDistance) < 1e-9)
-            #expect(Comet.present(at: k.periapsisTime, config: c) == k)
-            #expect(Comet.present(at: k.periapsisTime + k.span + 0.5, config: c) == nil)
+            #expect(Comet.present(at: k.periapsisTime, config: c, system: .classic) == k)
+            #expect(Comet.present(at: k.periapsisTime + k.span + 0.5, config: c, system: .classic) == nil)
             // Escape speed everywhere (a parabola), by a centred difference; 1e-3 relative is the difference's own error.
             for t in [-k.span * 0.9, -3, 0.7, k.span * 0.5] {
                 let h = 1e-3, at = k.periapsisTime + t
                 let v = (k.position(at: at + h) - k.position(at: at - h)).length / (2 * h), r = k.position(at: at).length
-                #expect(abs(v / (2 * Cycler.starMass / r).squareRoot() - 1) < 1e-3)
-                #expect(r < Cycler.lost * 1.001)
+                #expect(abs(v / (2 * CyclerSystem.classic.starMass / r).squareRoot() - 1) < 1e-3)
+                #expect(r < CyclerSystem.classic.lost * 1.001)
             }
         }
         var none = c
         none.comets = false
-        #expect(Comet.present(at: Comet(number: 0, config: c).periapsisTime, config: none) == nil)
+        #expect(Comet.present(at: Comet(number: 0, config: c, system: .classic).periapsisTime, config: none, system: .classic) == nil)
     }
 
     @Test("a probe riding a comet's tail fills with its rich dust, and it replays")
     func ridesACometsTail() throws {
         var s = CyclerSession()
-        let k = Comet(number: 0, config: c)
+        let k = Comet(number: 0, config: c, system: .classic)
         s.advance(steps: Int(((k.periapsisTime - 2) / dt).rounded()))
         #expect(s.takeEvents().contains(.comet(0)))
         // Beside the third mote, going its way.
@@ -336,10 +336,10 @@ struct CyclerTests {
     func closedFormOrbits() throws {
         for (p, v) in [(Vec2(230, 0), Vec2(0, 34.2)), (Vec2(-120, 200), Vec2(30, 12)), (Vec2(150, -90), Vec2(8, -44)), (Vec2(260, 40), Vec2(-6, -30))] {
             let id = BodyID(100)
-            var w = try Cycler.makeWorld(planets: []).adding(.ship(id: id, position: p, velocity: v, radius: Cycler.probeRadius))
+            var w = try World(config: Cycler.engine, bodies: [CyclerSession().world.body(Cycler.star)!]).adding(.ship(id: id, position: p, velocity: v, radius: Cycler.probeRadius))
             try w.advance(steps: 1)
             var b = try #require(w.body(id))
-            let d = try #require(deployOrbit(position: b.position, velocity: b.velocity, atStep: w.step, config: c, dt: dt))
+            let d = try #require(deployOrbit(position: b.position, velocity: b.velocity, atStep: w.step, config: c, system: .classic, dt: dt))
             #expect(d.snap == nil)
             // Where it is unfolded is where it was: rounding only.
             #expect((d.orbit.position(atStep: Double(w.step), dt: dt) - b.position).length < 1e-9)
@@ -358,7 +358,7 @@ struct CyclerTests {
         }
         // Not kept: open, through the star, out past the edge.
         for (x, vy) in [(200.0, 60.0), (200, 8), (500, 24)] {
-            #expect(deployOrbit(position: Vec2(x, 0), velocity: Vec2(0, vy), atStep: 0, config: c, dt: dt) == nil)
+            #expect(deployOrbit(position: Vec2(x, 0), velocity: Vec2(0, vy), atStep: 0, config: c, system: .classic, dt: dt) == nil)
         }
     }
 
@@ -380,7 +380,7 @@ struct CyclerTests {
         s.advance(steps: 120 * 12)
         #expect(s.state.probes[0].cargo == 0)
         let b = try #require(s.world.body(BodyID(100)))
-        let want = try #require(deployOrbit(position: b.position, velocity: b.velocity, atStep: s.step, config: c, dt: dt))
+        let want = try #require(deployOrbit(position: b.position, velocity: b.velocity, atStep: s.step, config: c, system: .classic, dt: dt))
         try s.commit(.deploy(BodyID(100)))
         s.advance(steps: 1)
         let y = try #require(s.state.stations.first)
@@ -430,7 +430,7 @@ struct CyclerTests {
     func settlesOntoALagrangePoint() throws {
         var s = CyclerSession()
         s.state.stage = 2
-        let l4 = try #require(LagrangePoint.all.first { $0.point == LagrangePoint(planet: Cycler.atlas, side: .ahead) })
+        let l4 = try #require(CyclerSystem.classic.lagrangeTracks.first { $0.point == LagrangePoint(planet: Cycler.atlas, side: .ahead) })
         let id = try s.put(l4.orbit.position(atStep: 1, dt: dt) + Vec2(c.snapRadius * 0.6, 0), Vec2(3, 20), load: .seed(.relay))
         s.advance(steps: 1)
         try s.commit(.deploy(id))

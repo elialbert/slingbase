@@ -58,6 +58,32 @@ public struct Probe: Equatable, Sendable {
         }
     }
 
+    /// One for each slinger there can be, in the planets' order. (In place, and
+    /// not in an array: a copy of a game is made for every preview.)
+    struct Passes: Equatable, Sendable {
+        private var first = Pass(), second = Pass(), third = Pass(), fourth = Pass()
+        static let count = CyclerSystem.mostPlanets - 1
+
+        subscript(k: Int) -> Pass {
+            get {
+                switch k {
+                case 0: first
+                case 1: second
+                case 2: third
+                default: fourth
+                }
+            }
+            set {
+                switch k {
+                case 0: first = newValue
+                case 1: second = newValue
+                case 2: third = newValue
+                default: fourth = newValue
+                }
+            }
+        }
+    }
+
     public let id: BodyID
     /// Step it was launched at.
     public let born: Int
@@ -78,8 +104,8 @@ public struct Probe: Equatable, Sendable {
     public internal(set) var overdriveEnd = -1
     /// All it has ever handed over, as worth.
     public internal(set) var brought = 0.0
-    /// Its passes by Dune and Atlas.
-    var dunePass = Pass(), atlasPass = Pass()
+    /// Its passes by each planet that gives a slingshot (`CyclerSystem.slingers`).
+    var passes = Passes()
     /// The gates it is inside now (a gate pushes once a pass).
     var insideGates = SlotSet()
 
@@ -151,7 +177,9 @@ public struct CyclerState: Equatable, Sendable {
     }
 
     public let config: CyclerConfig
-    public internal(set) var rocks = Rock.field
+    /// Where it is played.
+    public let system: CyclerSystem
+    public internal(set) var rocks: [Rock]
     /// In launch order.
     public internal(set) var probes: [Probe] = []
     /// How many probes there can be.
@@ -174,8 +202,10 @@ public struct CyclerState: Equatable, Sendable {
     public internal(set) var returningSeeds: [ReturningSeed] = []
     public internal(set) var flow = Flow()
 
-    public init(config: CyclerConfig = CyclerConfig()) {
+    public init(config: CyclerConfig = CyclerConfig(), system: CyclerSystem = .classic) {
         self.config = config
+        self.system = system
+        rocks = system.makeRocks()
         slots = config.startProbes
         goal = config.slotGoal
     }

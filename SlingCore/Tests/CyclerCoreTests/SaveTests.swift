@@ -66,9 +66,9 @@ struct SaveTests {
             if !s.pending.isEmpty { kinds.append("asked for") }
             if s.state.probes.contains(where: { $0.insideGates.bits != 0 }) { kinds.append("in a gate") }
             if s.state.probes.contains(where: { $0.gave > 0 }) { kinds.append("handing over") }
-            if s.state.probes.contains(where: { $0.dunePass.distance.isFinite || $0.atlasPass.distance.isFinite }) { kinds.append("passing a planet") }
+            if s.state.probes.contains(where: { $0.passes[0].distance.isFinite || $0.passes[1].distance.isFinite }) { kinds.append("passing a planet") }
             if !s.state.cooling.isEmpty { kinds.append("cooling") }
-            if Comet.present(at: Double(s.step) * dt, config: s.state.config) != nil { kinds.append("comet") }
+            if Comet.present(at: Double(s.step) * dt, config: s.state.config, system: s.state.system) != nil { kinds.append("comet") }
             if s.state.probes.contains(where: { $0.seed != nil }) { kinds.append("seed") }
             kinds.append("stage \(s.state.stage)")
             for kind in kinds where seen.insert(kind).inserted {
@@ -168,6 +168,13 @@ struct SaveTests {
         func at(_ v: Vec2) -> String { "(\(n(v.x)), \(n(v.y)))" }
         let s = save.session.state, w = save.session.world
         var lines = ["step \(w.step), stage \(s.stage), \(s.slots) slots, next \(s.nextID), cooling \(s.cooling), stages at \(n(s.config.stageScale))"]
+        // (a line version 1 had no need of; what is said of those files stays as it was)
+        if s.system != .classic {
+            let y = s.system
+            lines.append("system \(y.seed.map(String.init) ?? "none"), star \(n(y.starMass)), reach \(n(y.extent)) and \(n(y.across)), "
+                + "belts \(y.belts.map { "\(n($0.inner)) + \(n($0.width)) x \($0.count)" }), trojans \(y.trojans.map { "\($0.planet) x \($0.count)" })")
+            for p in y.planets { lines.append("\(p.id) \(p.name) at \(n(p.orbitRadius)) from \(n(p.phase)), mass \(n(p.mass)), drawn \(n(p.drawnRadius)), \(p.color)") }
+        }
         lines.append("total \(n(s.total)), banked \(n(s.banked)) of \(n(s.goal)), flow \(n(s.flow.rate)), peak \(n(s.flow.peak))")
         lines.append("\(s.rocks.count) rocks with \(n(s.rocks.reduce(0) { $0 + $1.ore })), comet \(s.comet.number) with \(n(s.comet.ore.reduce(0, +)))")
         for p in s.probes {
@@ -206,6 +213,15 @@ struct SaveTests {
         s.advance(steps: 3000)
         expectSame(read.session, s)
         #expect(s.state.nextID > id || save.session.state.slotsReady == 0)
+    }
+
+    /// Before there were others, every game was played in the classic system; and it goes on in it, written down anew.
+    @Test func aGameFromBeforeThereWereSystemsIsClassic() throws {
+        for name in SaveFixtures.held.keys.sorted() where name.hasPrefix("v1-") {
+            let save = try Self.fixture(name)
+            #expect(save.session.state.system == .classic && save.session.state.system.seed == nil)
+            #expect(try again(save.session).session.state == save.session.state)
+        }
     }
 
     /// Every fixture is looked at, and there are some of every version there has been.
@@ -267,23 +283,23 @@ struct SaveTests {
     }
 
     /// `body` as a file, whole as far as anyone can tell.
-    func sealed(_ body: Data, version: Int = 1) -> Data {
+    func sealed(_ body: Data, version: Int = CyclerSave.version) -> Data {
         Data("cycler-save \(version) \(SaveBits.hex(CyclerSave.checksum(body)))\n".utf8) + body
     }
 
     @Test func aNewerBuildsFileIsAnErrorAndNotAGuess() throws {
-        let form = SaveV1(CyclerSave(session: CyclerSession()))
-        #expect(throws: CyclerSaveError.newer(version: 2)) { try CyclerSave(data: sealed(form.json(), version: 2)) }
+        let form = SaveV2(CyclerSave(session: CyclerSession()))
+        #expect(throws: CyclerSaveError.newer(version: 3)) { try CyclerSave(data: sealed(form.json(), version: 3)) }
         var tree = try #require(JSONSerialization.jsonObject(with: form.json()) as? [String: Any])
         #expect(throws: Never.self) { try CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: tree))) }
-        tree["system"] = ["seed": 7]
+        tree["weather"] = ["wind": 7]
         #expect(throws: CyclerSaveError.self) { try CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: tree))) }
     }
 
     /// Files that are whole and say absurd things: refused, or a game that can be played.
     @Test func anAbsurdFileNeverCrashes() throws {
         let game = try Self.play(steps: 3000)
-        let body = try SaveV1(CyclerSave(session: game, table: .init(home: .init(frame: Cycler.star, center: .zero, scale: 1), chosen: .relay))).json()
+        let body = try SaveV2(CyclerSave(session: game, table: .init(home: .init(frame: Cycler.star, center: .zero, scale: 1), chosen: .relay))).json()
         var random = Mulberry32(seed: 11), refused = 0, played = 0
         func pick(_ n: Int) -> Int { min(n - 1, Int(random.next() * Double(n))) }
         let odd: [Double] = [0, -0.0, 1, -1, 1e-300, 1e8, 1e15, 1e300, .infinity, -.infinity, .nan], hexes = odd.map { SaveBits.hex($0.bitPattern) }
@@ -336,7 +352,7 @@ struct SaveTests {
         try s.commit(.nudge(Nudge(probe: s.state.probes[2].id, deltaV: Vec2(1, 1), startStep: s.step + 2)))
         save.session = s
         save.table.followed = .init(frame: Cycler.dune, center: .zero, scale: 1)
-        return try #require(JSONSerialization.jsonObject(with: SaveV1(save).json()) as? [String: Any])
+        return try #require(JSONSerialization.jsonObject(with: SaveV2(save).json()) as? [String: Any])
     }
 
     /// The ways to every number, text and flag in `value`, and to every list. (Of a list, its first and last will do.)
@@ -396,7 +412,7 @@ struct SaveTests {
     }
 
     /// Every field there is, with every odd thing in it: refused, or a game that can be played.
-    @Test(.timeLimit(.minutes(3)), arguments: ["app", "asked", "config", "rules", "world"]) func everyFieldSpoiledIsRefusedOrPlays(section: String) throws {
+    @Test(.timeLimit(.minutes(3)), arguments: ["app", "asked", "config", "rules", "system", "world"]) func everyFieldSpoiledIsRefusedOrPlays(section: String) throws {
         let tree = try Self.spoilable()
         var refused = 0, played = 0
         for way in Self.ways(tree[section]!, [section]) {
@@ -491,7 +507,7 @@ struct SaveTests {
     /// of the system, 1e-4 units, where a planet moves 0.2 a step and more.
     @Test func aHundredYearsOnTheSystemStillRunsSmoothly() throws {
         let years = 100 * 365 * 86_400 * 120
-        for planet in Cycler.planets {
+        for planet in CyclerSystem.classic.planets {
             var last = planet.rail.state(atStep: years, dt: dt).position
             let stride = planet.rail.radius * planet.rail.angularSpeed * dt
             for step in (years + 1)...(years + 500) {

@@ -478,7 +478,7 @@ struct CyclerBuildingTests {
 
     /// A relay unfolded at the L-point, and in the slot, a gate has left takes its own colour.
     @Test func aTrackReusedTakesTheNewColour() {
-        let track = OrbitNode(z: 0), orbit = LagrangePoint.all[0].orbit
+        let track = OrbitNode(z: 0), orbit = CyclerSystem.classic.lagrangeTracks[0].orbit
         track.show(orbit, star: .zero, scale: 1, .cyan, alpha: 1)
         let path = track.node.path
         track.show(orbit, star: .zero, scale: 1, .orange, alpha: 1)

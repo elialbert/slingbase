@@ -98,9 +98,9 @@ final class CyclerRoadView {
                 rings.ring(place, f.game.state.config.relayRadius * scale, width: 1, Self.relayColor, 0.34 * a)
                 live.glow(.gold, place, 9, 0.7 * a)
             } else if lap < ghosts.count {
-                let place = Cycler.planets[0].position(atStep: step), tide = f.view.screen(place, atStep: step)
+                let place = f.game.system.home.position(atStep: step), tide = f.view.screen(place, atStep: step)
                 rings.ring(tide, f.game.state.aura * scale, width: 1, Self.auraColor, 0.34 * a)
-                let ghost = ghosts[seen], side = max(3.5, Cycler.planets[0].drawnRadius * scale) * CyclerTextures.ballSpread
+                let ghost = ghosts[seen], side = max(3.5, f.game.system.home.drawnRadius * scale) * CyclerTextures.ballSpread
                 ghost.isHidden = false
                 ghost.position = CGPoint(tide)
                 ghost.size = CGSize(width: side, height: side)
@@ -175,7 +175,7 @@ final class CyclerRoadView {
         // Where it meets the comet: the comet as it will be then.
         if let i = read.cometSample, i >= from {
             let step = Double(road.path.steps[i])
-            if let comet = Comet.present(at: step * dt, config: f.game.state.config) {
+            if let comet = Comet.present(at: step * dt, config: f.game.state.config, system: f.game.system) {
                 let at = f.view.screen(comet.position(at: step * dt), atStep: step), a = alpha * max(0.5, fade(i))
                 still.glow(.violet, at, 22, 0.6 * a)
                 still.glow(.white, at, 8, 0.7 * a)
@@ -225,7 +225,7 @@ final class CyclerAimView {
         guard let aim = f.game.aim else { return }
         let place: Vec2, clear: Double
         switch aim.target {
-        case .tide: (place, clear) = (Cycler.planets[0].position(atStep: f.now), CyclerTide.radius(scale: f.view.scale) + 26)
+        case .tide: (place, clear) = (f.game.system.home.position(atStep: f.now), CyclerTide.radius(of: f.game.system.home, scale: f.view.scale) + 26)
         case let .probe(id):
             guard let at = f.game.place(id) else { return }
             (place, clear) = (at, 29)

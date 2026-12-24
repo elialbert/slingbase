@@ -29,10 +29,10 @@ public struct CyclerSession: Sendable {
     /// What has happened since they were last taken.
     private(set) var events: [CyclerEvent] = []
 
-    /// A fresh system at step 0.
-    public init(config: CyclerConfig = CyclerConfig()) {
-        world = Cycler.makeWorld()
-        state = CyclerState(config: config)
+    /// A game in `system` at step 0.
+    public init(config: CyclerConfig = CyclerConfig(), system: CyclerSystem = .classic) {
+        world = system.makeWorld()
+        state = CyclerState(config: config, system: system)
     }
 
     /// To go on from a moment, with what was asked for and not yet done (`log`, in step order).

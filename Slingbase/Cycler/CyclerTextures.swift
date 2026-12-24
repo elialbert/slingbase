@@ -101,7 +101,8 @@ struct CyclerTextures {
         let spread: Double
     }
 
-    init() {
+    /// `rocks`: those of the game it is for, each with a stone of its own.
+    init(rocks: [Rock]) {
         glows = Self.sheet(side: 512, columns: 4, count: Glow.allCases.count + 1, mipmaps: true) { k, g, r in
             guard let glow = Glow(rawValue: k) else { return Self.paintGlint(g, r) }
             let (red, green, blue) = glow.rgb
@@ -121,8 +122,7 @@ struct CyclerTextures {
             g.scaleBy(x: r / (Self.markSize / 2), y: r / (Self.markSize / 2))
             Self.paint(Mark(rawValue: k)!, g)
         }
-        let rocks = CyclerState().rocks
-        stones = Self.sheet(side: 1024, columns: 10, count: rocks.count, mipmaps: true) { k, g, r in
+        stones = Self.sheet(side: 1024, columns: max(10, Int(Double(rocks.count).squareRoot().rounded(.up))), count: rocks.count, mipmaps: true) { k, g, r in
             Self.paintStone(k, grade: rocks[k].grade, g, r * 2 / Self.stoneSpread)
         }
         // Each √2 finer than the last; the finest is 1/128 of its radius.
@@ -404,7 +404,7 @@ struct CyclerTextures {
         }
     }
 
-    /// Half of Atlas's tilted ring; the far half goes under the ball, the near one over it. As big as `ringSpread` radii across.
+    /// Half of a planet's tilted ring; the far half goes under the ball, the near one over it. As big as `ringSpread` radii across.
     static let ringSpread = 5.0
     static func planetRing(_ color: SIMD3<UInt8>, near: Bool) -> SKTexture {
         let r = min(255, Double(color.x) + 70), gr = min(255, Double(color.y) + 70), b = min(255, Double(color.z) + 20)

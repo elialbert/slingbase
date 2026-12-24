@@ -7,6 +7,7 @@ import Testing
 /// A game kept on disk, and opened again as a new launch of the app would (0026).
 @MainActor
 final class CyclerSaveTests {
+    static let dune = CyclerSystem.classic.planets[1].id
     let files = CyclerSaveFiles(folder: URL.temporaryDirectory.appending(path: "saves-\(UUID().uuidString)", directoryHint: .isDirectory))
 
     deinit { try? FileManager.default.removeItem(at: files.folder) }
@@ -85,7 +86,7 @@ final class CyclerSaveTests {
     /// However long it was closed, it is as if it hadn't been; and nothing that happened before is told again.
     @Test func theTimeAwayIsNotPlayed() throws {
         var p = CyclerPlayer.flying(then: 60)
-        #expect(p.game.state.comet.number >= 0 || Comet.present(at: p.game.now * p.game.dt, config: p.game.state.config) == nil)
+        #expect(p.game.state.comet.number >= 0 || Comet.present(at: p.game.now * p.game.dt, config: p.game.state.config, system: p.game.system) == nil)
         keep(p)
         p.frames(1)
         p.scene.leave()
@@ -105,12 +106,12 @@ final class CyclerSaveTests {
         var p = CyclerPlayer.flying()
         p.scene.pan(by: Vec2(40, 10))
         let star = p.scene.framingForTesting.home
-        p.scene.follow(Cycler.dune)
+        p.scene.follow(Self.dune)
         p.frames(90)
         keep(p)
         p.scene.leave()
         p.scene.keeper?.settle()
-        #expect(try reopen().scene.frameCamera.frame == Cycler.dune)
+        #expect(try reopen().scene.frameCamera.frame == Self.dune)
 
         // A probe is, for as long as it is there. (Here the save says so of one that isn't: no build's does, but it does no harm.)
         p.scene.follow(p.first)
@@ -282,7 +283,7 @@ final class CyclerSaveTests {
     // MARK: Files that can't be read now
 
     /// `text` with the first line a whole save has, as `version`.
-    static func sealed(_ body: Data, version: Int = 1) -> Data {
+    static func sealed(_ body: Data, version: Int = CyclerSave.version) -> Data {
         let sum = body.reduce(UInt64(0xcbf2_9ce4_8422_2325)) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
         return Data("cycler-save \(version) \(String(format: "%016llx", sum))\n".utf8) + body
     }
@@ -304,7 +305,7 @@ final class CyclerSaveTests {
         let p = CyclerPlayer.flying()
         try files.write(p.scene.save)
         try files.write(p.scene.save)
-        let newer = Self.sealed(Data(#"{"what":"later"}"#.utf8), version: 2)
+        let newer = Self.sealed(Data(#"{"what":"later"}"#.utf8), version: 3)
         try newer.write(to: files.newest)
         let older = try Data(contentsOf: files.previous)
         // (not even the previous one is played: it would be saved over the newer)
@@ -316,7 +317,7 @@ final class CyclerSaveTests {
 
         // A bad one is moved aside even so, and the newer one behind it is left.
         try Data("not a game".utf8).write(to: files.newest)
-        #expect(throws: CyclerSaveError.newer(version: 2)) { try files.load() }
+        #expect(throws: CyclerSaveError.newer(version: 3)) { try files.load() }
         #expect(names.count == 2 && names.contains("game.sav.prev"))
         try expectLeftAlone()
         #expect(try Data(contentsOf: files.previous) == newer)
@@ -368,7 +369,7 @@ final class CyclerSaveTests {
     static let oddWholes = [-(1 << 53), -1, 0, 1, 5, 99, 100, 1000, 1_000_000, 1 << 53]
 
     static func built() throws -> [String: Any] {
-        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/v1-built.sav").standardizedFileURL
+        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/v2-built.sav").standardizedFileURL
         let data = try Data(contentsOf: file), start = try #require(data.firstIndex(of: 10)) + 1
         return try #require(JSONSerialization.jsonObject(with: data[start...]) as? [String: Any])
     }
@@ -411,7 +412,7 @@ final class CyclerSaveTests {
     }
 
     /// Whatever the loader lets by can be drawn and played with a finger, a field at a time and all at once.
-    @Test(.timeLimit(.minutes(5)), arguments: ["config", "rules", "world"]) func everyFieldAtTheEdgeOfWhatIsLetByIsDrawn(section: String) throws {
+    @Test(.timeLimit(.minutes(5)), arguments: ["config", "rules", "system", "world"]) func everyFieldAtTheEdgeOfWhatIsLetByIsDrawn(section: String) throws {
         let tree = try Self.built()
         var least: Any = tree, most: Any = tree, tried = 0
         for way in Self.ways(tree[section]!, [section]) {
@@ -463,7 +464,7 @@ final class CyclerSaveTests {
 
     /// Everything built: nine probes, two relays and a gate. Logs timing only; never gates.
     @Test func whatTheMainThreadPays() throws {
-        let built = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/v1-built.sav").standardizedFileURL
+        let built = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/v2-built.sav").standardizedFileURL
         var p = CyclerPlayer(scene: CyclerScene(try CyclerSave(data: Data(contentsOf: built))))
         #expect(p.game.state.probes.count == 9 && p.game.state.stations.count == 3)
         p.frames(60)

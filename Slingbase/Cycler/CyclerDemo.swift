@@ -83,7 +83,7 @@ struct CyclerDemo {
             game.skip(steps: 1)
         }
         game.skip(steps: max(0, Int(defaults.double(forKey: "SBSkip") * Double(second))))
-        if let name = defaults.string(forKey: "SBFollow"), let planet = Cycler.planets.first(where: { $0.name == name }) { scene.follow(planet.id) }
+        if let name = defaults.string(forKey: "SBFollow"), let planet = scene.game.system.planets.first(where: { $0.name == name }) { scene.follow(planet.id) }
         pull = point("SBAim") ?? point("SBNudge")
     }
 

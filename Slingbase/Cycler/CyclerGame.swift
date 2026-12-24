@@ -2,7 +2,7 @@ import CyclerCore
 import Foundation
 import SlingCore
 
-extension Cycler.Planet {
+extension CyclerSystem.Planet {
     /// Where it is at `step` (fractions allowed). For drawing: the rules ask its `rail`.
     func position(atStep step: Double) -> Vec2 {
         let angle = rail.phase + rail.angularSpeed * (step * Cycler.engine.dt)
@@ -101,7 +101,9 @@ final class CyclerGame {
     /// Actions already done that the session's log keeps, for a look back while debugging; it would grow for ever.
     static let logKept = 256
 
-    convenience init(config: CyclerConfig = CyclerConfig()) { self.init(session: CyclerSession(config: config)) }
+    convenience init(config: CyclerConfig = CyclerConfig(), system: CyclerSystem = .classic) {
+        self.init(session: CyclerSession(config: config, system: system))
+    }
 
     /// Goes on with a saved game, with nothing in hand.
     convenience init(_ save: CyclerSave) {
@@ -115,6 +117,7 @@ final class CyclerGame {
 
     private init(session: CyclerSession) {
         self.session = session
+        system = session.state.system
         let config = session.state.config
         let seeds = SeedKind.allCases.reduce(0) { $0 + Cycler.seedStages($1).count }
         wakes = (0..<config.maxProbes + seeds).map { _ in WakeLog() }
@@ -122,6 +125,8 @@ final class CyclerGame {
     }
 
     var state: CyclerState { session.state }
+    /// Where it is played: the same as long as the game lasts.
+    let system: CyclerSystem
     var dt: Double { Cycler.engine.dt }
     /// The moment on screen, in steps: between the last two.
     var now: Double { Double(session.step) - 1 + clock.part }
@@ -131,7 +136,7 @@ final class CyclerGame {
     /// Where a body is at the moment on screen. Nil once it is gone.
     func place(_ id: BodyID) -> Vec2? {
         if id == Cycler.star { return .zero }
-        if let planet = Cycler.planets.first(where: { $0.id == id }) { return planet.position(atStep: now) }
+        if let planet = system.planet(id) { return planet.position(atStep: now) }
         guard let body = session.world.body(id) else { return nil }
         // (one launched in the last step has nowhere it was)
         guard let old = before.first(where: { $0.id == id }) else { return body.position }
@@ -305,7 +310,7 @@ final class CyclerGame {
     /// the L-point that would take it. Nil where it can't settle.
     func track(for id: BodyID) -> (orbit: Orbit, snap: LagrangePoint?)? {
         guard state.probe(id)?.seed != nil, let body = session.world.body(id), body.crash == nil else { return nil }
-        return deployOrbit(position: body.position, velocity: body.velocity, atStep: session.step, config: state.config, dt: dt)
+        return deployOrbit(position: body.position, velocity: body.velocity, atStep: session.step, config: state.config, system: system, dt: dt)
     }
 
     /// Unfolds a seed where it is. False, and nothing is done, where it can't settle.

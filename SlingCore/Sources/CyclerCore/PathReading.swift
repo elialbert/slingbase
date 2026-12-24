@@ -78,7 +78,7 @@ private struct PathReader {
         self.probe = probe
         aura = s.aura
         reach = probe.reach(s.config)
-        comet = Comet.present(at: Double(now) * Cycler.engine.dt, config: s.config)
+        comet = Comet.present(at: Double(now) * Cycler.engine.dt, config: s.config, system: s.system)
         dust = comet?.number == s.comet.number ? s.comet.ore : Comet.untouched
         hold = Hold(cargo: probe.cargo, worth: probe.worth, capacity: probe.hold(s.config))
         overdriveEnd = probe.overdriveEnd
@@ -104,8 +104,8 @@ private struct PathReader {
             skimDust(i, step, position, velocity, span: span, boost: boost)
             comeHome(i, step, position, span: span)
         }
-        for planet in Cycler.slingers
-        where (position - planet.rail.state(atStep: step, dt: dt).position).length < Cycler.slingRadius(planet) {
+        for planet in state.system.slingers
+        where (position - planet.rail.state(atStep: step, dt: dt).position).length < planet.slingRadius {
             out.sling[i] = planet.id
             overdriveEnd = step + CyclerRules.steps(config.overdriveSec, dt)
         }
@@ -157,7 +157,7 @@ private struct PathReader {
     }
 
     private mutating func comeHome(_ i: Int, _ step: Int, _ position: Vec2, span: Double) {
-        guard let at = CyclerRules.haven(at: position, stations: state.stations, aura: aura, born: probe.born, step: step, config: config, dt: dt) else {
+        guard let at = CyclerRules.haven(at: position, system: state.system, stations: state.stations, aura: aura, born: probe.born, step: step, config: config, dt: dt) else {
             endVisit()
             return
         }

@@ -6,8 +6,8 @@ import SpriteKit
 struct CyclerFlashes {
     /// Tide took ore in; lit a slot; was asked for a probe it hasn't got; began a stage.
     var home = 0.0, slot = 0.0, empty = 0.0, stage = 0.0
-    /// A probe whipped round Dune, or Atlas.
-    var lens = [0.0, 0.0]
+    /// A probe whipped round one of the planets that give slingshots, in their order.
+    var lens = [Double](repeating: 0, count: CyclerSystem.mostPlanets - 1)
     /// By station slot: a relay is sending home; a gate fired; it has just unfolded.
     var beam = [Double](repeating: 0, count: Cycler.stationSlots)
     var gate = [Double](repeating: 0, count: Cycler.stationSlots)
@@ -29,9 +29,6 @@ struct CyclerFlashes {
         chip = max(0, chip - seconds / CyclerTouch.newSeedSeconds)
     }
 }
-
-/// The planets that give slingshots.
-let cyclerSlingers = [Cycler.planets[1], Cycler.planets[2]]
 
 /// Rocks: faceted stones turning slowly, and over each a glint as bright as the ore it has left.
 @MainActor
@@ -75,27 +72,26 @@ final class CyclerRocks {
     }
 }
 
-/// Dune and Atlas, each in the faint lens of its slingshot zone, which shimmers when a probe whips through.
+/// The planets that give slingshots, each in the faint lens of its slingshot zone, which shimmers when a probe whips through.
 @MainActor
 final class CyclerSlingers {
     let node = SKNode()
 
     private struct Look {
-        let planet: Cycler.Planet
+        let planet: CyclerSystem.Planet
         let ball: SKSpriteNode
-        /// Atlas's ring: the half behind the ball and the half in front.
+        /// Its ring, if it has one: the half behind the ball and the half in front.
         let ring: [SKSpriteNode]
         let zone: CircleNode
         let shimmer: [CircleNode]
     }
     private let looks: [Look]
 
-    init(z: Double, zoneZ: Double) {
-        looks = cyclerSlingers.map { planet in
-            let atlas = planet.id == Cycler.atlas
-            let ball = SKSpriteNode(texture: CyclerTextures.ball(planet.color, bands: atlas))
+    init(_ system: CyclerSystem, z: Double, zoneZ: Double) {
+        looks = system.slingers.map { planet in
+            let ball = SKSpriteNode(texture: CyclerTextures.ball(planet.color, bands: planet.hasBands))
             ball.zPosition = z + 0.1
-            let ring: [SKSpriteNode] = (atlas ? [false, true] : []).map { near in
+            let ring: [SKSpriteNode] = (planet.hasRing ? [false, true] : []).map { near in
                 let half = SKSpriteNode(texture: CyclerTextures.planetRing(planet.color, near: near))
                 half.blendMode = .add
                 half.zPosition = z + (near ? 0.2 : 0)
@@ -115,7 +111,7 @@ final class CyclerSlingers {
     func draw(_ f: CyclerFrame, glows: GlowPool) {
         for (k, look) in looks.enumerated() {
             let place = look.planet.position(atStep: f.now), at = f.view.screen(place), hit = f.flashes.lens[k]
-            let zone = Cycler.slingRadius(look.planet), R = zone * f.view.scale
+            let zone = look.planet.slingRadius, R = zone * f.view.scale
             let inside = f.game.state.probes.contains { p in f.game.place(p.id).map { ($0 - place).length < zone } ?? false } ? 1.0 : 0
             glows.glow(.cyan, at, R * 1.15, (0.05 + 0.07 * inside + 0.5 * hit) * (0.9 + 0.1 * sin(f.time * 9 + Double(k))))
             look.zone.show(at, radius: R, alpha: 0.07 + 0.12 * inside + 0.6 * hit)
@@ -146,7 +142,7 @@ final class CyclerSlingers {
 @MainActor
 final class CyclerTide {
     let node = SKNode()
-    let ballTexture = CyclerTextures.ball(Cycler.planets[0].color, bands: false)
+    let ballTexture: SKTexture
     private let ball: SKSpriteNode
     private let aura: CircleNode, rim: CircleNode, collector: CircleNode
     private let halo: CircleNode, filled: CircleNode
@@ -157,9 +153,10 @@ final class CyclerTide {
     private let relayColor = Glow.gold.color, gateColor = Glow.cyan.color
 
     /// How big it is drawn, points.
-    static func radius(scale: Double) -> Double { max(7, Cycler.planets[0].drawnRadius * scale) }
+    static func radius(of home: CyclerSystem.Planet, scale: Double) -> Double { max(7, home.drawnRadius * scale) }
 
-    init(_ textures: CyclerTextures, z: Double) {
+    init(_ home: CyclerSystem.Planet, _ textures: CyclerTextures, z: Double) {
+        ballTexture = CyclerTextures.ball(home.color, bands: home.hasBands)
         ball = SKSpriteNode(texture: ballTexture)
         ball.zPosition = z
         aura = CircleNode(.rgb(120, 200, 255), width: 1.2, z: z - 0.5)
@@ -189,8 +186,8 @@ final class CyclerTide {
     }
 
     func draw(_ f: CyclerFrame, under: GlowPool, over: GlowPool) {
-        let s = f.game.state, flashes = f.flashes, place = Cycler.planets[0].position(atStep: f.now), at = f.view.screen(place), time = f.time
-        let R = s.aura * f.view.scale, r = Self.radius(scale: f.view.scale), grown = s.stage >= 1 ? 1.0 : 0
+        let s = f.game.state, flashes = f.flashes, place = f.game.system.home.position(atStep: f.now), at = f.view.screen(place), time = f.time
+        let R = s.aura * f.view.scale, r = Self.radius(of: f.game.system.home, scale: f.view.scale), grown = s.stage >= 1 ? 1.0 : 0
         under.glow(.blue, at, R * 1.25, 0.34 + 0.1 * grown + 0.05 * sin(time * 1.3))
         under.glow(.gold, at, R * 1.3, 0.6 * flashes.home + 0.6 * flashes.slot)
         under.glow(.white, at, R * 1.9, 0.5 * flashes.stage)
@@ -291,7 +288,7 @@ enum CyclerCometLook {
 
     static func draw(_ f: CyclerFrame, glows: GlowPool, lines: LinePool) {
         let s = f.game.state, dt = Cycler.engine.dt, t = f.now * dt, time = f.time
-        guard let comet = Comet.present(at: t, config: s.config) else { return }
+        guard let comet = Comet.present(at: t, config: s.config, system: s.system) else { return }
         // Fades in and out at the edge of the system.
         let edge = min(1, max(0, (comet.span - abs(t - comet.periapsisTime)) / 2.5))
         // Where it is going: brighter while a hand is on something, which is when it matters.

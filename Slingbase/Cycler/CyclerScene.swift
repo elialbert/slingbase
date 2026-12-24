@@ -44,9 +44,6 @@ final class CyclerScene: SKScene, CyclerHands {
     private(set) var frameCamera = FrameCamera(frame: Cycler.star, camera: Camera(scale: 1))
     /// Zoom limits, points per world unit.
     static let zoom = 0.2...5.0
-    /// The opening view reaches this far across and up: the belt and Dune across
-    /// a phone, the outer ring above and below.
-    static let across = 285.0, up = 420.0
 
     private let fingers = CyclerFingers()
     private var voice: CyclerVoice?
@@ -73,7 +70,7 @@ final class CyclerScene: SKScene, CyclerHands {
 
     // Drawing, from the back. Lights are added to what is under them, so their
     // pools only need to be the right side of things that cover.
-    private let backdrop = CyclerBackdrop()
+    private let backdrop: CyclerBackdrop
     private let backLights: GlowPool, rockLights: GlowPool, frontLights: GlowPool, sparkLights: GlowPool
     private let threads: LinePool
     private let darts: MarkPool
@@ -99,9 +96,10 @@ final class CyclerScene: SKScene, CyclerHands {
 
     init(game: CyclerGame = CyclerGame(), size: CGSize = CGSize(width: 390, height: 844)) {
         self.game = game
-        let textures = CyclerTextures()
+        let system = game.system, stones = game.state.rocks, textures = CyclerTextures(rocks: stones)
+        backdrop = CyclerBackdrop(system)
         backLights = GlowPool(16, textures, z: 5.4)
-        rockLights = GlowPool(300, textures, z: 9)
+        rockLights = GlowPool(66 + 3 * stones.count, textures, z: 9)
         frontLights = GlowPool(460, textures, z: 14)
         sparkLights = GlowPool(CyclerSparks.capacity, textures, z: 16)
         threads = LinePool(420, textures, z: 13)
@@ -110,9 +108,9 @@ final class CyclerScene: SKScene, CyclerHands {
         worldPools = [backLights, rockLights, frontLights, threads, darts]
         rings = RingPool(CyclerSparks.ringCapacity, textures, z: 16)
         rocks = CyclerRocks(textures, z: 8)
-        slingers = CyclerSlingers(z: 10, zoneZ: 5.6)
-        tide = CyclerTide(textures, z: 11)
-        buildView = CyclerBuildView(textures, z: 5.7)
+        slingers = CyclerSlingers(system, z: 10, zoneZ: 5.6)
+        tide = CyclerTide(system.home, textures, z: 11)
+        buildView = CyclerBuildView(system, textures, z: 5.7)
         stations = CyclerStations(textures, z: 5.8)
         probes = CyclerProbes(textures, wakes: game.wakes.count, z: 12)
         look = CyclerRoadView(textures, tide: tide.ballTexture, z: 6)
@@ -170,8 +168,10 @@ final class CyclerScene: SKScene, CyclerHands {
 
     // MARK: Camera
 
+    /// The whole of the system above and below, on a phone held upright, and most
+    /// of it across: how much is the system's to say.
     private var openingCamera: Camera {
-        Camera(scale: max(Self.zoom.lowerBound, min(size.width / 2 / Self.across, size.height / 2 / Self.up)))
+        Camera(scale: max(Self.zoom.lowerBound, min(size.width / 2 / game.system.across, size.height / 2 / (game.system.extent + 10))))
     }
 
     private func layout() {
@@ -196,7 +196,7 @@ final class CyclerScene: SKScene, CyclerHands {
     }
 
     private func project() {
-        projection.update(frameCamera) { game.place($0) }
+        projection.update(frameCamera, in: game.system) { game.place($0) }
     }
 
     /// Where a body is on screen, scene points. Nil once it is gone.
@@ -244,7 +244,7 @@ final class CyclerScene: SKScene, CyclerHands {
         let picked = game.picked?.thing, aim = game.aim, isPulling = (aim?.power ?? 0) > 0
         if fingers.hasCamera { keepView() }
         framing.attend(pick: picked, isPulling: isPulling, isTouching: aim != nil || fingers.areDown)
-        if framing.isActive, frameCamera.frame != Cycler.star, !Cycler.planets.contains(where: { $0.id == frameCamera.frame }) {
+        if framing.isActive, frameCamera.frame != Cycler.star, game.system.planet(frameCamera.frame) == nil {
             stayPut()
             project()
         }
@@ -314,7 +314,7 @@ final class CyclerScene: SKScene, CyclerHands {
         for j in road.joints where Double(steps[j]) >= now {
             let step = Double(steps[j])
             box.add(projection.inFrame(places[j], atStep: step))
-            if let planet = read.sling[j], let body = Cycler.planets.first(where: { $0.id == planet }) {
+            if let planet = read.sling[j], let body = game.system.planet(planet) {
                 box.add(projection.inFrame(body.position(atStep: step), atStep: step), radius: body.drawnRadius)
             }
         }
@@ -322,7 +322,7 @@ final class CyclerScene: SKScene, CyclerHands {
         for pass in read.returns where Double(steps[pass.sample]) >= now {
             let step = Double(steps[pass.sample])
             switch pass.place {
-            case .tide: box.add(projection.inFrame(Cycler.planets[0].position(atStep: step), atStep: step), radius: Cycler.planets[0].drawnRadius)
+            case .tide: box.add(projection.inFrame(game.system.home.position(atStep: step), atStep: step), radius: game.system.home.drawnRadius)
             case let .relay(id): add(id, atStep: step, to: &box)
             }
         }
@@ -480,7 +480,7 @@ final class CyclerScene: SKScene, CyclerHands {
         var hit = thing?.probe
         if hit == nil {
             var reach = CyclerTouch.planet
-            for planet in Cycler.planets {
+            for planet in game.system.planets {
                 let d = ((screenPoint(of: planet.id) ?? .zero) - point).length
                 if d < reach { (hit, reach) = (planet.id, d) }
             }
@@ -531,7 +531,7 @@ final class CyclerScene: SKScene, CyclerHands {
         case .none: nil
         case let .body(id): game.place(id)
         case let .rock(k): game.state.rocks[k].track.position(atStep: game.now, dt: game.dt)
-        case let .mote(j): Comet.present(at: game.now * game.dt, config: game.state.config)?
+        case let .mote(j): Comet.present(at: game.now * game.dt, config: game.state.config, system: game.system)?
                 .position(at: game.now * game.dt - Double(j) * Cycler.cometLag)
         case let .station(id): game.place(id)
         }
@@ -587,7 +587,7 @@ final class CyclerScene: SKScene, CyclerHands {
                 sparks.ring(body.position, from: 2, to: 16 + 20 * closeness, life: 0.6, .white, on: .body(id))
                 sparks.jet(14, body.position, body.velocity, along: body.velocity * -1, speed: 22, spread: 1.1, life: 0.7, size: 6, .cyan)
             }
-            if let k = cyclerSlingers.firstIndex(where: { $0.id == planet }) { flashes.lens[k] = 1 }
+            if let k = game.system.planets.firstIndex(where: { $0.id == planet }), k > 0 { flashes.lens[k - 1] = 1 }
 
         case let .launch(id, load):
             guard let body = world.body(id), let from = world.body(Cycler.tide) else { return }
@@ -685,7 +685,7 @@ final class CyclerScene: SKScene, CyclerHands {
     /// Glitter falling off a comet's tail, about 26 a second.
     private func glitter(_ seconds: Double) {
         let t = game.now * game.dt
-        guard .random(in: 0..<1) < seconds * 26, let comet = Comet.present(at: t, config: game.state.config) else { return }
+        guard .random(in: 0..<1) < seconds * 26, let comet = Comet.present(at: t, config: game.state.config, system: game.system) else { return }
         let back = Double.random(in: 0...Double(Cycler.cometMotes) * Cycler.cometLag * 1.6)
         let at = comet.position(at: t - back), before = comet.position(at: t - back - 0.05), far = max(1, at.length)
         // Left behind, drifting on at a part of the comet's speed, and a little outward.
@@ -764,7 +764,7 @@ final class CyclerScene: SKScene, CyclerHands {
             case .none: nil
             case let .body(id): game.place(id)
             case let .rock(k): rocks.places[k]
-            case let .mote(j): Comet.present(at: now * game.dt, config: game.state.config)?.position(at: now * game.dt - Double(j) * Cycler.cometLag)
+            case let .mote(j): Comet.present(at: now * game.dt, config: game.state.config, system: game.system)?.position(at: now * game.dt - Double(j) * Cycler.cometLag)
             case let .station(id): game.place(id)
             }
         }

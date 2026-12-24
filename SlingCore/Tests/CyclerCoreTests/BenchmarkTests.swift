@@ -9,7 +9,7 @@ struct BenchmarkTests {
     static func busy() throws -> CyclerSession {
         var s = CyclerSession()
         s.state.stage = 5
-        s.advance(steps: Int(Comet(number: 0, config: s.state.config).periapsisTime / dt) - 600)
+        s.advance(steps: Int(Comet(number: 0, config: s.state.config, system: .classic).periapsisTime / dt) - 600)
         _ = try s.putStation(.gate, radius: 240, angle: 0.9)
         _ = try s.putStation(.relay, radius: 240, angle: 0.6)
         _ = try s.putStation(.relay, radius: 300, angle: 3)
@@ -23,7 +23,7 @@ struct BenchmarkTests {
         let start = try Self.busy(), clock = ContinuousClock(), steps = 1200
         #expect(start.state.probes.count == 10)
         #expect(start.state.stations.count == 3)
-        #expect(Comet.present(at: Double(start.step) * dt, config: start.state.config) != nil)
+        #expect(Comet.present(at: Double(start.step) * dt, config: start.state.config, system: .classic) != nil)
         var step = Duration.seconds(1e6), preview = step, reading = step
         for _ in 0..<7 {
             var s = start

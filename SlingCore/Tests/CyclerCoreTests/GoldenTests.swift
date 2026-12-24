@@ -54,20 +54,21 @@ struct GoldenTests {
     @Test func everyConstantIsTheWebs() {
         func numbers(_ o: [String: Double]) -> Golden.Value { .object(o.mapValues { .number($0) }) }
         func list(_ v: [Double]) -> Golden.Value { .list(v.map { .number($0) }) }
+        let system = CyclerSystem.classic
         var ours: [String: Golden.Value] = [
-            "extent": Cycler.extent, "lost": Cycler.lost, "pad": Cycler.pad, "launchGrace": Cycler.launchGrace, "cooldown": Cycler.cooldown,
+            "extent": system.extent, "lost": system.lost, "pad": Cycler.pad, "launchGrace": Cycler.launchGrace, "cooldown": Cycler.cooldown,
             "slingZone": Cycler.slingZone, "regenAfter": Cycler.regenAfter, "nudgeAccel": Cycler.nudgeAccel, "heavyAccel": Cycler.heavyAccel,
             "heavyHold": Cycler.heavyHold, "heavyReach": Cycler.heavyReach, "auraGrow": Cycler.auraGrow, "seedCooldown": Cycler.seedCooldown,
-            "reclaimCooldown": Cycler.reclaimCooldown, "flowFull": Cycler.flowFull, "innerRocks": Double(Cycler.innerRocks),
+            "reclaimCooldown": Cycler.reclaimCooldown, "flowFull": Cycler.flowFull, "innerRocks": Double(system.belts[0].count),
         ].mapValues { .number($0) }
-        ours["star"] = numbers(["mass": Cycler.starMass, "radius": Cycler.starRadius])
-        ours["drawn"] = numbers(Dictionary(uniqueKeysWithValues: Cycler.planets.map { ("\($0.id.rawValue)", $0.drawnRadius) }))
+        ours["star"] = numbers(["mass": system.starMass, "radius": system.starRadius])
+        ours["drawn"] = numbers(Dictionary(uniqueKeysWithValues: system.planets.map { ("\($0.id.rawValue)", $0.drawnRadius) }))
         ours["orbit"] = numbers(["near": Cycler.orbitNear, "far": Cycler.orbitFar, "e": Cycler.orbitMaxEccentricity])
         ours["comet"] = numbers(["motes": Double(Cycler.cometMotes), "lag": Cycler.cometLag, "head": Cycler.cometHeadOre, "ore": Cycler.cometMoteOre, "reach": Cycler.cometReach])
-        ours["belt"] = list([Cycler.belt.inner, Cycler.belt.width])
+        ours["belt"] = list([system.belts[1].inner, system.belts[1].width])
         ours["stages"] = .list(Cycler.stages.map { s in numbers(["total": s.total].merging(s.flow.map { ["flow": $0] } ?? [:]) { $1 }) })
         ours["seeds"] = .object(["relay": list(Cycler.seedStages(.relay).map(Double.init)), "gate": list(Cycler.seedStages(.gate).map(Double.init))])
-        ours["planets"] = .list(Cycler.planets.map { p in
+        ours["planets"] = .list(system.planets.map { p in
             .object(["id": .number(Double(p.id.rawValue)), "name": .string(p.name), "r": .number(p.orbitRadius), "mass": .number(p.mass),
                      "radius": .number(p.radius), "phase": .number(p.phase), "color": list((0..<3).map { Double(p.color[$0]) })])
         })
@@ -104,7 +105,7 @@ struct GoldenTests {
     @Test func comets() {
         #expect(golden.comets.count == 6)
         for g in golden.comets {
-            let c = Comet(number: g.n, config: CyclerConfig())
+            let c = Comet(number: g.n, config: CyclerConfig(), system: .classic)
             #expect(c.direction == g.dir)
             #expect(c.grade == g.grade)
             close(c.periapsisTime, g.t0); close(c.periapsisDistance, g.q); close(c.periapsisAngle, g.w); close(c.span, g.span)
@@ -117,7 +118,7 @@ struct GoldenTests {
         #expect(golden.orbits.count == 4)
         for g in golden.orbits {
             let d = try #require(deployOrbit(position: Vec2(g.state[0], g.state[1]), velocity: Vec2(g.state[2], g.state[3]),
-                                             atStep: 600, config: CyclerConfig(), dt: dt))
+                                             atStep: 600, config: CyclerConfig(), system: .classic, dt: dt))
             close(d.orbit, g.orbit)
             let snap = d.snap.map { $0.planet.rawValue * ($0.side == .ahead ? 1 : -1) } ?? 0
             #expect(snap == g.snap)
@@ -139,7 +140,7 @@ struct GoldenTests {
         var s = CyclerSession()
         let direction = s.heading(g.rel)
         close(direction, g.dir)
-        let body = probeBody(id: BodyID(100), direction: direction, dv: g.dv, atStep: g.step, dt: dt)
+        let body = probeBody(id: BodyID(100), direction: direction, dv: g.dv, atStep: g.step, system: .classic, dt: dt)
         close(body.position, g.spawn)
         close(body.velocity, Array(g.spawn[2...]))
         try s.commit(.launch(Launch(direction: direction, dv: g.dv, load: .light)), atStep: g.step)

@@ -11,7 +11,7 @@ struct CyclerProjection {
         let weight: Double
         let place: Vec2
         /// Its place is a function of the step.
-        let planet: Cycler.Planet?
+        let planet: CyclerSystem.Planet?
     }
 
     private(set) var camera = Camera(scale: 1)
@@ -35,14 +35,14 @@ struct CyclerProjection {
     /// The world point in the middle of the screen.
     var middle: Vec2 { origin + camera.center }
 
-    mutating func update(_ frame: FrameCamera, place: (BodyID) -> Vec2?) {
+    mutating func update(_ frame: FrameCamera, in system: CyclerSystem, place: (BodyID) -> Vec2?) {
         camera = frame.camera
         parts.removeAll(keepingCapacity: true)
         origin = .zero
         isMoving = false
         for share in frame.mix {
             guard let at = place(share.body) else { continue }
-            let planet = Cycler.planets.first { $0.id == share.body }
+            let planet = system.planet(share.body)
             parts.append(Part(weight: share.weight, place: at, planet: planet))
             origin = origin + at * share.weight
             if planet != nil { isMoving = true }
@@ -116,8 +116,8 @@ final class CyclerBackdrop {
     /// The star's corona, world units.
     private static let corona = 92.0
 
-    init() {
-        tracks = Cycler.planets.map { p in
+    init(_ system: CyclerSystem) {
+        tracks = system.planets.map { p in
             CircleNode(.rgb(Double(p.color.x), Double(p.color.y), Double(p.color.z)), width: 1, z: 4)
         }
         let ray = CyclerTextures.rays()
@@ -133,18 +133,16 @@ final class CyclerBackdrop {
             node.addChild(layer)
             stars.append((drift, layer))
         }
-        let inner = Cycler.belt.inner, outer = inner + Cycler.belt.width
-        let bands: [(seed: UInt64, from: Double, to: Double, tint: (Double, Double, Double))] = [
-            (3, 112, 130, (255, 186, 120)), (5, inner, outer, (255, 205, 128)), (8, 315, 360, (110, 220, 255)),
-        ]
-        for band in bands {
-            let dust = CyclerTextures.dust(seed: band.seed, inner: band.from, outer: band.to, band.tint)
+        for (k, belt) in system.belts.enumerated() {
+            // The colour of its ore, warmer nearer the star.
+            let tint = belt.grade >= 5 ? (190.0, 150.0, 255.0) : belt.grade >= 3 ? (110, 220, 255) : belt.outer < system.home.orbitRadius ? (255, 186, 120) : (255, 205, 128)
+            let dust = CyclerTextures.dust(seed: [3, 5, 8][k % 3], inner: belt.inner, outer: belt.outer, tint)
             let sprite = SKSpriteNode(texture: dust.texture)
             sprite.blendMode = .add
             sprite.alpha = 0.9
             sprite.zPosition = 3
             node.addChild(sprite)
-            belts.append((sprite, dust.reach, Cycler.orbitRate(radius: (band.from + band.to) / 2)))
+            belts.append((sprite, dust.reach, system.orbitRate(radius: (belt.inner + belt.outer) / 2)))
         }
         tracks.forEach { node.addChild($0.node) }
         for ray in rays {
@@ -193,10 +191,10 @@ final class CyclerBackdrop {
             belt.sprite.size = CGSize(width: 2 * belt.reach * scale, height: 2 * belt.reach * scale)
             belt.sprite.zRotation = (belt.rate * f.now * Cycler.engine.dt).truncatingRemainder(dividingBy: 2 * .pi)
         }
-        for (track, planet) in zip(tracks, Cycler.planets) { track.show(middle, radius: planet.orbitRadius * scale, alpha: 0.13) }
+        for (track, planet) in zip(tracks, f.game.system.planets) { track.show(middle, radius: planet.orbitRadius * scale, alpha: 0.13) }
 
         // A white-hot core in a corona that breathes, with long faint rays turning slowly through each other.
-        let r = max(5, Cycler.starRadius * scale), wide = Self.corona * scale
+        let r = max(5, f.game.system.starRadius * scale), wide = Self.corona * scale
         let breath = 1 + 0.03 * sin(f.time * 0.9) + 0.02 * sin(f.time * 2.3)
         glows.glow(.amber, middle, wide * 1.25 * breath, 0.5)
         glows.glow(.gold, middle, r * 4.2 * (2 - breath), 0.75)

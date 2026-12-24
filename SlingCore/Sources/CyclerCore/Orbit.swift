@@ -47,35 +47,34 @@ public struct LagrangePoint: Equatable, Sendable {
     public enum Side: Equatable, Sendable { case ahead, behind }
     public let planet: BodyID
     public let side: Side
+}
 
-    /// Both of every planet, in the planets' order, the one ahead first.
-    public static let all: [(point: LagrangePoint, orbit: Orbit)] = Cycler.planets.flatMap { p in
-        [(Side.ahead, 1.0), (.behind, -1.0)].map { side, sign in
-            (LagrangePoint(planet: p.id, side: side),
-             Orbit(semiMajorAxis: p.orbitRadius, eccentricity: 0, periapsisAngle: 0,
-                   meanMotion: Cycler.orbitRate(radius: p.orbitRadius),
-                   meanAnomalyAtStart: p.phase + (sign * Double.pi) / 3))
-        }
-    }
+/// And the circle it goes round on.
+public struct LagrangeTrack: Equatable, Sendable {
+    public let point: LagrangePoint
+    public let orbit: Orbit
 }
 
 /// The track a seed at `position` going at `velocity` would be unfolded onto
-/// at `step`: a planet's L4 or L5 if it is within reach of one, else the
+/// at `step`: the nearest planet's L4 or L5 within reach, if there is one, else the
 /// ellipse it is on round the star alone. Nil where that ellipse isn't one to
 /// keep: open, too stretched, too near the star, or out past the edge.
 public func deployOrbit(
-    position p: Vec2, velocity v: Vec2, atStep step: Int, config: CyclerConfig, dt: Double
+    position p: Vec2, velocity v: Vec2, atStep step: Int, config: CyclerConfig, system: CyclerSystem, dt: Double
 ) -> (orbit: Orbit, snap: LagrangePoint?)? {
-    for l in LagrangePoint.all where (p - l.orbit.position(atStep: Double(step), dt: dt)).length < config.snapRadius {
-        return (l.orbit, l.point)
+    var nearest: LagrangeTrack?, reach = config.snapRadius
+    for l in system.lagrangeTracks {
+        let d = (p - l.orbit.position(atStep: Double(step), dt: dt)).length
+        if d < reach { (nearest, reach) = (l, d) }
     }
-    let mu = Cycler.starMass, r = p.length, energy = (v.x * v.x + v.y * v.y) / 2 - mu / r
+    if let nearest { return (nearest.orbit, nearest.point) }
+    let mu = system.starMass, r = p.length, energy = (v.x * v.x + v.y * v.y) / 2 - mu / r
     guard energy < 0 else { return nil }
     let a = -mu / (2 * energy), h = p.x * v.y - p.y * v.x
     let ex = (v.y * h) / mu - p.x / r, ey = (-v.x * h) / mu - p.y / r
     let e = (ex * ex + ey * ey).squareRoot()
     guard e <= Cycler.orbitMaxEccentricity, a * (1 - e) >= Cycler.orbitNear,
-          a * (1 + e) <= Cycler.lost * Cycler.orbitFar, h != 0
+          a * (1 + e) <= system.lost * Cycler.orbitFar, h != 0
     else { return nil }
     let n = (h < 0 ? -1.0 : 1.0) * (mu / (a * a * a)).squareRoot(), time = Double(step) * dt
     if e == 0 {

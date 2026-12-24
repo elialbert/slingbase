@@ -8,10 +8,10 @@ import SlingCore
 /// ## The promise
 /// A save made by any build opens in every later one. So the file says which
 /// version of the format it is in, each version is a set of types of its own
-/// that is never changed once it has shipped (`SaveV1`), and
+/// that is never changed once it has shipped (`SaveV1`, `SaveV2`), and
 /// fixtures/cycler/saves/ holds saves of every version that a test opens. What
 /// is saved changes by adding a version: a new set of types, `version` one
-/// higher, and here a way from each older one to the live types.
+/// higher, and a way from the one before to it (`SaveV1.upgraded`).
 ///
 /// ## The file
 /// One line, `cycler-save <version> <checksum>`, then JSON. The checksum
@@ -23,7 +23,7 @@ import SlingCore
 /// lost at the next save.
 public struct CyclerSave: Sendable {
     /// The version this build writes.
-    public static let version = 1
+    public static let version = 2
 
     /// A camera, in the frame of a body.
     public struct View: Equatable, Sendable {
@@ -78,7 +78,7 @@ public struct CyclerSave: Sendable {
     }
 
     public func encoded() throws -> Data {
-        let body = try SaveV1(self).json()
+        let body = try SaveV2(self).json()
         return Data(Self.header(version: Self.version, body: body).utf8) + body
     }
 
@@ -93,7 +93,8 @@ public struct CyclerSave: Sendable {
         let body = Data(data[(end + 1)...])
         guard line == Self.header(version: version, body: body) else { throw .damaged }
         switch version {
-        case 1: self = try SaveV1.read(body).save()
+        case 1: self = try SaveV1.read(body).upgraded.save()
+        case 2: self = try SaveV2.read(body).save()
         default: throw .newer(version: version)
         }
     }
@@ -101,6 +102,34 @@ public struct CyclerSave: Sendable {
     /// FNV-1a, 64 bits. Any one byte changed changes it.
     static func checksum(_ bytes: some Sequence<UInt8>) -> UInt64 {
         bytes.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
+    }
+}
+
+/// What the JSON of one version says, as types of its own.
+protocol SaveForm: Codable {
+    static var version: Int { get }
+}
+
+extension SaveForm {
+    func json() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(self)
+    }
+
+    static func read(_ body: Data) throws(CyclerSaveError) -> Self {
+        do {
+            let form = try JSONDecoder().decode(Self.self, from: body)
+            // Is all of it there again? Compared as values, not as text, which is the library's affair.
+            let was = try JSONSerialization.jsonObject(with: body) as? NSDictionary
+            let now = try JSONSerialization.jsonObject(with: form.json()) as? NSDictionary
+            guard let was, was == now else { throw CyclerSaveError.invalid("there is something in it that version \(version) doesn't have") }
+            return form
+        } catch let error as CyclerSaveError {
+            throw error
+        } catch {
+            throw .invalid("\(error)")
+        }
     }
 }
 

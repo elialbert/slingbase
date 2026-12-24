@@ -39,6 +39,7 @@ public struct CyclerPredictor: Sendable {
     private let gates: [Station]
     private var insideGates: SlotSet
     private let config: CyclerConfig
+    private let lost: Double
 
     private init(_ probe: Probe, session: CyclerSession, madeAt: Int) {
         var probe = probe
@@ -51,6 +52,7 @@ public struct CyclerPredictor: Sendable {
         gates = session.state.stations.filter { $0.kind == .gate }
         insideGates = probe.insideGates
         config = session.state.config
+        lost = session.state.system.lost
         path = PredictedPath(probe: probe, madeAt: madeAt)
         sample()
     }
@@ -82,7 +84,8 @@ public struct CyclerPredictor: Sendable {
             ahead.world = try ahead.world.removing(ships: ahead.world.bodies.filter(\.isShip).map(\.id))
             try ahead.world.advance(to: step)
             ahead.world = try ahead.world.adding(
-                probeBody(id: id, direction: launch.direction, dv: launch.dv, atStep: step, dt: ahead.world.config.dt))
+                probeBody(id: id, direction: launch.direction, dv: launch.dv, atStep: step,
+                          system: ahead.state.system, dt: ahead.world.config.dt))
         } catch { return nil }
         self.init(Probe(id: id, born: step, load: load, config: ahead.state.config), session: ahead, madeAt: session.step)
     }
@@ -106,7 +109,7 @@ public struct CyclerPredictor: Sendable {
         do { try world.advance(steps: 1) } catch { preconditionFailure("one step on: \(error)") }
         guard let body = world.body(path.probe.id) else { return }
         // (in the order of `CyclerRules.afterStep`)
-        if let reason = loss(of: body) {
+        if let reason = loss(of: body, lost: lost) {
             path.end = .init(reason: reason, step: world.step, position: body.position, body: body.crash?.body)
             return
         }
