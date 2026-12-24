@@ -395,15 +395,14 @@ struct CyclerSceneTests {
         #expect(p.scene.frameCamera.frame == id)
         p.frames(60)
         #expect(try #require(p.scene.screenPoint(of: id)).length < 1)
-        // Gone: nothing jumps, and the view stays where it was, in the star's frame.
+        // Gone: nothing jumps, and the view goes home, which is the opening view, in the star's frame.
         let before = try #require(p.scene.screenPoint(of: Cycler.star))
         p.game.commit(.retire(id))
         while !p.game.state.probes.isEmpty { p.frames(1) }
         let after = try #require(p.scene.screenPoint(of: Cycler.star))
         #expect((after - before).length < 5, "the view jumped")
-        p.frames(90)
-        #expect(p.scene.frameCamera.frame == Cycler.star)
-        #expect(p.scene.screenPoint(of: Cycler.star) == after)
+        p.frames(240)
+        #expect(p.scene.frameCamera == CyclerPlayer().scene.frameCamera)
     }
 
     // MARK: VoiceOver
