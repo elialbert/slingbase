@@ -2,8 +2,11 @@
 
 An iOS orbital-mechanics toy that later becomes a strategy game. One player
 (Eli), TestFlight only. The product brief is [docs/vision.md](docs/vision.md);
-Phase 1 (its section 9, "the gravity toy") is the current work. Don't build
-game rules, economy, opponents, menus or tutorials until a ticket asks.
+Phases 1 and 2 (the gravity toy and its refinement) are built. The current
+work is porting **cycler**, the game the web prototype settled on, to the app:
+[docs/cycler-ios-port.md](docs/cycler-ios-port.md) is the brief and the
+`cycler-*` tickets ask for it piece by piece. Don't build game rules, economy,
+opponents, menus or tutorials beyond what a ticket asks.
 
 ## Layout
 
@@ -19,6 +22,14 @@ game rules, economy, opponents, menus or tutorials until a ticket asks.
 - `scripts/ci.sh`: everything CI checks. `scripts/testflight.sh`: Release
   archive + export (`--upload` sends it to TestFlight; coordinator only).
 - `tasks/`: the factory's tickets.
+- `web/`: the browser prototype (TypeScript, Vite, its own `package.json`,
+  tests and README). A design sandbox and the reference for behaviour and
+  numbers being ported; it follows the same engine contract. Nothing in it
+  touches the Xcode project or `scripts/ci.sh`. iOS tickets read it and don't
+  edit it.
+- `fixtures/`: numbers shared by both sides. The web writes them
+  (`fixtures/cycler/golden.json` from `web/scripts/cycler-golden.ts`); Swift
+  tests read them. Don't edit them by hand.
 
 ## Architecture rules
 
@@ -40,8 +51,11 @@ game rules, economy, opponents, menus or tutorials until a ticket asks.
   previewed path exactly (a test pins this). Cap preview horizons or cancel
   stale predictions to stay responsive; never use a different integrator.
 - **Game rules stay out of the engine.** Scoring, resources, turns and
-  objectives (later phases) sit on top of SlingCore and use its public API;
-  they don't add fields to its step.
+  objectives sit on top of SlingCore and use its public API; they don't add
+  fields to its step. Cycler's rules are their own pure-Swift target beside
+  SlingCore, under the same import rule, and are as deterministic: a rule that
+  changes motion does it through an engine input at a step, and a preview runs
+  the same rule function as the game.
 - Units are game units (tuned for play, not astronomy). Keep constants in one
   place with a comment saying what they control.
 

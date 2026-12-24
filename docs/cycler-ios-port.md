@@ -1,0 +1,173 @@
+# Porting cycler to iOS
+
+A brief for the factory workers who build **cycler**, the game the web prototype settled on, in the
+native app. Written 2026-12-23 against `web/` at commit `0661a58`. It follows
+[web-prototype-handoff.md](web-prototype-handoff.md): same semantics, same numbers, UI described in
+words and pictures, one ticket per piece (`tasks/backlog/0017` to `0022`).
+
+Read first, in this order:
+
+1. [vision.md](vision.md), sections 1, 5, 6, 13.
+2. [toy-cycler-skimming.md](toy-cycler-skimming.md): the game's design. Its anti-goals (§1) hold on iOS.
+3. [cycler-evolution.md](cycler-evolution.md): seeds, stations, gates, flow.
+4. [web-gameplay-play-log.md](web-gameplay-play-log.md), from "Cycler: the game" on: what was built,
+   where it left the specs and why. **Where a spec and the play log disagree, the play log and the
+   code are right.**
+5. `web/README.md`, "The game: cycler": every control in one table.
+
+The web code is the reference for behaviour and numbers. Read it; don't transliterate it. It is
+written for a canvas and a JS heap, and the app has its own architecture (AGENTS.md).
+
+## What the player gets
+
+The app opens into cycler. No menus, no words. Tide (blue) is home; pull back from it to fling a
+probe; probes never stop, skim ore off rocks they pass, and hand it over each time they swing
+through Tide's aura. Ore lights more slots (up to ten probes) and wakes the system in five stages.
+From stage 2 the player builds: seeds flung from Tide and unfolded into relay stations and a sling
+gate. Tide's light and sound follow what it takes in a minute. Pictures: `docs/cycler-shots/`.
+
+**Owner-may-flip defaults** (Eli hasn't ruled; say in the report if you flip one):
+
+- Cycler replaces the gravity toy as what the app opens into. The Phase 1–2 scene stays reachable
+  behind a `#if DEBUG` switch and its tests keep passing; nothing of it is deleted.
+- No time controls, rewind or undo in cycler (the web has none: the clock runs at 1×, slows while a
+  finger aims). `Timeline` stays for the old scene.
+- No tuning panel on iOS. The web panel's defaults are the numbers; they live in one config struct.
+- The web's `?x=arcade` and everything under `web/src/game/` other than `cycler.ts` and
+  `toysystem.ts` is an older experiment. Don't port it.
+
+## Where things are on the web, and where they go
+
+| Web | What it is | iOS |
+| --- | --- | --- |
+| `web/src/sim/world.ts` | the engine (a superset of SlingCore: rails, fuel, docking, spawn) | SlingCore gains only what cycler needs: rails and adding/removing ships (0017) |
+| `web/src/game/toysystem.ts` | circular tracks, seeded PRNG, the session (log, checkpoint, replay) | a new pure-Swift target beside SlingCore (0018) |
+| `web/src/game/cycler.ts` | all the rules, `readPath`, the gate rule shared with previews | the same target (0018) |
+| `web/src/sim/forecast.ts`, `app/runner.ts`, `forecastworker.ts` | previews off the main thread | a predictor in the rules target that steps a copied `World` and runs the gate rule after each step; run off the main actor, cancellable (0018, used by 0019) |
+| `web/src/app/toyshell.ts` | canvas, camera, fingers, clock | the existing scene, camera and clock (0019) |
+| `web/src/app/cyclerrender.ts`, `toydraw.ts`, `particles.ts` | the picture | SpriteKit (0019, 0020, 0021) |
+| `web/src/app/cyclertoy.ts`, `toyaim.ts` | what a touch means | 0019 (launch), 0020 (pick, nudge, pill), 0021 (building) |
+| `web/src/app/toysound.ts`, `audio.ts` | synthesised sound, `navigator.vibrate` | AVAudioEngine and Core Haptics (0022) |
+| `web/test/cycler.test.ts` | 19 behaviour tests | the same behaviours as Swift Testing tests (0018) |
+| `web/scripts/cycler-golden.ts` → `fixtures/cycler/golden.json` | numbers to match | read by the rules tests (0018) |
+
+## The engine: what differs, and what to do about it
+
+Both engines follow the same contract (handoff brief, "The engine contract"): G = 1, dt = 1/120,
+kick–drift–kick, ascending id order, swept collisions. Cycler needs three things SlingCore lacks.
+
+1. **Rails.** Cycler's planets are not integrated. Each rides a circle round the pinned star:
+   `θ = phase + w·(step·dt)`, `x = r·cos θ`, `y = r·sin θ`, `w = √(M/r³)`; velocity is the
+   derivative, `(−r·w·sin θ, r·w·cos θ)`. They still attract ships. This is what lets a preview, a rock or a
+   station ask where a planet will be without simulating, and what keeps loops through a light Tide
+   closed. In the web engine a rail body is placed at its track's position for the new step before
+   forces are summed; mirror that order (`world.ts`, `placeRails`, and where it is called in
+   `stepOnce`).
+2. **Ships come and go.** A launch adds a ship at a step; a crash, an escape, a retirement or an
+   unfolding removes one. Nothing is pulled by a ship, so the rest of the world must evolve
+   bit-identically with or without it (web: `without()` and its test). The web spawns through an
+   engine input (`spawn`); on iOS `World` is a value, so plain `adding`/`removing` between steps,
+   called by the rules at a logged action's step, is enough.
+3. **Fuel that refills.** The web engine keeps fuel on the ship and the rules top it up (`fuel`
+   input). SlingCore keeps fuel out of the engine (0014: a function of the input log). **Keep it out:**
+   make a probe's nudge fuel rule state. A nudge is a logged action; the rules check and deduct its
+   Δv when it is committed and schedule a plain finite burn; recharging adds to the number; a
+   gate's push is a plain instant impulse and costs nothing. This matches the web everywhere except
+   one corner (two overlapping nudges that together ask for more than the tank: the web lets the
+   second run dry mid-burn, reserving at commit refuses it), and it removes the web's fuel
+   bookkeeping round the gate. Trajectories are unaffected.
+
+Things the web engine has that cycler turns off or never uses, so nothing to port: docking,
+targets, bases, pads, slow catch, encounter events (`toyConfig()`), softening.
+
+**Numbers.** The star is 270 000 with radius 16; Tide (id 2) r 165, mass 1, radius 0.5; Dune (3)
+r 265, mass 2000, radius 5; Atlas (4) r 390, mass 6000, radius 8. These are not the demo system's
+(`DemoSystem.swift`); cycler has its own. Planets are drawn bigger than they collide
+(`CYCLER.drawn`). Every constant is in `cyclerConfig()` and `CYCLER` at the top of
+`web/src/game/cycler.ts`, with a comment on what it controls, and all of them are in the fixture
+under `config` and `constants`.
+
+## The rules, in the order a step runs them
+
+`cyclerRules.apply` (logged actions, before physics) and `cyclerRules.postStep` (after physics) in
+`web/src/game/cycler.ts` are the specification. In brief, after each engine step, for each probe:
+
+1. Lost if it has crashed or is beyond `lost` (574): its slot lights again after 2 s. A seed is back at Tide after 3 s.
+2. Gates: a probe that has just come inside a gate (22) is pushed 5 along the gate's axis. Once a pass.
+3. Skim: every rock within reach gives ore, more the nearer and the slower the relative speed
+   (`skimFlow`). A full hold trades up to richer ore. A comet's dust the same, from further.
+4. Home or a relay: inside Tide's aura (50, 62.5 from stage 1) or within 40 of a relay station, beam
+   45 ore/s and recharge 18 Δv/s. Leaving after handing over counts toward attuning (3 in a row).
+5. Slingshot: a closest pass inside Dune's or Atlas's zone gives 2 Δv and 15 s of doubled skimming.
+
+Then slots, stages, rock regrowth, and the rolling minute of flow. Rocks, comets and stations are
+**not engine bodies**: they are closed-form functions of the step (`trackAt`, `cometAt`, `orbitAt`).
+
+Three things to get exactly right:
+
+- **A preview is the flight.** A launch or nudge is planned 12 steps ahead (`LEAD`) and committed
+  for that step, so what flies is what was drawn, to the bit. With gates, the predictor must run
+  `gateStep` after each step exactly as the rules do. A test pins it (web: "the preview bends
+  exactly as the probe will").
+- **Replay.** Checkpoint + log reproduces state exactly. Everything the player does is a logged
+  action or input at a step.
+- **Order.** Probes, rocks and stations are walked in array order; inputs scheduled in one step
+  apply in the order scheduled. No dictionaries in a step.
+
+`readPath` is not a rule: it paints a predicted path (where it skims, passes home, threads a gate).
+It samples every 8 steps, so its amounts are estimates; the path under it is exact.
+
+## Matching the web: the fixture
+
+`fixtures/cycler/golden.json` is written by `web/scripts/cycler-golden.ts` (deterministic; rerun it
+if the web rules change, and say so in the PR). It holds the config and constants, the seeded
+PRNG's first values, every rock, six comets, four closed-form orbits, a launch sampled each second
+for 30 s, a probe through a gate (game and preview), and a scripted three-minute game.
+
+What must match, and how closely, is for 0018 to establish and justify in a comment (AGENTS.md:
+tolerances are stated, not loosened):
+
+- **Exactly:** the PRNG (integer arithmetic), rock grades and caps, comet grades and directions.
+- **To rounding (about 1e-9 relative):** rock radii and phases, planet positions at step 0, comet
+  elements, orbit elements. These pass through `sin`, `cos`, `atan2`, `cbrt`, which Swift and V8
+  don't promise to round alike.
+- **Closely, and less so with time:** trajectories. The engine's own arithmetic is exact, but
+  planets on rails take a `sin` and `cos` each step, so a last-bit difference there grows along an
+  orbit, fast near a planet. The 30 s launch should agree far better than a pixel; the three-minute
+  game's totals are there to catch a wrong rule (a factor of two, a missed delivery), not a wrong bit.
+- **Within the port, always exactly:** its own replay and its own preview against its own flight.
+
+## The picture and the hand
+
+Described in `web/README.md` (controls), the play log (why each is as it is) and the pictures.
+`cyclerrender.ts` says what is drawn; `cyclertoy.ts` says what a touch means, and its header
+comment is the model in two paragraphs. What doesn't carry over unchanged:
+
+- **Points, not CSS pixels.** The web's touch numbers (`TOUCH` in `cyclertoy.ts`: on-it 56, a tap
+  with nothing nearer 84, on Tide 30, dead zone 16, full pull 130 launch and 160 nudge, power 1.45)
+  were tuned in CSS px on a 390-wide phone. Start from the same numbers in points and say what you
+  changed. Buttons are at least 44 pt (0011).
+- **The pill** sits above the home indicator (safe area), 292 × 58. It is drawn, not UIKit; on iOS
+  its buttons need accessibility labels (below).
+- **No words** on screen. The only numbers: a probe's lifetime worth and a relay's on their pills,
+  and Tide's flow on Tide's pill.
+- **Light.** The web bakes glow sprites and stamps them additively, with no blur filters, and
+  allocates nothing per frame. Do the SpriteKit equivalent (textures made once, additive blend) and
+  hold 120 fps on the phone with ten probes, a comet and everything built (FrameStats).
+- **A thumb is late.** Hit-testing a moving probe looks along where it was over the last 0.25 s
+  (`miss()`); picking happens when the finger lands, not when it lifts. Keep both.
+- **Random numbers** appear only in sparks and sound choices (app side). None in the rules.
+- **Background and relaunch.** After a gap the game goes on from where it was and never races to
+  catch up (web: a frame is never more than 0.1 s). State survives backgrounding; a cold relaunch
+  may start a fresh system unless a ticket says otherwise.
+
+**VoiceOver.** The web has only a label on the canvas. On iOS: the scene has a label saying what
+it is; each pill button is an accessibility element with a label and, where it must be held, a hint
+("Unfold", "Hold to unfold the seed into a station"); Tide, probes and stations are elements that
+can be picked. Holding still applies under VoiceOver through the element's activation.
+
+## Not in scope
+
+The outer system (cycler-evolution.md part 3) is not built on the web. The numbers marked "not
+tuned by play" in the play log (gate size, stage pace, flow thresholds) may move; they are config,
+so a later ticket can change them without touching code.
