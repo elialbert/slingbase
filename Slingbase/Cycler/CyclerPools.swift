@@ -85,17 +85,19 @@ final class GlowPool: SpritePool {
 /// Straight pieces of line. Colours are made once by whoever draws: a new one
 /// each frame would be an allocation.
 final class LinePool: SpritePool {
-    private let spread: Double
+    private let spread: Double, overlap: Double
     private var colors: [SKColor]
 
     /// `skirt`: with a faint glow either side; else plain.
     init(_ capacity: Int, _ textures: CyclerTextures, skirt: Bool = true, z: Double) {
         spread = skirt ? CyclerTextures.ribbonSpread : CyclerTextures.solidSpread
+        overlap = skirt ? CyclerTextures.ribbonFade : 0
         colors = Array(repeating: .white, count: capacity)
         super.init(capacity, texture: skirt ? textures.ribbon : textures.solid, blend: skirt ? .add : .alpha, z: z)
         for s in sprites {
             s.color = .white
             s.colorBlendFactor = 1
+            if skirt { s.centerRect = CyclerTextures.ribbonMiddle }
         }
     }
 
@@ -114,8 +116,8 @@ final class LinePool: SpritePool {
     private func put(_ s: SKSpriteNode, _ k: Int, _ a: Vec2, _ b: Vec2, _ width: Double, _ color: SKColor, _ alpha: Double) {
         let d = b - a
         s.position = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-        // (a hair long, so no gap shows where two meet at a bend)
-        s.size = CGSize(width: d.length + 0.35, height: width * spread)
+        // (the ends fade into the next piece's: see `ribbonFade`)
+        s.size = CGSize(width: d.length + overlap, height: width * spread)
         s.zRotation = atan2(d.y, d.x)
         s.alpha = min(1, max(0, alpha))
         if colors[k] !== color {

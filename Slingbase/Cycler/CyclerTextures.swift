@@ -56,6 +56,12 @@ struct CyclerTextures {
     /// A line's cross-section: a bright core in a faint skirt `ribbonSpread` times as wide.
     let ribbon: SKTexture
     static let ribbonSpread = 4.0
+    /// Its ends fade over this many points, so that two pieces overlapping by as
+    /// much add up to one: a bend shows neither a gap nor a bead of doubled light.
+    static let ribbonFade = 1.5
+    /// The part of the ribbon between the fades, the only part that stretches.
+    static let ribbonMiddle = CGRect(x: ribbonFade / ribbonLength, y: 0, width: 1 - 2 * ribbonFade / ribbonLength, height: 1)
+    private static let ribbonLength = 4.0
     /// A plain anti-aliased line, `solidSpread` times as wide as it looks.
     let solid: SKTexture
     static let solidSpread = 1.5
@@ -97,7 +103,7 @@ struct CyclerTextures {
                 (0.14, .rgb(red, green, blue, 0.75)), (0.42, .rgb(red, green, blue, 0.2)), (1, .rgb(red, green, blue, 0)),
             ])
         }
-        ribbon = Self.crossSection(height: 64) { v in
+        ribbon = Self.crossSection(height: 64, length: Self.ribbonLength, fade: Self.ribbonFade) { v in
             let core = 1 / Self.ribbonSpread, edge = 0.09
             let a = min(1, max(0, (core - v) / edge + 0.5))
             // (0.18 of the core just outside it, easing to nothing at the edge)
@@ -171,13 +177,24 @@ struct CyclerTextures {
     }
 
     /// A strip to be stretched along x, white, `alpha(v)` at v (0 the middle, 1 the edge) across.
-    private static func crossSection(height: Double, _ alpha: (Double) -> Double) -> SKTexture {
-        bake(width: 8, height: height) { g in
-            for y in 0..<Int(height) {
-                g.setFillColor(SKColor(white: 1, alpha: alpha(abs((Double(y) + 0.5) / height * 2 - 1))).cgColor)
-                g.fill(CGRect(x: 0, y: Double(y), width: 8, height: 1))
+    /// `length` and the `fade` at each end are in points; `height` is in pixels.
+    private static func crossSection(height: Double, length: Double = 4, fade: Double = 0, _ alpha: (Double) -> Double) -> SKTexture {
+        let fine = 8.0, format = UIGraphicsImageRendererFormat()
+        format.scale = fine
+        format.opaque = false
+        format.preferredRange = .standard
+        let image = UIGraphicsImageRenderer(size: CGSize(width: length, height: height / fine), format: format).image { context in
+            for x in 0..<Int(length * fine) {
+                let along = (Double(x) + 0.5) / fine, end = min(along, length - along)
+                let ramp = fade > 0 ? min(1, end / fade) : 1
+                for y in 0..<Int(height) {
+                    let v = abs((Double(y) + 0.5) / height * 2 - 1)
+                    context.cgContext.setFillColor(SKColor(white: 1, alpha: ramp * alpha(v)).cgColor)
+                    context.cgContext.fill(CGRect(x: Double(x) / fine, y: Double(y) / fine, width: 1 / fine, height: 1 / fine))
+                }
             }
         }
+        return SKTexture(image: image)
     }
 
     static func gradient(_ stops: [Stop]) -> CGGradient {
