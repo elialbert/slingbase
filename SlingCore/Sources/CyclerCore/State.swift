@@ -213,6 +213,9 @@ public struct CyclerState: Equatable, Sendable {
     public internal(set) var rings = Rings()
     /// The step the builder is back at Tide, if it is on its way.
     public internal(set) var builderBack: Int?
+    /// The step the last ring, home's, closed at: the game is finished. Nothing can be launched
+    /// from then on, and all else here stays as it was then, but for what is still in flight.
+    public internal(set) var finished: Int?
 
     public init(config: CyclerConfig = CyclerConfig(), system: CyclerSystem = .classic) {
         self.config = config
@@ -258,9 +261,10 @@ public struct CyclerState: Equatable, Sendable {
         stage >= Cycler.heavyStage && probes.count { $0.heavy } < slots / Cycler.heavyShare
     }
 
-    /// Can Tide fling this now?
+    /// Can Tide fling this now? Nothing, once the game is finished.
     public func canLaunch(_ load: Load) -> Bool {
-        switch load {
+        guard finished == nil else { return false }
+        return switch load {
         case .light: slotsReady > 0
         case .heavy: slotsReady > 0 && nextIsHeavy
         case let .seed(kind): seedsReady(kind) > 0

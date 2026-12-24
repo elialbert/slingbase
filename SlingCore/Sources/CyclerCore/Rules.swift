@@ -65,6 +65,7 @@ enum CyclerRules {
 
     static func afterStep(state s: inout CyclerState, world: inout World, events: inout [CyclerEvent]) {
         let step = world.step, dt = world.config.dt
+        guard s.finished == nil else { return keepFlying(state: &s, world: &world, events: &events) }
         cool(&s, step: step, events: &events)
         rollFlow(&s.flow, second: step / steps(1, dt))
         noticeNudges(&s, world: world, events: &events)
@@ -110,6 +111,27 @@ enum CyclerRules {
             events.append(.stage(s.stage))
         }
         if s.config.renewal == .slowRegen, step % Cycler.eventEvery == 0 { regrow(&s, step: step, dt: dt) }
+    }
+
+    /// After a finished game's step: what flies goes on flying, gates push it (a preview has them
+    /// push it), and it can be lost. It skims nothing and hands nothing over, and Tide is as it was.
+    private static func keepFlying(state s: inout CyclerState, world: inout World, events: inout [CyclerEvent]) {
+        let lost = s.system.lost
+        var gone: [BodyID] = []
+        for i in s.probes.indices {
+            let id = s.probes[i].id
+            guard let body = world.body(id) else { continue }
+            if let reason = loss(of: body, lost: lost) {
+                lose(s.probes[i], body, reason, state: &s, world: world, events: &events)
+                gone.append(id)
+            } else if !s.stations.isEmpty,
+                      let fired = gateStep(s.stations, inside: &s.probes[i].insideGates, body: body, world: &world, config: s.config) {
+                events.append(.gate(probe: id, station: fired))
+            }
+        }
+        guard !gone.isEmpty else { return }
+        s.probes.removeAll { gone.contains($0.id) }
+        remove(gone, from: &world)
     }
 
     /// Lost probes' slots light again; seeds and the builder arrive back at Tide.
@@ -276,7 +298,7 @@ enum CyclerRules {
 
     /// Whatever is handed over, wherever, grows the oldest open ring as well (it is spent on
     /// nothing: all that worth does, it does besides). What is over when that closes goes to the
-    /// next. When every other planet's is closed, Tide's own begins.
+    /// next. When every other planet's is closed, Tide's own begins, and when that closes the game is finished.
     private static func grow(_ s: inout CyclerState, by worth: Double, step: Int, events: inout [CyclerEvent]) {
         var more = worth / Cycler.ringCost
         while more > 0, let k = s.rings.firstIndex(where: { !$0.isClosed }) {
@@ -288,7 +310,10 @@ enum CyclerRules {
             s.rings[k].built = length
             more = built - length
             events.append(.ringClosed(s.rings[k].planet))
-            if s.isHomeDue {
+            if s.rings[k].planet == s.system.home.id {
+                s.finished = step
+                events.append(.finished)
+            } else if s.isHomeDue {
                 s.rings.append(Ring(s.system.home, born: step))
                 events.append(.homeRing)
             }

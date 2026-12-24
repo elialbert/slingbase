@@ -367,6 +367,73 @@ struct EndgameTests {
         #expect(s.takeEvents().contains { if case .deliver(id, _, _, .panel(Cycler.tide)) = $0 { true } else { false } })
     }
 
+    /// A game a moment from its end, with a few probes and a seed in flight and a gate.
+    static func nearlyFinished() throws -> CyclerSession {
+        var s = ringed(closed: 2, open: 0)
+        s.state.slots = 8
+        s.state.rings.append(Ring(s.state.system.home, born: 0))
+        s.state.rings[2].built = s.state.rings[2].length - 20
+        _ = try s.putStation(.gate, radius: 240, angle: 0.9)
+        for k in 0..<3 { try s.put(radius: 200 + 20 * Double(k), angle: Double(k)) }
+        try s.put(radius: 240, angle: 1.4, direction: -1, cargo: 10)
+        try s.put(radius: 210, angle: 4, load: .seed(.relay))
+        return s
+    }
+
+    @Test func whenHomesRingClosesTheGameIsFinishedAndNothingMoreIsLaunched() throws {
+        var s = try Self.nearlyFinished()
+        let tide = s.world.body(Cycler.tide)!
+        let last = try s.put(tide.position * 1.12, tide.velocity * 1.05, cargo: 40, worth: 90)
+        let begun = s.checkpoint()
+        s.advance(steps: 600)
+        let end = try #require(s.state.finished), events = s.takeEvents()
+        #expect((1...600).contains(end) && s.state.rings.allSatisfy { $0.isClosed } && s.state.rings.count == 3)
+        #expect(events.filter { [.ringClosed(Cycler.tide), .finished].contains($0) } == [.ringClosed(Cycler.tide), .finished])
+        #expect(s.state.probe(last) != nil)
+
+        // Nothing can be launched, of any kind.
+        #expect(s.state.slotsReady > 0)
+        let id = s.state.nextID, all: [Load] = [.light, .heavy, .seed(.relay), .seed(.gate), .builder]
+        for load in all {
+            #expect(!s.state.canLaunch(load))
+            try s.launch(1, 6, load)
+        }
+        try s.launch(1, 6)
+        let before = s.state
+        s.advance(steps: 1)
+        #expect(s.state.nextID == id && s.takeEvents().isEmpty)
+
+        // What flies flies on, as its road says (through a gate too); nothing else changes.
+        for probe in s.state.probes {
+            var ahead = try #require(s.predictor(probe: probe.id)), flown = s
+            let road = try ahead.run(seconds: 40), read = s.state.readPath(road)
+            #expect(read.returns.isEmpty && read.rocks.isEmpty && read.sling.allSatisfy { $0 == nil })
+            expectFlown(road, by: &flown)
+        }
+        s.advance(steps: 24_000)
+        let after = s.takeEvents()
+        #expect(after.contains { if case .gate = $0 { true } else { false } })
+        #expect(after.allSatisfy { event in
+            switch event {
+            case .gate, .lost: true
+            default: false
+            }
+        })
+        #expect(s.state.total == before.total && s.state.rocks == before.rocks && s.state.flow == before.flow && s.state.rings == before.rings
+            && s.state.stage == before.stage && s.state.finished == end && s.state.comet == before.comet)
+        // Letting one go, nudging one and folding a station up are still there to be done.
+        let probe = try #require(s.state.probes.first).id
+        try s.commit(.reclaim(StationID(slot: 0)))
+        try s.commit(.retire(probe))
+        s.advance(steps: 1)
+        #expect(s.state.stations.isEmpty && s.state.probe(probe) == nil)
+
+        // And all of it is the same again from the log.
+        var again = CyclerSession.replay(from: begun, log: s.log)
+        again.advance(steps: s.step - again.step)
+        expectSame(again, s)
+    }
+
     // MARK: The preview
 
     @Test func thePreviewIsTheFlightThroughAConversion() throws {

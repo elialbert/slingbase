@@ -109,6 +109,7 @@ extension CyclerEvent {
         case .convert: "convert"
         case .ringClosed: "ring"
         case .homeRing: "home"
+        case .finished: "finished"
         }
     }
 }

@@ -101,8 +101,9 @@ private struct PathReader {
         // Neither gates nor slingshots do anything to the builder, and it takes nothing.
         guard !probe.isBuilder else { return }
         thread(i, step, position)
-        // A seed takes nothing and brings nothing: its road is only a road.
-        if probe.seed == nil {
+        // A seed takes nothing and brings nothing: its road is only a road. So is every road once the game is finished.
+        guard state.finished == nil else { return }
+        if probe.isProbe {
             let boost = overdriveEnd > step ? config.overdriveBoost : 1
             skimRocks(i, step, position, velocity, span: span, boost: boost)
             skimDust(i, step, position, velocity, span: span, boost: boost)

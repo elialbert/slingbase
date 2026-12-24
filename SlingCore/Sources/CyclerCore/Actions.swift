@@ -39,7 +39,7 @@ public struct Nudge: Equatable, Sendable {
 
 /// Everything a player can do. Each is logged at the step it takes effect
 /// before (`CyclerSession.commit`). One that can't be done then (no slot
-/// ready, the probe gone, not enough fuel) does nothing, there and in every replay.
+/// ready, the probe gone, not enough fuel, a launch once the game is finished) does nothing, there and in every replay.
 public enum CyclerAction: Equatable, Sendable {
     case launch(Launch)
     /// Logged when it is committed, not when it burns: its fuel is set aside at once.
@@ -107,4 +107,6 @@ public enum CyclerEvent: Equatable, Sendable {
     case ringClosed(BodyID)
     /// Every other ring is closed, and Tide's own has begun.
     case homeRing
+    /// Tide's ring is closed, and with it the game is finished.
+    case finished
 }
