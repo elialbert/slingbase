@@ -35,7 +35,17 @@ public struct CyclerSession: Sendable {
         state = CyclerState(config: config)
     }
 
+    /// To go on from a moment, with what was asked for and not yet done (`log`, in step order).
+    init(world: World, state: CyclerState, log: [LogEntry]) {
+        self.world = world
+        self.state = state
+        self.log = log
+    }
+
     public var step: Int { world.step }
+
+    /// What has been asked for and not yet done.
+    var pending: ArraySlice<LogEntry> { log[next...] }
 
     /// Logs `action` for `step` (now, if left out), after any already there.
     /// Launches are committed for the step they were planned for; everything
@@ -74,14 +84,20 @@ public struct CyclerSession: Sendable {
         }
     }
 
+    /// Forgets the oldest actions already done once there are twice as many as
+    /// `keep`: a game goes on for ever, and nothing in it asks what was done
+    /// long ago. (A replay then only reaches back as far as the log does.)
+    public mutating func trimLog(keeping keep: Int) {
+        guard next > 2 * max(keep, 0) else { return }
+        let old = next - max(keep, 0)
+        log.removeFirst(old)
+        next -= old
+    }
+
     public func checkpoint() -> Checkpoint { Checkpoint(world: world, state: state) }
 
     /// A session at `checkpoint` that will do again what `log` holds from there on.
     public static func replay(from checkpoint: Checkpoint, log: [LogEntry]) -> CyclerSession {
-        var session = CyclerSession(config: checkpoint.state.config)
-        session.world = checkpoint.world
-        session.state = checkpoint.state
-        session.log = log.filter { $0.step >= checkpoint.world.step }
-        return session
+        CyclerSession(world: checkpoint.world, state: checkpoint.state, log: log.filter { $0.step >= checkpoint.world.step })
     }
 }

@@ -22,7 +22,7 @@ struct WakeColors {
         }
     }
 
-    subscript(load: Double) -> SKColor { colors[max(0, min(15, Int((load * 15).rounded())))] }
+    subscript(load: Double) -> SKColor { colors[Int(showing: load * 15, in: 0...15)] }
 }
 
 /// Probes: a wake, threads to whatever they are trading with, a halo that warms

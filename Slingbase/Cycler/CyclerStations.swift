@@ -9,6 +9,8 @@ struct CyclerFlowLight {
     /// How long it takes to rise and to settle, s.
     static let rise = 1.5, fall = 4.0
 
+    init(rate: Double = 0) { self.rate = rate }
+
     mutating func frame(_ seconds: Double, toward want: Double) {
         rate += (want - rate) * (1 - exp(-seconds / (want > rate ? Self.rise : Self.fall)))
     }

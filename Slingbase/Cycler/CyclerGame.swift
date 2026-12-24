@@ -96,8 +96,26 @@ final class CyclerGame {
     /// The step the road of the probe in hand was last asked for at.
     private var lookAsked = 0
 
-    init(config: CyclerConfig = CyclerConfig()) {
-        session = CyclerSession(config: config)
+    /// The player has committed something since `takeActed` was last asked.
+    private var hasActed = false
+    /// Actions already done that the session's log keeps, for a look back while debugging; it would grow for ever.
+    static let logKept = 256
+
+    convenience init(config: CyclerConfig = CyclerConfig()) { self.init(session: CyclerSession(config: config)) }
+
+    /// Goes on with a saved game, with nothing in hand.
+    convenience init(_ save: CyclerSave) {
+        self.init(session: save.session)
+        (chosen, prefersLight) = (save.table.chosen, save.table.prefersLight)
+        // Where each probe was a step ago is all the picture needs that isn't in a save.
+        for probe in state.probes {
+            if let body = session.world.body(probe.id) { before.append((probe.id, body.position - body.velocity * dt)) }
+        }
+    }
+
+    private init(session: CyclerSession) {
+        self.session = session
+        let config = session.state.config
         let seeds = SeedKind.allCases.reduce(0) { $0 + Cycler.seedStages($1).count }
         wakes = (0..<config.maxProbes + seeds).map { _ in WakeLog() }
         before.reserveCapacity(wakes.count)
@@ -122,6 +140,18 @@ final class CyclerGame {
 
     func place(_ id: StationID) -> Vec2? { state.station(id)?.orbit.position(atStep: now, dt: dt) }
 
+    /// Every action of the player's goes through here to the session.
+    private func log(_ action: CyclerAction, atStep step: Int? = nil) throws {
+        try session.commit(action, atStep: step)
+        hasActed = true
+    }
+
+    /// Whether the player has committed anything since this was last asked.
+    func takeActed() -> Bool {
+        defer { hasActed = false }
+        return hasActed
+    }
+
     private func isThere(_ thing: CyclerThing) -> Bool {
         switch thing {
         case .tide: true
@@ -144,7 +174,8 @@ final class CyclerGame {
         // A pick doesn't outstay its use; a hand on something keeps it, and a seed stays until it is let go of.
         if aim != nil || isSeedInHand { keepPick() } else if let picked, time > picked.until { unpick() }
         let ran = clock.advance(seconds: real, toward: rate, dt: dt)
-        for _ in 0..<ran.steps { stepOnce() }
+        for _ in 0..<max(0, ran.steps) { stepOnce() }
+        session.trimLog(keeping: Self.logKept)
         for event in session.takeEvents() { heard(event) }
         checkChoice()
         lookAhead()
@@ -255,7 +286,7 @@ final class CyclerGame {
     }
 
     /// Lets it go for good; its slot lights again after a while.
-    func retire(_ id: BodyID) { try? session.commit(.retire(id)) }
+    func retire(_ id: BodyID) { try? log(.retire(id)) }
 
     private func askForLook(at id: BodyID) {
         lookAsked = session.step
@@ -280,11 +311,11 @@ final class CyclerGame {
     /// Unfolds a seed where it is. False, and nothing is done, where it can't settle.
     func unfold(_ id: BodyID) -> Bool {
         guard track(for: id) != nil else { return false }
-        return (try? session.commit(.deploy(id))) != nil
+        return (try? log(.deploy(id))) != nil
     }
 
     /// Folds a station up; its seed comes home.
-    func foldUp(_ id: StationID) { try? session.commit(.reclaim(id)) }
+    func foldUp(_ id: StationID) { try? log(.reclaim(id)) }
 
     /// A finger at `point` that will turn a gate; `onIt`: it came down on it.
     func beginTurn(of id: StationID, at point: Vec2, onIt: Bool) {
@@ -311,7 +342,7 @@ final class CyclerGame {
     private func endTurn(_ a: CyclerAim, _ id: StationID) -> CyclerAction? {
         guard let turn = a.turn, state.station(id) != nil else { return nil }
         let action = CyclerAction.aimGate(id, turn: turn)
-        guard (try? session.commit(action)) != nil else { return nil }
+        guard (try? log(action)) != nil else { return nil }
         gatesChanged()
         if picked?.thing == a.target { picked?.until = time + CyclerTouch.afterNudge }
         return action
@@ -497,7 +528,7 @@ final class CyclerGame {
             (action, step, id) = (.nudge(n), session.step, n.probe)
         case .probe: return nil
         }
-        guard (try? session.commit(action, atStep: step)) != nil else { return nil }
+        guard (try? log(action, atStep: step)) != nil else { return nil }
         // A seed is flung once: the next thing from Tide is a probe again.
         if case let .launch(launch) = action, case .seed = launch.load { chosen = nil }
         // A road asked for before this doesn't have it in it.
@@ -570,6 +601,6 @@ final class CyclerGame {
     /// Tests: whether a road is still being worked out.
     var isLookingAhead: Bool { aimRunner.isWorking || lookRunner.isWorking }
     /// Demos and tests: an action with no finger, now.
-    func commit(_ action: CyclerAction) { try? session.commit(action) }
+    func commit(_ action: CyclerAction) { try? log(action) }
     #endif
 }

@@ -244,7 +244,7 @@ final class CyclerAimView {
             let axis = gate.orbit.heading(atStep: f.now, dt: Cycler.engine.dt) + turn
             (way, hard, isTurn) = (Vec2(cos(axis), sin(axis)), 0, true)
         } else if let want = aim.want { (way, hard, isTurn) = (want.direction, aim.power, false) } else { return }
-        let color = colors[Int((hard * 32).rounded())]
+        let color = colors[Int(showing: hard * 32, in: 0...32)]
         let long = aim.pull.length, gap = max(9, long / 40), width = 2 + 2.5 * aim.power
         for i in 0..<Int(long / gap) {
             dots.mark(.disc, from + aim.pull * (Double(i) * gap / long), size: width / 28, color: color, aim.locked ? 0.95 : 0.6)

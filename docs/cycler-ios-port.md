@@ -159,13 +159,50 @@ comment is the model in two paragraphs. What doesn't carry over unchanged:
   (`miss()`); picking happens when the finger lands, not when it lifts. Keep both.
 - **Random numbers** appear only in sparks and sound choices (app side). None in the rules.
 - **Background and relaunch.** After a gap the game goes on from where it was and never races to
-  catch up (web: a frame is never more than 0.1 s). State survives backgrounding; a cold relaunch
-  may start a fresh system unless a ticket says otherwise.
+  catch up (web: a frame is never more than 0.1 s). State survives backgrounding, and
+  since 0026 everything else too: see "The saved game".
 
 **VoiceOver.** The web has only a label on the canvas. On iOS: the scene has a label saying what
 it is; each pill button is an accessibility element with a label and, where it must be held, a hint
 ("Unfold", "Hold to unfold the seed into a station"); Tide, probes and stations are elements that
 can be picked. Holding still applies under VoiceOver through the element's activation.
+
+## The saved game
+
+(0026; the web has none.) There is one game, and it goes on for ever: the app killed, a crash, a
+reboot, an update, a phone restored from its backup.
+
+- **Where.** `Application Support/cycler/game.sav`, with the save before it beside it as
+  `game.sav.prev`. A new one is written out in full, flushed, and moved into place. One that was read
+  and has no game in it is moved aside (`game.sav.unreadable.<date>`), never deleted, and the previous
+  one is played; if there is none of those either, a fresh game begins. `CyclerSaveFiles` is the disk,
+  `CyclerKeeper` says when.
+- **One that can't be read now.** A newer build's save, or one the system won't give (any I/O error),
+  may be a good game. It stays where it is, and that launch plays a fresh game and writes
+  nothing, so the good one is there for the next launch that can read it. For that, the first line of
+  a save and what its checksum is of stay the same in every version.
+- **Whole, but absurd.** What a save says is checked field by field as it is loaded, so that nothing in
+  it can trap or hang the rules or the picture. The ranges are far wider than any game. A new config or
+  state field needs one too, and one that no real game can leave: a save that wouldn't open isn't written.
+- **When.** After every action the player commits, every 5 s of play, and as the app leaves the
+  screen. The main thread only takes a copy of the session, a value.
+- **What.** The world, `CyclerState` whole, the actions asked for and not yet done, the config; and the
+  app's home view and what was chosen on Tide's pill. Not what is in hand, sparks, wakes or sound.
+  Loaded and run on, it equals to the bit the game that was never saved (a test pins it).
+- **The format, for ever.** A line `cycler-save <version> <checksum>`, then JSON with every number
+  that isn't whole as its bit pattern in hex. `CyclerSave` reads and writes it; `SaveV1` is version 1.
+  **A save made by any build opens in every later one.** So a version that has shipped is never
+  edited. A change of what is saved adds a version (new types beside `SaveV1`), keeps reading the
+  older ones, and adds fixtures of the new one to `fixtures/cycler/saves/`
+  (`CYCLER_WRITE_SAVES=1 swift test --package-path SlingCore --filter writeTheFixtures`, then what it
+  prints goes in `SaveFixtures.swift`). `everySaveEverMadeOpens` is the promise. A version 1 save is of
+  the classic system (`Cycler.planets`): it has no system or seed section, and a later version that
+  has one takes a save without it to be classic.
+- **In Debug.** A launch with an `-SB…` argument, or for unit tests, neither loads nor saves, unless
+  `-SBSave YES`. `-SBFresh YES` moves the game aside and starts over.
+- **Long games.** A step is an `Int`; a time is `step·dt`. After a hundred years without a pause the
+  angles' last bit is 1e-4 units at the system's edge, and nothing shows. The session's log of done
+  actions is trimmed (`trimLog`); nothing else grows but the numbers.
 
 ## Not in scope
 
