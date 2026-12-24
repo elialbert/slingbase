@@ -1,0 +1,189 @@
+import CyclerCore
+import SlingCore
+import SpriteKit
+
+/// How the world lies on the screen this frame: the camera, and the frame of
+/// reference it is in (`FrameCamera`). A point passed at some step is drawn
+/// relative to where the frame's planet is at that step, so in Tide's frame a
+/// path is the shape Tide sees; a probe's own frame just rides along with it.
+struct CyclerProjection {
+    private struct Part: Equatable {
+        let weight: Double
+        let place: Vec2
+        /// Its place is a function of the step.
+        let planet: Cycler.Planet?
+    }
+
+    private(set) var camera = Camera(scale: 1)
+    /// The middle of the frame now, world units.
+    private(set) var origin = Vec2.zero
+    /// The frame moves: a path's shape in it is new every frame.
+    private(set) var isMoving = false
+    private var parts: [Part] = []
+
+    var scale: Double { camera.scale }
+    /// The world point in the middle of the screen.
+    var middle: Vec2 { origin + camera.center }
+
+    mutating func update(_ frame: FrameCamera, place: (BodyID) -> Vec2?) {
+        camera = frame.camera
+        parts.removeAll(keepingCapacity: true)
+        origin = .zero
+        isMoving = false
+        for share in frame.mix {
+            guard let at = place(share.body) else { continue }
+            let planet = Cycler.planets.first { $0.id == share.body }
+            parts.append(Part(weight: share.weight, place: at, planet: planet))
+            origin = origin + at * share.weight
+            if planet != nil { isMoving = true }
+        }
+    }
+
+    /// Where something that is at `p` now is on screen.
+    func screen(_ p: Vec2) -> Vec2 { camera.worldToScreen(p - origin) }
+
+    /// Where a path that passes `p` at `step` is drawn.
+    func screen(_ p: Vec2, atStep step: Double) -> Vec2 {
+        guard isMoving else { return screen(p) }
+        var o = Vec2.zero
+        for part in parts { o = o + (part.planet?.position(atStep: step) ?? part.place) * part.weight }
+        return camera.worldToScreen(p - o)
+    }
+
+    /// Everything drawn from this one would be drawn the same from `other`.
+    func looksLike(_ other: CyclerProjection) -> Bool {
+        !isMoving && !other.isMoving && camera == other.camera && origin == other.origin
+    }
+}
+
+/// What everything that draws is handed each frame.
+@MainActor
+struct CyclerFrame {
+    let game: CyclerGame
+    let view: CyclerProjection
+    /// Points.
+    let size: CGSize
+    /// The moment drawn, in steps, between the last two.
+    let now: Double
+    /// Real seconds played: what turns, breathes and twinkles goes by this.
+    let time: Double
+
+    /// Is it on screen, or within `margin` points of it?
+    func shows(_ p: Vec2, margin: Double = 20) -> Bool {
+        abs(p.x) < size.width / 2 + margin && abs(p.y) < size.height / 2 + margin
+    }
+}
+
+/// Sky, star, dust and the planets' tracks: all there before anything moves.
+@MainActor
+final class CyclerBackdrop {
+    let node = SKNode()
+
+    private let sky = SKSpriteNode(texture: CyclerTextures.sky())
+    private let nebula = SKSpriteNode(texture: CyclerTextures.nebula())
+    /// Two layers of repeating stars, and how much of the camera's movement each follows.
+    private var stars: [(drift: Double, node: SKNode)] = []
+    private static let tile = 512.0
+    private let starTextures = [CyclerTextures.stars(seed: 11, count: 130, biggest: 0.7, side: tile),
+                                CyclerTextures.stars(seed: 29, count: 45, biggest: 1.2, side: tile)]
+    private var belts: [(sprite: SKSpriteNode, reach: Double, rate: Double)] = []
+    private let tracks: [CircleNode]
+    private let core = SKSpriteNode(texture: CyclerTextures.starCore())
+    private let rays: [SKSpriteNode]
+    /// The star's corona, world units.
+    private static let corona = 92.0
+
+    init() {
+        tracks = Cycler.planets.map { p in
+            CircleNode(.rgb(Double(p.color.x), Double(p.color.y), Double(p.color.z)), width: 1, z: 4)
+        }
+        let ray = CyclerTextures.rays()
+        rays = (0..<2).map { _ in SKSpriteNode(texture: ray) }
+        sky.zPosition = 0
+        nebula.zPosition = 1
+        nebula.alpha = 0.36
+        node.addChild(sky)
+        node.addChild(nebula)
+        for drift in [0.05, 0.12] {
+            let layer = SKNode()
+            layer.zPosition = 2
+            node.addChild(layer)
+            stars.append((drift, layer))
+        }
+        let inner = Cycler.belt.inner, outer = inner + Cycler.belt.width
+        let bands: [(seed: UInt64, from: Double, to: Double, tint: (Double, Double, Double))] = [
+            (3, 112, 130, (255, 186, 120)), (5, inner, outer, (255, 205, 128)), (8, 315, 360, (110, 220, 255)),
+        ]
+        for band in bands {
+            let dust = CyclerTextures.dust(seed: band.seed, inner: band.from, outer: band.to, band.tint)
+            let sprite = SKSpriteNode(texture: dust.texture)
+            sprite.blendMode = .add
+            sprite.alpha = 0.9
+            sprite.zPosition = 3
+            node.addChild(sprite)
+            belts.append((sprite, dust.reach, Cycler.orbitRate(radius: (band.from + band.to) / 2)))
+        }
+        tracks.forEach { node.addChild($0.node) }
+        for ray in rays {
+            ray.blendMode = .add
+            ray.alpha = 0.6
+            ray.zPosition = 5
+            node.addChild(ray)
+        }
+        core.zPosition = 5.5
+        node.addChild(core)
+    }
+
+    func layout(_ size: CGSize) {
+        sky.size = size
+        let side = max(size.width, size.height) * 1.3
+        nebula.size = CGSize(width: side, height: side)
+        let columns = Int((size.width / Self.tile).rounded(.up)) + 1, rows = Int((size.height / Self.tile).rounded(.up)) + 1
+        for (k, layer) in stars.enumerated() {
+            layer.node.removeAllChildren()
+            for x in 0..<columns {
+                for y in 0..<rows {
+                    let sprite = SKSpriteNode(texture: starTextures[k])
+                    sprite.size = CGSize(width: Self.tile, height: Self.tile)
+                    sprite.anchorPoint = .zero
+                    sprite.position = CGPoint(x: (Double(x) - 1) * Self.tile - size.width / 2, y: (Double(y) - 1) * Self.tile - size.height / 2)
+                    layer.node.addChild(sprite)
+                }
+            }
+        }
+    }
+
+    func draw(_ f: CyclerFrame, glows: GlowPool) {
+        let moved = f.view.middle * -f.view.scale
+        // One picture, a little bigger than the screen, sliding a touch as the view does.
+        let side = nebula.size.width
+        func slide(_ a: Double) -> Double { max(-0.1, min(0.1, a * 0.03 / side)) * side }
+        nebula.position = CGPoint(x: slide(moved.x), y: slide(moved.y))
+        for layer in stars {
+            func wrap(_ a: Double) -> Double { a - (a / Self.tile).rounded(.down) * Self.tile }
+            layer.node.position = CGPoint(x: wrap(moved.x * layer.drift), y: wrap(moved.y * layer.drift))
+        }
+
+        let middle = f.view.screen(.zero), at = CGPoint(middle), scale = f.view.scale
+        for belt in belts {
+            belt.sprite.position = at
+            belt.sprite.size = CGSize(width: 2 * belt.reach * scale, height: 2 * belt.reach * scale)
+            belt.sprite.zRotation = (belt.rate * f.now * Cycler.engine.dt).truncatingRemainder(dividingBy: 2 * .pi)
+        }
+        for (track, planet) in zip(tracks, Cycler.planets) { track.show(middle, radius: planet.orbitRadius * scale, alpha: 0.13) }
+
+        // A white-hot core in a corona that breathes, with long faint rays turning slowly through each other.
+        let r = max(5, Cycler.starRadius * scale), wide = Self.corona * scale
+        let breath = 1 + 0.03 * sin(f.time * 0.9) + 0.02 * sin(f.time * 2.3)
+        glows.glow(.amber, middle, wide * 1.25 * breath, 0.5)
+        glows.glow(.gold, middle, r * 4.2 * (2 - breath), 0.75)
+        for (k, ray) in rays.enumerated() {
+            let way = k == 0 ? -1.0 : 1.0
+            ray.position = at
+            ray.size = CGSize(width: 2 * wide, height: 2 * wide)
+            ray.zRotation = way * (f.time * 0.025 + 1)
+        }
+        core.position = at
+        core.size = CGSize(width: 2 * r * 64 / 62, height: 2 * r * 64 / 62)
+    }
+}
