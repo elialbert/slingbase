@@ -31,7 +31,11 @@ of what it held, so a full probe gains from the outer ring, the trojans or a com
 | back to where the pull began, or a second finger | call it off |
 | the pill | ✕ lets go of the probe; the red button, held half a second, retires it (Delete on a keyboard). Between them, the probe at a glance: a gold bar for its hold (brighter the richer the ore), a bar in its own colour for nudge fuel, a pip for each untouched load home on the way to attuning, and the worth it has brought home in all |
 | a pick | lapses by itself: 4 s after a nudge, 12 s if nothing is done with it; Esc or a tap on empty space ends it now |
-| tap Tide | the next pull anywhere launches |
+| tap Tide | the next pull anywhere launches. Its pill: what Tide is taking in a minute (the only place that is a number), and a chip for each thing it can fling. The chosen chip is lit and stays chosen until it is flung or changed |
+| Tide's chips | the dart (tap it again for heavy or light, when a heavy probe is due), a relay seed (gold diamond), a gate seed (cyan ring). A seed is never chosen for you |
+| a seed in flight | a probe to the thumb: picked as it leaves, steered the same way (a bigger tank), and it stays picked until let go of. A dashed line is the track it would settle on now; rings mark every L4 and L5, and the one that would take it lights up. Its pill's big button, held 0.4 s, unfolds it there (Enter); the red one calls it home |
+| touch a station | pick it. Its pill's amber button, held, folds it up: the seed is back at Tide 8 s later (Delete) |
+| pull anywhere while a gate is picked | turn it: the arrow at the gate is the way it will push. It leans to ahead, out, back and in |
 | drag on empty space, nothing picked | move the camera; pinch or wheel to zoom |
 | double tap | follow a planet or probe; empty space: back to the star |
 | three fingers, or G | tuning panel (M: sound) |
@@ -47,18 +51,31 @@ whatever it is skimming, and to Tide or a relay while it hands over.
   probe is in hand. Once it is in the system a preview that crosses its tail lights up violet, with a ghost of
   the comet where they meet; one that has yet to arrive is not foreseen.
 - **Attunement.** Three loads handed over in a row with no nudge between and a probe attunes: a gold-white
-  wake, a skim reach 20% wider, a fuller chord at home. A nudge undoes it.
+  wake, a skim reach 20% wider, a fuller chord at home. A nudge undoes it, unless it is a light one (up to
+  `gentleNudge`, 2.5): the arrow is gold-white up to a notch across it, which is how far that goes.
 - **Slingshot overdrive.** A pass round Dune or Atlas gives 2 nudge fuel as before, and doubles the probe's
   skim rate for 15 s: its halo turns electric cyan.
-- **Stages**, by all Tide has ever banked (`CYCLER.stages`: 120, 400, 900, 1800; the rim of Tide's aura fills
-  toward the next): 1, Tide's aura grows by a quarter. 2, the relay buoy at Dune's L4 wakes: probes hand over and
-  recharge there, and it throws the ore home in a long gold arc. 3, every fourth slot flies a heavy probe: a
-  hold three times the size, a reach half again as wide, slower to turn. 4, a second relay wakes among
-  Atlas's leading trojans. `stageScale` in the panel scales the four (0: none).
+- **Stages**, by all Tide has ever banked (`CYCLER.stages`: 120, 400, 900, 1800, 3200; the rim of Tide's aura
+  fills toward the next). The last two also come from Tide's best minute (700, 1100 worth), whichever is first.
+  1, Tide's aura grows by a quarter. 2, a relay seed. 3, every fourth slot can fly a heavy probe: a hold three
+  times the size, a reach half again as wide, slower to turn. 4, a gate seed. 5, a second relay seed.
+  `stageScale` in the panel scales them (0: none).
+- **Building** ([spec](../docs/cycler-evolution.md)). A seed is flung from Tide, steered, and unfolded where it
+  is. A **relay station** takes ore and recharges probes that pass within 40 of it, and throws the ore home in
+  a long gold arc. A **sling gate** pushes whatever threads it (within 22) by 5 along its axis, once a pass, for
+  no fuel; a previewed road bends through it exactly as the probe will, and shows the gate where it will be
+  then. What is unfolded keeps to a closed-form track from then on: the ellipse the seed was on round the star
+  alone, or a planet's L4 or L5 if it was within 36 of one (among Atlas's trojans, say). Nothing flings it
+  away. Folded up, its seed comes home; a seed is never lost.
+- **Flow.** What Tide took in over the last minute (`flow`, in the rules, so it replays). It is drawn as
+  Tide's light, in four parts as it rises toward 1300 a minute: a gold rim, a second ring turning outside it,
+  glints running round both, a white heart; and heard as a fuller chord at each delivery and, from about half,
+  a pad under everything. It fades when the loops drift.
 
 Knobs changed in the panel (G) go in the address (`?t=`). `node scripts/toys-check.mjs` plays the game in
 headless Chrome with real pointer input; `npx tsx scripts/cycler-probe.ts` flies hundreds of launches without
-a screen, for tuning masses; `node scripts/fps.mjs` measures the frame rate with the CPU throttled.
+a screen, for tuning masses (`FLOW=1`: a bot plays ten minutes and prints Tide's flow, which the stage and
+light thresholds are set against); `node scripts/fps.mjs` measures the frame rate with the CPU throttled.
 
 ## The old arcade (`?x=arcade`)
 
@@ -190,10 +207,10 @@ src/app/       the arcade's browser shell: canvas renderer, gestures, panel, Web
   perfhud.ts     the perf overlay
 Cycler (the game):
   game/toysystem.ts    planets on rails, closed-form tracks, and a small session: logged inputs → bit-identical replay
-  game/cycler.ts       its rules, above World.step: skimming, home and relays, comets, attunement, overdrive, stages
+  game/cycler.ts       its rules, above World.step: skimming, home, comets, attunement, overdrive, stages, seeds, stations, gates, flow
   app/toyshell.ts      canvas, camera, fingers, clock, panel; toyaim.ts: thumb → push
-  app/cyclertoy.ts     what a touch means: picking and its lifetime, the pill, launches and nudges, previews
-  app/cyclerrender.ts  the picture: reticle, darts and wakes, siphon threads, comet, relays, the road ahead
+  app/cyclertoy.ts     what a touch means: picking and its lifetime, the pills, launches and nudges, seeds and gates, previews
+  app/cyclerrender.ts  the picture: reticle, darts and wakes, siphon threads, comet, stations, Tide's light, the road ahead
   app/particles.ts, app/toydraw.ts, app/toysound.ts    sparks and glow; sky, dust, planets and ribbons; sound
 scripts/       headless tools: shot.mjs/drive.mjs (headless Chrome screenshots and UI scripts),
                loop.ts (plays the whole logistics loop), solve*.ts / puzzle.ts (transfer and medal search),

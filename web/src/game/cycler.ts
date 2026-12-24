@@ -8,17 +8,29 @@
 //
 // The system changes as it is played (all of it rules, so all of it replays): comets pass through trailing rich
 // dust, a probe that keeps coming home untouched attunes, a slingshot overdrives the skim for a while, and
-// what Tide has banked wakes things up in stages (`CYCLER.stages`): a wider aura, relay buoys at Dune's and
-// Atlas's L4 that take ore and recharge far from home, and heavy probes.
+// what Tide has banked wakes things up in stages (`CYCLER.stages`): a wider aura, heavy probes, and seeds.
+//
+// Seeds are what the player builds with (docs/cycler-evolution.md). A seed is flung from Tide like a probe,
+// steered, and unfolded where it is: into a relay station (takes ore and recharges, far from home) or a sling
+// gate (a free push to whatever threads it). What is unfolded rides a closed-form track from then on, the
+// ellipse it was on round the star or a planet's L4/L5 if it was near one, so nothing flings it away and a
+// preview can ask where it will be. `flow` is what Tide is taking in a minute, now: the later stages come
+// from a high flow as well as from a high total.
 
 import type { Prediction } from '../sim/predict';
 import { makeShip, World, type Body, type SimEvent } from '../sim/world';
+import { Forecast } from '../sim/forecast';
+import type { Input } from '../sim/world';
 import { buildWorld, orbitRate, prng, ToySession, trackAt, without, type PlanetSpec, type ToyRules, type Track } from './toysystem';
 
 export const TIDE = 2, DUNE = 3, ATLAS = 4;
-/** Relay buoys: places to deliver that are not engine bodies. */
-export const RELAY_DUNE = 10, RELAY_ATLAS = 11;
+/** Stations (unfolded seeds) are not engine bodies. One has the id FIRST_STATION + its slot. */
+export const FIRST_STATION = 10, STATION_SLOTS = 6;
 export const FIRST_PROBE = 100;
+export const isStation = (id: number) => id >= FIRST_STATION && id < FIRST_STATION + STATION_SLOTS;
+export type SeedKind = 'relay' | 'gate';
+/** What a launch flings. Left out: a heavy probe when one is due, else a light one. */
+export type Load = 'light' | 'heavy' | SeedKind;
 
 export interface CyclerConfig {
   /** How far a rock's skim halo reaches, game units. */
@@ -72,6 +84,17 @@ export interface CyclerConfig {
   overdriveBoost: number;
   /** Scales what Tide must bank for each stage (`CYCLER.stages`); 0: no stages. */
   stageScale: number;
+  /** A nudge this small leaves an attunement alone: enough to lean into a comet's tail. */
+  gentleNudge: number;
+  /** Nudge Δv a seed holds: more than a probe's, to shape an orbit worth unfolding on. */
+  seedTank: number;
+  /** How far a relay station takes ore and recharges from. */
+  relayRadius: number;
+  /** A sling gate: how near counts as through it, and the push it gives. */
+  gateRadius: number;
+  gateDv: number;
+  /** A seed unfolded this near a planet's L4 or L5 settles onto it. */
+  snapRadius: number;
 }
 
 export function cyclerConfig(): CyclerConfig {
@@ -85,6 +108,7 @@ export function cyclerConfig(): CyclerConfig {
     speed: 1, slingshotDrag: true,
     comets: true, cometEvery: 62, cometFirst: 38,
     attuneAfter: 3, attuneReach: 1.2, overdriveSec: 15, overdriveBoost: 2, stageScale: 1,
+    gentleNudge: 2.5, seedTank: 30, relayRadius: 40, gateRadius: 22, gateDv: 5, snapRadius: 36,
   };
 }
 
@@ -113,16 +137,28 @@ export const CYCLER = {
   heavyHold: 3,
   heavyReach: 1.5,
   /**
-   * All Tide has ever banked that starts each stage: 1 a wider aura, 2 the relay at Dune's L4 wakes, 3 every
-   * fourth slot flies a heavy probe, 4 the relay among Atlas's leading trojans wakes.
+   * What starts each stage: all Tide has ever banked, or (the later ones) the most it has ever taken in a
+   * minute, whichever comes first. 1 a wider aura, 2 a relay seed, 3 every fourth slot can fly a heavy probe,
+   * 4 a gate seed, 5 a second relay seed. The flows are set against a plain bot (`FLOW=1 npx tsx
+   * scripts/cycler-probe.ts`): untended, ten probes bring 300 to 1100 a minute and now and then a best minute
+   * near 1500, so 700 comes a little before 1800 is banked and 1100 some minutes before 3200.
    */
-  stages: [120, 400, 900, 1800],
+  stages: [{ total: 120 }, { total: 400 }, { total: 900 }, { total: 1800, flow: 700 }, { total: 3200, flow: 1100 }] as { total: number; flow?: number }[],
+  /** Seeds Tide has from each stage on. */
+  seeds: { relay: [2, 5], gate: [4] } as Record<SeedKind, number[]>,
   /** Tide's aura from stage 1. */
   auraGrow: 1.25,
-  relays: [
-    { id: RELAY_DUNE, planet: DUNE, stage: 2, radius: 40 },
-    { id: RELAY_ATLAS, planet: ATLAS, stage: 4, radius: 40 },
-  ],
+  /** A seed is back at Tide this long after it is lost or called home, and this long after its station is folded up, s. */
+  seedCooldown: 3,
+  reclaimCooldown: 8,
+  /** A station's track has to stay this far from the star, inside `lost` by this factor, and no more stretched than this. */
+  orbit: { near: 70, far: 0.93, e: 0.8 },
+  /**
+   * The flow that lights Tide all the way, worth a minute (cyclerrender.ts, toysound.ts): about the plain bot's
+   * best minute, so it takes a network that is tended. The light comes in four parts on the way: a gold rim
+   * from a tenth of this, a second ring from a quarter, glints from a little over half.
+   */
+  flowFull: 1300,
   /** A comet: dust motes behind the head, this far apart in time (s); ore in the head and in each mote; how much further its dust reaches than a rock's. */
   comet: { motes: 10, lag: 0.2, head: 16, ore: 8, reach: 1.5 },
   innerRocks: 14,
@@ -162,10 +198,70 @@ export interface Probe {
   over: number;
   /** All it has ever handed over, as worth. */
   brought: number;
+  /** A seed in flight: it skims nothing and carries nothing, and can be unfolded. */
+  seed: '' | SeedKind;
+  /** Per station slot: it is inside that gate now (a gate pushes once a pass). */
+  inGate: boolean[];
 }
 
-export function newProbe(id: number, born: number, heavy = false): Probe {
-  return { id, born, cargo: 0, worth: 0, near: SLINGERS.map(() => Infinity), slung: SLINGERS.map(() => false), heavy, streak: 0, gave: 0, over: -1, brought: 0 };
+export function newProbe(id: number, born: number, heavy = false, seed: '' | SeedKind = ''): Probe {
+  return { id, born, cargo: 0, worth: 0, near: SLINGERS.map(() => Infinity), slung: SLINGERS.map(() => false), heavy, streak: 0, gave: 0, over: -1, brought: 0, seed, inGate: Array.from({ length: STATION_SLOTS }, () => false) };
+}
+
+/** An ellipse round the star, closed form: where something on it is at any step. `e` 0: a circle (a planet's L4 or L5). */
+export interface Orbit { a: number; e: number; /** Direction of periapsis. */ peri: number; /** Mean motion, rad/s: negative goes clockwise. */ n: number; /** Mean anomaly at step 0. */ m0: number }
+
+/** Where an orbit is at `step` (fractions allowed, for drawing). A circle is a rail's own arithmetic. */
+export function orbitAt(o: Orbit, step: number, dt: number, out: { x: number; y: number }) {
+  const M = o.m0 + o.n * (step * dt);
+  if (o.e === 0) { const th = o.peri + M; out.x = o.a * Math.cos(th); out.y = o.a * Math.sin(th); return; }
+  // Kepler's equation by Newton, a fixed number of turns so it is the same every time. For e ≤ 0.8 from this
+  // start eight is past the last bit (test/cycler.test.ts).
+  let E = M + o.e * Math.sin(M);
+  for (let i = 0; i < 8; i++) E -= (E - o.e * Math.sin(E) - M) / (1 - o.e * Math.cos(E));
+  const x = o.a * (Math.cos(E) - o.e), y = o.a * Math.sqrt(1 - o.e * o.e) * Math.sin(E), c = Math.cos(o.peri), q = Math.sin(o.peri);
+  out.x = x * c - y * q;
+  out.y = x * q + y * c;
+}
+
+/** Something unfolded from a seed. Not an engine body: it rides `orbit`. */
+export interface Station {
+  id: number;
+  kind: SeedKind;
+  orbit: Orbit;
+  born: number;
+  /** A gate: which way it pushes, radians round from the way it is going itself. */
+  turn: number;
+  /** ±planet id if it sits at that planet's L4 (+) or L5 (-), else 0. */
+  snap: number;
+  /** A relay: all it has ever sent home, as worth. */
+  relayed: number;
+}
+
+/** L4 and L5 of every planet: 60° ahead and behind, on its track. */
+export function lagrange(): { planet: number; side: 1 | -1; orbit: Orbit }[] {
+  return (lpoints ??= CYCLER.planets.flatMap((p) => ([1, -1] as const).map((side) => ({ planet: p.id, side, orbit: { a: p.r, e: 0, peri: 0, n: orbitRate(CYCLER.star.mass, p.r), m0: p.phase + (side * Math.PI) / 3 } }))));
+}
+let lpoints: { planet: number; side: 1 | -1; orbit: Orbit }[] | null = null;
+
+/**
+ * The track a seed at (x, y) going (vx, vy) would be unfolded onto at `step`: a planet's L4 or L5 if it is
+ * within reach of one, else the ellipse it is on round the star alone. Null where that ellipse isn't one to
+ * keep: open, too stretched, too near the star, or out past the edge.
+ */
+export function deployOrbit(c: CyclerConfig, step: number, dt: number, b: { x: number; y: number; vx: number; vy: number }): { orbit: Orbit; snap: number } | null {
+  for (const l of lagrange()) {
+    orbitAt(l.orbit, step, dt, at);
+    if (Math.hypot(b.x - at.x, b.y - at.y) < c.snapRadius) return { orbit: l.orbit, snap: l.side * l.planet };
+  }
+  const mu = CYCLER.star.mass, r = Math.hypot(b.x, b.y), energy = (b.vx * b.vx + b.vy * b.vy) / 2 - mu / r;
+  if (!(energy < 0)) return null;
+  const a = -mu / (2 * energy), h = b.x * b.vy - b.y * b.vx, ex = (b.vy * h) / mu - b.x / r, ey = (-b.vx * h) / mu - b.y / r, e = Math.hypot(ex, ey);
+  if (!(e <= CYCLER.orbit.e) || a * (1 - e) < CYCLER.orbit.near || a * (1 + e) > CYCLER.lost * CYCLER.orbit.far || h === 0) return null;
+  const peri = Math.atan2(ey, ex), cp = Math.cos(peri), sp = Math.sin(peri), n = Math.sign(h) * Math.sqrt(mu / (a * a * a));
+  if (e === 0) return { orbit: { a, e, peri: 0, n, m0: Math.atan2(b.y, b.x) - n * (step * dt) }, snap: 0 };
+  const E = Math.atan2((-b.x * sp + b.y * cp) / (a * Math.sqrt(1 - e * e)), (b.x * cp + b.y * sp) / a + e);
+  return { orbit: { a, e, peri, n, m0: E - e * Math.sin(E) - n * (step * dt) }, snap: 0 };
 }
 
 export const attuned = (p: Probe, c: CyclerConfig) => p.streak >= c.attuneAfter;
@@ -194,20 +290,43 @@ export interface CyclerState {
   stage: number;
   /** The comet last seen (-1: none yet) and the ore left in its head and motes. */
   comet: { n: number; ore: number[] };
+  /** What has been unfolded, in the order it was. */
+  stations: Station[];
+  /** Seeds on their way back to Tide: which, and the step each is there. */
+  seedCooling: { kind: SeedKind; until: number }[];
+  /**
+   * What Tide is taking in: worth by the second for the last minute (`buckets[sec % 60]`), the second the
+   * newest is for, their sum (worth a minute, now), and the most a whole minute has ever held.
+   */
+  flow: { sec: number; buckets: number[]; rate: number; peak: number };
 }
 
 export type CyclerAction =
   /** (dx, dy): unit direction; dv: speed left once clear of Tide. */
-  | { kind: 'launch'; dx: number; dy: number; dv: number }
-  | { kind: 'retire'; probe: number };
+  | { kind: 'launch'; dx: number; dy: number; dv: number; load?: Load }
+  /** A probe is let go; a seed in flight is called home. */
+  | { kind: 'retire'; probe: number }
+  /** A seed in flight unfolds where it is. */
+  | { kind: 'deploy'; probe: number }
+  /** A station folds up; its seed is back at Tide after a while. */
+  | { kind: 'reclaim'; station: number }
+  /** A gate is turned: `turn` radians round from the way it is going. */
+  | { kind: 'aimGate'; station: number; turn: number };
 
 export type CyclerEvent =
   /** `rock`: its index, or -1 - j for mote j of the comet. */
   | { type: 'skim'; probe: number; rock: number; amount: number; grade: number }
-  /** `at`: TIDE or a relay. */
+  /** `at`: TIDE or a relay station. */
   | { type: 'deliver'; probe: number; amount: number; worth: number; at: number }
   | { type: 'slingshot'; probe: number; planet: number; closeness: number }
-  | { type: 'launch'; probe: number; heavy: boolean }
+  | { type: 'launch'; probe: number; heavy: boolean; seed: '' | SeedKind }
+  /** `snap`: ±planet whose L4/L5 it settled onto, or 0. (x, y): where the seed was. */
+  | { type: 'deploy'; probe: number; station: number; seed: SeedKind; snap: number; x: number; y: number }
+  | { type: 'reclaim'; station: number; seed: SeedKind; x: number; y: number }
+  /** A gate pushed a probe. */
+  | { type: 'gate'; probe: number; station: number }
+  /** A seed is back at Tide. */
+  | { type: 'seed'; seed: SeedKind }
   | { type: 'attune'; probe: number }
   | { type: 'detune'; probe: number }
   | { type: 'stage'; stage: number }
@@ -221,13 +340,44 @@ export const EVENT_EVERY = 12;
 export function cloneCycler(s: CyclerState): CyclerState {
   return {
     ...s, rocks: s.rocks.map((r) => ({ ...r })), cooling: s.cooling.slice(), comet: { n: s.comet.n, ore: s.comet.ore.slice() },
-    probes: s.probes.map((p) => ({ ...p, near: p.near.slice(), slung: p.slung.slice() })),
+    probes: s.probes.map((p) => ({ ...p, near: p.near.slice(), slung: p.slung.slice(), inGate: p.inGate.slice() })),
+    stations: s.stations.map((y) => ({ ...y })), seedCooling: s.seedCooling.map((q) => ({ ...q })), flow: { ...s.flow, buckets: s.flow.buckets.slice() },
   };
 }
 
-export const slotsReady = (s: CyclerState) => s.slots - s.probes.length - s.cooling.length;
+/** Probes Tide can launch now. Seeds have no slot: they are their own. */
+export function slotsReady(s: CyclerState): number {
+  let out = s.slots - s.cooling.length;
+  for (const p of s.probes) if (!p.seed) out--;
+  return out;
+}
 
-/** From stage 3 every fourth slot is a heavy probe's: is the next launch one? */
+/** Seeds of a kind Tide has been given so far. */
+export function seedsOwned(s: CyclerState, kind: SeedKind): number {
+  let n = 0;
+  for (const stage of CYCLER.seeds[kind]) if (s.stage >= stage) n++;
+  return n;
+}
+
+/** And how many of them are at Tide now: not in flight, not unfolded, not on their way back. */
+export function seedsReady(s: CyclerState, kind: SeedKind): number {
+  let n = seedsOwned(s, kind);
+  for (const p of s.probes) if (p.seed === kind) n--;
+  for (const y of s.stations) if (y.kind === kind) n--;
+  for (const q of s.seedCooling) if (q.kind === kind) n--;
+  return n;
+}
+
+/** Can Tide fling this now? */
+export const canLaunch = (s: CyclerState, load: Load) => (load === 'relay' || load === 'gate' ? seedsReady(s, load) > 0 : slotsReady(s) > 0 && (load !== 'heavy' || nextHeavy(s)));
+
+export const tankOf = (p: { seed: string }, c: CyclerConfig) => (p.seed ? c.seedTank : c.probeTank);
+
+/** Worth a minute Tide is taking in, now. */
+export const flowOf = (s: CyclerState) => s.flow.rate;
+const SEC = 60;
+
+/** From stage 3 every fourth slot can be a heavy probe's: can the next launch be one? */
 export function nextHeavy(s: CyclerState): boolean {
   if (s.stage < 3) return false;
   let n = 0;
@@ -238,12 +388,57 @@ export function nextHeavy(s: CyclerState): boolean {
 /** Tide's aura: wider from stage 1. */
 export const auraOf = (s: CyclerState) => s.cfg.deliveryRadius * (s.stage >= 1 ? CYCLER.auraGrow : 1);
 
-/** A relay's track: 60° ahead of its planet, at its L4. */
-export function relayTrack(k: number): Track {
-  const p = CYCLER.planets.find((q) => q.id === CYCLER.relays[k].planet)!;
-  return (relayTracks[k] ??= { r: p.r, w: orbitRate(CYCLER.star.mass, p.r), phase: p.phase + Math.PI / 3 });
+/**
+ * The gates' rule for one body, a step: the real rules and every preview run this same function after the
+ * same engine step, so a previewed path bends through a gate exactly as the probe will. A body that has just
+ * come inside a gate is pushed along the gate's axis: `dv` of fuel put in its tank and an impulse that spends
+ * it, both engine inputs for the coming step. Returns the gate that fired, or -1.
+ */
+export function gateStep(stations: Pick<Station, 'id' | 'kind' | 'orbit' | 'turn'>[], inside: boolean[], w: World, b: Body, radius: number, dv: number): number {
+  let fired = -1;
+  for (const y of stations) {
+    if (y.kind !== 'gate') continue;
+    const k = y.id - FIRST_STATION, dt = w.config.dt;
+    orbitAt(y.orbit, w.step, dt, at);
+    if (Math.hypot(b.x - at.x, b.y - at.y) >= radius) { inside[k] = false; continue; }
+    if (inside[k]) continue;
+    inside[k] = true;
+    const ang = gateAxis(y, w.step, dt);
+    w.schedule({ kind: 'fuel', ship: b.id, step: w.step, fuel: b.fuel + dv });
+    w.schedule({ kind: 'impulse', ship: b.id, step: w.step, dvx: Math.cos(ang) * dv, dvy: Math.sin(ang) * dv });
+    fired = y.id;
+  }
+  return fired;
 }
-const relayTracks: Track[] = [];
+
+/** The way a station is going at `step`, as an angle. */
+export function headingOf(o: Orbit, step: number, dt: number): number {
+  orbitAt(o, step, dt, at);
+  const x = at.x, y = at.y;
+  orbitAt(o, step - 1, dt, at);
+  return Math.atan2(y - at.y, x - at.x);
+}
+/** The way a gate pushes at `step`. */
+export const gateAxis = (y: Pick<Station, 'orbit' | 'turn'>, step: number, dt: number) => headingOf(y.orbit, step, dt) + y.turn;
+
+/** What a preview needs to run the gates' rule for one body: plain data, so it can go to the forecast worker. */
+export interface GateTag { id: number; stations: Pick<Station, 'id' | 'kind' | 'orbit' | 'turn'>[]; inside: boolean[]; radius: number; dv: number }
+
+export function gateTag(s: CyclerState, id: number): GateTag | null {
+  const stations = s.stations.filter((y) => y.kind === 'gate').map((y) => ({ id: y.id, kind: y.kind, orbit: y.orbit, turn: y.turn }));
+  if (!stations.length) return null;
+  const p = s.probes.find((q) => q.id === id);
+  return { id, stations, inside: p ? p.inGate.slice() : Array.from({ length: STATION_SLOTS }, () => false), radius: s.cfg.gateRadius, dv: s.cfg.gateDv };
+}
+
+export const gateHook = (t: GateTag) => (w: World) => { const b = w.body(t.id); if (b && !b.attach) gateStep(t.stations, t.inside, w, b, t.radius, t.dv); };
+
+/** A forecast of one body under the engine and the gates' rule. */
+export function cyclerForecast(s: CyclerState, w: World, id: number, extra: Input[], every: number, capacity = 64): Forecast {
+  const f = new Forecast(w, extra, every, [id], false, id, capacity, false), tag = gateTag(s, id);
+  if (tag) { f.tag = tag; f.after = gateHook(tag); }
+  return f;
+}
 
 /** Ore a second a probe takes from a rock at distance `d` and relative speed `v`. Matched speeds take four times a fast crossing's. */
 export function skimFlow(c: CyclerConfig, d: number, v: number, reach = c.skimRadius): number {
@@ -309,14 +504,14 @@ function dustAt(k: CometPath, t: number, dt: number) {
 const TAIL = 320;
 
 /** The probe a launch at `step` makes: just off Tide, its launcher having paid the climb out. */
-export function probeBody(w: World, c: CyclerConfig, id: number, step: number, dx: number, dy: number, dv: number): Body {
+export function probeBody(w: World, c: CyclerConfig, id: number, step: number, dx: number, dy: number, dv: number, tank = c.probeTank): Body {
   const t = w.body(TIDE)!, rail = t.rail!, at = { x: 0, y: 0 };
   trackAt(rail, step, w.config.dt, at);
   const d = CYCLER.pad;
   // The climb is only as far as Tide's pull reaches (its Hill radius): paid to infinity, a light Tide would throw too hard.
   const reach = rail.r * Math.cbrt(t.mass / (3 * CYCLER.star.mass));
   const v = Math.sqrt(dv * dv + 2 * w.config.G * t.mass * Math.max(0, 1 / d - 1 / Math.max(d, reach)));
-  const b = makeShip(id, at.x + dx * d, at.y + dy * d, -rail.w * at.y + dx * v, rail.w * at.x + dy * v, 0.5, c.probeTank);
+  const b = makeShip(id, at.x + dx * d, at.y + dy * d, -rail.w * at.y + dx * v, rail.w * at.x + dy * v, 0.5, tank);
   b.departing = TIDE;
   return b;
 }
@@ -334,7 +529,9 @@ function stow(p: { cargo: number; worth: number }, hold: number, take: number, g
 function lose(s: CyclerState, w: World, p: Probe, why: 'crash' | 'escape' | 'retire', out: CyclerEvent[]) {
   const b = w.body(p.id)!;
   out.push({ type: 'lost', probe: p.id, why, x: b.x, y: b.y, vx: b.vx, vy: b.vy });
-  s.cooling.push(w.step + Math.round(CYCLER.cooldown / w.config.dt));
+  // A seed is never gone for good: it is back at Tide after a moment.
+  if (p.seed) s.seedCooling.push({ kind: p.seed, until: w.step + Math.round(CYCLER.seedCooldown / w.config.dt) });
+  else s.cooling.push(w.step + Math.round(CYCLER.cooldown / w.config.dt));
 }
 
 export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
@@ -342,12 +539,36 @@ export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
 
   apply(s, w, a, out) {
     if (a.kind === 'launch') {
-      if (slotsReady(s) <= 0) return w;
-      const id = s.nextId++, heavy = nextHeavy(s);
-      w.schedule({ kind: 'spawn', step: w.step, body: probeBody(w, s.cfg, id, w.step, a.dx, a.dy, a.dv) });
-      s.probes.push(newProbe(id, w.step, heavy));
-      out.push({ type: 'launch', probe: id, heavy });
+      const load = a.load ?? (nextHeavy(s) ? 'heavy' : 'light');
+      if (!canLaunch(s, load)) return w;
+      const id = s.nextId++, heavy = load === 'heavy', seed = load === 'relay' || load === 'gate' ? load : '';
+      w.schedule({ kind: 'spawn', step: w.step, body: probeBody(w, s.cfg, id, w.step, a.dx, a.dy, a.dv, seed ? s.cfg.seedTank : s.cfg.probeTank) });
+      s.probes.push(newProbe(id, w.step, heavy, seed));
+      out.push({ type: 'launch', probe: id, heavy, seed });
       return w;
+    }
+    if (a.kind === 'reclaim' || a.kind === 'aimGate') {
+      const y = s.stations.find((q) => q.id === a.station);
+      if (!y) return w;
+      if (a.kind === 'aimGate') { if (y.kind === 'gate' && Number.isFinite(a.turn)) y.turn = a.turn; return w; }
+      orbitAt(y.orbit, w.step, w.config.dt, at);
+      out.push({ type: 'reclaim', station: y.id, seed: y.kind, x: at.x, y: at.y });
+      s.stations = s.stations.filter((q) => q !== y);
+      s.seedCooling.push({ kind: y.kind, until: w.step + Math.round(CYCLER.reclaimCooldown / w.config.dt) });
+      return w;
+    }
+    if (a.kind === 'deploy') {
+      const p = s.probes.find((q) => q.id === a.probe), b = p && w.body(p.id);
+      if (!p || !p.seed || !b || b.attach) return w;
+      const d = deployOrbit(s.cfg, w.step, w.config.dt, b);
+      let slot = 0;
+      while (s.stations.some((y) => y.id === FIRST_STATION + slot)) slot++;
+      if (!d || slot >= STATION_SLOTS) return w;
+      s.stations.push({ id: FIRST_STATION + slot, kind: p.seed, orbit: d.orbit, born: w.step, turn: 0, snap: d.snap, relayed: 0 });
+      for (const q of s.probes) q.inGate[slot] = false;
+      out.push({ type: 'deploy', probe: p.id, station: FIRST_STATION + slot, seed: p.seed, snap: d.snap, x: b.x, y: b.y });
+      s.probes = s.probes.filter((q) => q !== p);
+      return without(w, [p.id]);
     }
     const p = s.probes.find((q) => q.id === a.probe);
     if (!p || !w.body(p.id)) return w;
@@ -359,12 +580,34 @@ export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
   postStep(s, w, events, out) {
     const c = s.cfg, dt = w.config.dt, step = w.step;
     while (s.cooling.length && s.cooling[0] <= step) s.cooling.shift();
+    if (s.seedCooling.length) {
+      for (const q of s.seedCooling) if (q.until <= step) out.push({ type: 'seed', seed: q.kind });
+      s.seedCooling = s.seedCooling.filter((q) => q.until > step);
+    }
+    // A new second: the oldest falls out of the minute.
+    const flow = s.flow, sec = Math.floor(step / Math.round(1 / dt));
+    if (sec !== flow.sec) {
+      let sum = 0;
+      for (const v of flow.buckets) sum += v;
+      if (sum > flow.peak) flow.peak = sum;
+      for (let k = Math.max(flow.sec + 1, sec - SEC + 1); k <= sec; k++) flow.buckets[k % SEC] = 0;
+      // (added up afresh, so what is left is exactly what the buckets hold)
+      sum = 0;
+      for (const v of flow.buckets) sum += v;
+      flow.sec = sec;
+      flow.rate = sum;
+    }
     const tide = w.body(TIDE)!, aura = auraOf(s);
-    // A hand on a probe: it has to earn its attunement again.
+    // A hand on a probe: it has to earn its attunement again. A light touch is let off (leaning into a comet's
+    // tail shouldn't cost what three quiet laps earned).
     for (const e of events) {
       if (e.type !== 'burnStart') continue;
       const p = s.probes.find((q) => q.id === e.ship);
-      if (!p) continue;
+      if (!p || p.seed) continue;
+      // The burn has had its first step: what is left and one step of it is what was asked. One already over was smaller still.
+      let dv = 0;
+      for (const q of w.burns) if (q.ship === p.id && q.brake === undefined) dv = q.remaining + q.accel * dt;
+      if (dv <= c.gentleNudge + 1e-9) continue;
       if (attuned(p, c)) out.push({ type: 'detune', probe: p.id });
       p.streak = 0;
     }
@@ -387,10 +630,14 @@ export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
         continue;
       }
       const tell = (step + p.id) % EVENT_EVERY === 0;
+      if (s.stations.length) {
+        const fired = gateStep(s.stations, p.inGate, w, b, c.gateRadius, c.gateDv);
+        if (fired >= 0) out.push({ type: 'gate', probe: p.id, station: fired });
+      }
 
       // Skim: every rock in reach gives, nearer and slower gives more.
       const hold = holdOf(p, c);
-      {
+      if (!p.seed) {
         const reach = reachOf(p.heavy, attuned(p, c), c), boost = p.over > step ? c.overdriveBoost : 1;
         for (let k = 0; k < s.rocks.length; k++) {
           const q = s.rocks[k];
@@ -420,15 +667,15 @@ export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
         }
       }
 
-      // Home, or a relay that is awake: beam and recharge while passing.
-      let where = 0;
+      // Home, or a relay station: beam and recharge while passing.
+      let where = 0, relay: Station | null = null;
       if (Math.hypot(b.x - tide.x, b.y - tide.y) < aura) { if ((step - p.born) * dt > CYCLER.launchGrace) where = TIDE; }
-      else for (let k = 0; k < CYCLER.relays.length; k++) {
-        const y = CYCLER.relays[k];
-        if (s.stage < y.stage) continue;
-        trackAt(relayTrack(k), step, dt, at);
-        if (Math.hypot(b.x - at.x, b.y - at.y) < y.radius) where = y.id;
+      else for (const y of s.stations) {
+        if (y.kind !== 'relay') continue;
+        orbitAt(y.orbit, step, dt, at);
+        if (Math.hypot(b.x - at.x, b.y - at.y) < c.relayRadius) { where = y.id; relay = y; }
       }
+      const tank = tankOf(p, c);
       if (where) {
         if (p.cargo > 0) {
           const amount = Math.min(p.cargo, c.beamRate * dt);
@@ -439,9 +686,12 @@ export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
           p.brought += worth;
           s.banked += worth;
           s.total += worth;
+          flow.buckets[sec % SEC] += worth;
+          flow.rate += worth;
+          if (relay) relay.relayed += worth;
           if (tell || p.cargo === 0) out.push({ type: 'deliver', probe: p.id, amount, worth, at: where });
         }
-        if (b.fuel < c.probeTank) w.schedule({ kind: 'fuel', ship: p.id, step, fuel: Math.min(c.probeTank, b.fuel + c.rechargeRate * dt) });
+        if (b.fuel < tank) w.schedule({ kind: 'fuel', ship: p.id, step, fuel: Math.min(tank, b.fuel + c.rechargeRate * dt) });
       } else if (p.gave > 0) {
         // Out the other side: a pass that brought something counts toward attuning.
         if (p.gave >= 1 && ++p.streak === c.attuneAfter) out.push({ type: 'attune', probe: p.id });
@@ -456,7 +706,7 @@ export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
           p.slung[k] = true;
           p.over = step + Math.round(c.overdriveSec / dt);
           out.push({ type: 'slingshot', probe: p.id, planet: SLINGERS[k], closeness: 1 - p.near[k] / zone });
-          if (c.slingshotCharge > 0 && b.fuel < c.probeTank) w.schedule({ kind: 'fuel', ship: p.id, step, fuel: Math.min(c.probeTank, b.fuel + c.slingshotCharge) });
+          if (c.slingshotCharge > 0 && b.fuel < tank) w.schedule({ kind: 'fuel', ship: p.id, step, fuel: Math.min(tank, b.fuel + c.slingshotCharge) });
         }
         p.near[k] = d;
       }
@@ -472,7 +722,7 @@ export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
       if (s.slots < c.maxProbes) s.slots++;
       out.push({ type: 'slot', slots: s.slots });
     }
-    while (c.stageScale > 0 && s.stage < CYCLER.stages.length && s.total >= CYCLER.stages[s.stage] * c.stageScale) out.push({ type: 'stage', stage: ++s.stage });
+    while (c.stageScale > 0 && s.stage < CYCLER.stages.length && stageDue(s)) out.push({ type: 'stage', stage: ++s.stage });
     if (c.renewal === 'slow-regen' && step % EVENT_EVERY === 0) {
       const add = c.regenRate * dt * EVENT_EVERY, wait = CYCLER.regenAfter / dt;
       for (const q of s.rocks) if (q.ore < q.cap && step - q.touched > wait) q.ore = Math.min(q.cap, q.ore + add);
@@ -480,6 +730,12 @@ export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
     return w;
   },
 };
+
+/** Has the next stage been earned: by all Tide has banked, or (where the stage has one) by its best minute. */
+function stageDue(s: CyclerState): boolean {
+  const y = CYCLER.stages[s.stage], k = s.cfg.stageScale;
+  return s.total >= y.total * k || (y.flow !== undefined && s.flow.peak >= y.flow * k);
+}
 
 export type CyclerSession = ToySession<CyclerState, CyclerAction, CyclerEvent>;
 
@@ -495,7 +751,7 @@ export function cyclerSession(cfg: CyclerConfig = cyclerConfig()): CyclerSession
   for (const side of [1, -1]) {
     for (let k = 0; k < 6; k++) rock(atlas.r - 14 + 28 * rnd(), atlas.phase + side * (Math.PI / 3) + (k - 2.5) * 0.055, 3 + rnd(), 5, 200, orbitRate(M, atlas.r));
   }
-  const state: CyclerState = { cfg, rocks, probes: [], slots: cfg.startProbes, cooling: [], nextId: FIRST_PROBE, banked: 0, goal: cfg.slotGoal, total: 0, stage: 0, comet: { n: -1, ore: [] } };
+  const state: CyclerState = { cfg, rocks, probes: [], slots: cfg.startProbes, cooling: [], nextId: FIRST_PROBE, banked: 0, goal: cfg.slotGoal, total: 0, stage: 0, comet: { n: -1, ore: [] }, stations: [], seedCooling: [], flow: { sec: 0, buckets: Array.from({ length: SEC }, () => 0), rate: 0, peak: 0 } };
   return new ToySession(buildWorld(CYCLER.star, CYCLER.planets), state, cyclerRules);
 }
 
@@ -510,6 +766,9 @@ export interface PathReading {
   /** Each pass through Tide's aura or a relay's, at its nearest: sample index, and which (TIDE or a relay). */
   returns: number[];
   returnAt: number[];
+  /** Each gate it threads: the sample nearest the gate's middle, and which. */
+  gates: number[];
+  gateAt: number[];
   /** Per rock: the sample it is best skimmed at (-1: never), and how much it gives. */
   rockAt: Int32Array;
   rockOre: Float32Array;
@@ -522,14 +781,17 @@ export interface PathReading {
  * if it is in the system now (one that has yet to arrive is not foreseen: it is a surprise). Close
  * to the real rules but sampled every few steps, so amounts are estimates; the path itself is exact. `from`:
  * the first sample that counts. `born`: launch step (deliveries wait a moment after it). `nudged`: the path
- * begins with a nudge, which undoes an attunement.
+ * begins with a nudge big enough to undo an attunement. `fling`: what a launch not yet made would send.
  */
-export function readPath(s: CyclerState, w: World, pred: Prediction, id: number, from: number, born: number, cargo0: number, nudged = false): PathReading {
+export function readPath(s: CyclerState, w: World, pred: Prediction, id: number, from: number, born: number, cargo0: number, nudged = false, fling?: Load): PathReading {
   const c = s.cfg, dt = w.config.dt, track = pred.tracks.get(id)!, n = pred.steps.length;
   const glow = new Float32Array(n), rich = new Uint8Array(n), sling = new Uint8Array(n), returns: number[] = [], returnAt: number[] = [];
   const rockAt = new Int32Array(s.rocks.length).fill(-1), rockOre = new Float32Array(s.rocks.length), best = new Float32Array(s.rocks.length);
   const tide = w.body(TIDE)!.rail!, slingers = SLINGERS.map((k) => w.body(k)!), aura = auraOf(s);
-  const p = s.probes.find((q) => q.id === id), heavy = p ? p.heavy : nextHeavy(s), hold = holdOf({ heavy }, c);
+  const p = s.probes.find((q) => q.id === id), heavy = p ? p.heavy : fling ? fling === 'heavy' : nextHeavy(s), hold = holdOf({ heavy }, c);
+  // A seed takes nothing and brings nothing: its road is only a road.
+  const seed = p ? !!p.seed : fling === 'relay' || fling === 'gate', gates: number[] = [], gateAt: number[] = [];
+  const thread = s.stations.map(() => -1), threadD = s.stations.map(() => Infinity);
   const reach = reachOf(heavy, !!p && !nudged && attuned(p, c), c), far = reach * CYCLER.comet.reach;
   // Dust already taken from the comet that is here now; a later one comes whole.
   const taken = new Float32Array(MOTES);
@@ -541,6 +803,19 @@ export function readPath(s: CyclerState, w: World, pred: Prediction, id: number,
     const j = i + 1 < n ? i : Math.max(from, i - 1), span = (pred.steps[Math.min(n - 1, j + 1)] - pred.steps[j]) * dt;
     const vx = span > 0 ? (track[2 * (j + 1)] - track[2 * j]) / span : 0, vy = span > 0 ? (track[2 * (j + 1) + 1] - track[2 * j + 1]) / span : 0;
     const boost = over > step ? c.overdriveBoost : 1;
+    for (let k = 0; k < s.stations.length; k++) {
+      const q = s.stations[k];
+      if (q.kind !== 'gate') continue;
+      orbitAt(q.orbit, step, dt, at);
+      // (sampled: a little wider than the gate, so a quick pass between two samples still shows)
+      const d = Math.hypot(x - at.x, y - at.y);
+      if (d < c.gateRadius * 1.5) { if (d < threadD[k]) { threadD[k] = d; thread[k] = i; } }
+      else if (thread[k] >= 0) { gates.push(thread[k]); gateAt.push(q.id); thread[k] = -1; threadD[k] = Infinity; }
+    }
+    if (seed) {
+      for (const g of slingers) { trackAt(g.rail!, step, dt, at); if (Math.hypot(x - at.x, y - at.y) < CYCLER.drawn[g.id] * CYCLER.slingZone) sling[i] = g.id; }
+      continue;
+    }
     {
       for (let k = 0; k < s.rocks.length; k++) {
         const q = s.rocks[k];
@@ -577,12 +852,11 @@ export function readPath(s: CyclerState, w: World, pred: Prediction, id: number,
     trackAt(tide, step, dt, at);
     let where = 0, dW = Math.hypot(x - at.x, y - at.y);
     if (dW < aura) { if ((step - born) * dt > CYCLER.launchGrace) where = TIDE; }
-    else for (let k = 0; k < CYCLER.relays.length; k++) {
-      const q = CYCLER.relays[k];
-      if (s.stage < q.stage) continue;
-      trackAt(relayTrack(k), step, dt, at);
+    else for (const q of s.stations) {
+      if (q.kind !== 'relay') continue;
+      orbitAt(q.orbit, step, dt, at);
       const d = Math.hypot(x - at.x, y - at.y);
-      if (d < q.radius) { where = q.id; dW = d; }
+      if (d < c.relayRadius) { where = q.id; dW = d; }
     }
     if (where) {
       const left = Math.max(0, load.cargo - c.beamRate * span);
@@ -596,7 +870,8 @@ export function readPath(s: CyclerState, w: World, pred: Prediction, id: number,
     }
   }
   if (inside >= 0) { returns.push(inside); returnAt.push(insideAt); }
-  return { glow, rich, sling, returns, returnAt, rockAt, rockOre, cometAt: cometI };
+  for (let k = 0; k < thread.length; k++) if (thread[k] >= 0) { gates.push(thread[k]); gateAt.push(s.stations[k].id); }
+  return { glow, rich, sling, returns, returnAt, gates, gateAt, rockAt, rockOre, cometAt: cometI };
 }
 
 /** The first collision a prediction holds for `id`. */

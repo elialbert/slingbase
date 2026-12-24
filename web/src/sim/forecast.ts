@@ -21,7 +21,7 @@ export interface ForecastData {
   w: WorldSnapshot; start: number; every: number; ids: number[]; until: number;
   stopped: boolean; hit: boolean; stepBuf: Float64Array; bufs: Float64Array[]; k0: number; kn: number;
   evs: SimEvent[]; evAt: number[]; e0: number; rec: Float64Array; recBase: number; recLen: number;
-  pendingSteps: number[]; version: number;
+  pendingSteps: number[]; version: number; tag: unknown;
 }
 
 export class Forecast {
@@ -53,6 +53,14 @@ export class Forecast {
   private cached: Prediction | null = null;
   /** Bumps whenever the visible result changes. */
   version = 0;
+  /**
+   * Rules that sit on the engine and act through its inputs (a game's, not the engine's): called after every
+   * step with the working world, to schedule what the real rules would. It must be a pure function of that
+   * world and of `tag`. A function can't go to a worker, so `tag` (plain data) goes instead, and whoever
+   * takes the forecast over makes `after` from it again.
+   */
+  after: ((w: World) => void) | null = null;
+  tag: unknown = null;
 
   constructor(state: World, extra: Input[], every: number, track: number[], includeAllMassive = false, until = -1, capacity = 64, record = true) {
     const w = state.reduced(track);
@@ -88,14 +96,14 @@ export class Forecast {
       w: this.w.snapshot(), start: this.start, every: this.every, ids: this.ids, until: this.until,
       stopped: this.stopped, hit: this.hit, stepBuf: this.stepBuf, bufs: this.bufs, k0: this.k0, kn: this.kn,
       evs: this.evs, evAt: this.evAt, e0: this.e0, rec: this.rec, recBase: this.recBase, recLen: this.recLen,
-      pendingSteps: this.pendingSteps, version: this.version,
+      pendingSteps: this.pendingSteps, version: this.version, tag: this.tag,
     };
   }
 
   /** A forecast from `toData()` data (taken over, not copied). */
   static fromData(d: ForecastData): Forecast {
     const f = Object.create(Forecast.prototype) as Forecast;
-    Object.assign(f, { ...d, w: World.fromSnapshot(d.w), cached: null });
+    Object.assign(f, { ...d, w: World.fromSnapshot(d.w), cached: null, after: null });
     return f;
   }
 
@@ -112,6 +120,7 @@ export class Forecast {
     while (!this.stopped && w.step < target && n < maxSteps) {
       const before = this.evs.length;
       w.stepOnce(this.evs);
+      this.after?.(w);
       n++;
       for (let e = before; e < this.evs.length; e++) {
         this.evAt.push(w.step);

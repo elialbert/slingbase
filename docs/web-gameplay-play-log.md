@@ -163,6 +163,53 @@ Frame rate (`RATE=4 node scripts/fps.mjs`, 390×844 at 2×, CPU slowed 4×): 60 
 probes, watching and with the finger moving. A real phone is not measured.
 
 
+### Building, and a system that sings ([spec](cycler-evolution.md), parts 0 to 2)
+
+The fixed relays at Dune's and Atlas's L4 are gone. In their place, things the player flies out and unfolds:
+relay stations and a sling gate, from seeds earned by stage. Tide's intake over the last minute is a rule now
+(`flow`), drawn as Tide's light and heard in its chords, and the last two stages can come from it. Tests for all
+of it are in `test/cycler.test.ts` (replay, the closed-form orbit against the engine's, a previewed road through
+a gate and past a relay against the flight, sample for sample).
+
+**The controls**, which were the hard part on a phone:
+
+| Question | What was built |
+| --- | --- |
+| how do you say "fling a seed, not a probe" with no menu? | tap Tide: its pill holds a chip for each thing it can fling. Tap one and it stays chosen (drawn at Tide, bigger, ringed) until flung or changed |
+| a seed spent by a reflex launch | nothing is ever chosen for you. When a seed arrives Tide comes to hand with its pill up and the new chip pulsing for 7 s; the next launch is still a probe |
+| heavy probes were forced on every fourth slot | still the default when one is due (the gold pip), and the dart chip, tapped, swaps heavy for light |
+| a seed has to be caught again to be unfolded, and it is moving | it is picked as it leaves Tide and stays picked until let go of; its pill is the handle |
+| unfolding by accident, or retiring instead | unfold is the biggest button, gold, in the middle, held 0.4 s; retire keeps its place at the right end, red, 0.55 s. Where the seed can't settle the button is dim and shakes |
+| where will it end up? | a dashed line: the track it would settle on if unfolded this instant. Rings at every L4 and L5; the one in reach lights and the line gives way to it |
+| aiming a gate | pick it, pull anywhere: the arrow at the gate is the push. It leans to ahead, out, back, in. It can be turned again whenever |
+| a bad placement | a station's pill folds it up (held); the seed is at Tide 8 s later. A seed that crashes or escapes is back in 3 s |
+
+**Departures from the spec's seeds**, and why:
+
+- *The gate's push is an engine `impulse`, with its Δv put in the tank by a `fuel` input the same step.* The
+  spec says a `burn`. A burn takes ten steps and its fuel can be taken from under it by a recharge or a nudge in
+  between, which would let the flight leave the preview. Both are engine inputs at a step, nothing touches
+  velocity directly, and it leaves an attunement alone without a special case.
+- *A gate pushes once a pass by remembering the probe is inside it,* not by a cooldown: a probe keeping pace with
+  a gate would otherwise be pushed again and again.
+- *Previews run the gates' rule through a hook on `Forecast` (`after`, with plain data `tag` for the worker).* The
+  rule is one function (`gateStep`) called by the real rules and by every preview after the same engine step.
+- *Flow thresholds.* The spec guessed 80 / 150 / 350 / 650 a minute. A bot that only flings the best-looking
+  launch for each free slot (`FLOW=1 npx tsx scripts/cycler-probe.ts`) brings 300 to 1100 a minute with ten
+  probes, a best minute near 1500. So Tide is fully lit at 1300 (gold rim from 130, second ring from 310, glints
+  from 715), the gate seed comes at a best minute of 700 (a little before 1800 is banked), the second relay seed
+  at 1100 (minutes before 3200).
+- *Seeds have no slot.* A seed in flight doesn't take a probe's place, so building never costs a probe.
+- *A light nudge keeps an attunement* (`gentleNudge`, 2.5). Skimming a comet grants nothing extra.
+- *Stage 5 is new* (the second relay seed); there is no third.
+- *Part 3, the outer system, is not built.* The spec holds it until parts 1 and 2 feel right on the phone.
+
+Not yet tuned by play: the gate's size (22 is a hard shot from Tide; `gateRadius`), its push, the snap reach, the
+seed's tank, and how fast the stages come.
+
+Frame rate with both relays and the gate unfolded, Tide fully lit, a probe or a seed in hand: 60 fps, p95 at
+most 16.8 ms (`RATE=4 node scripts/fps.mjs`).
+
 ## Performance
 
 `RATE=4 node scripts/fps.mjs` (CPU slowed 4×, headless Chrome, 390×844): 60 fps, median 16.7 ms, p95 at most
@@ -187,3 +234,8 @@ Fill in under each as played.
 8. **cycler, second pass**: can you always tell which probe is in hand? Is 4 s after a nudge the right time for a
    pick to lapse, or does it drop while you are still deciding? Is the retire button found without being told?
    Do comets come too often, and can you actually catch one? Do the stages come at a good pace?
+9. **cycler, building**: the three in the spec (does flying a seed out and unfolding it feel good; do you feel
+   Tide come alive as the loops are tuned; does threading a gate make you grin). And the controls: is the chip
+   on Tide's pill found without being told? Is unfold ever hit by accident, or missed for retire? Can a gate
+   be turned the way you mean with a thumb? Is a gate 22 across too small to thread? Does the light nudge's
+   notch on the arrow read?

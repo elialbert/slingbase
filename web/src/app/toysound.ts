@@ -1,5 +1,6 @@
 // The game's sounds, on top of the arcade's synth: pentatonic plucks for skimming, chords for home, a whoosh for
-// a slingshot, a harp run for a comet's dust.
+// a slingshot, a harp run for a comet's dust, a bloom for a seed unfolding, a crack and a thump for a gate. And
+// under it all, once Tide is taking in a great deal, a pad that swells with the flow.
 
 import { buzz, Sound } from './audio';
 
@@ -52,13 +53,70 @@ export class ToySound extends Sound {
     [1975.53, 1567.98, 2349.32, 1760].forEach((f, i) => this.tone(f, 1.4, 'sine', 0.022, i * 0.16));
   }
 
-  /** Cargo arriving; `k` 0..1 how much. `rich`: from an attuned probe, a fuller chord. `far`: at a relay, a fifth up. */
-  home(k: number, rich = false, far = false) {
+  /**
+   * Cargo arriving; `k` 0..1 how much. `rich`: from an attuned probe, a fuller chord. `far`: at a relay, a fifth up.
+   * `flow` 0..1, how much Tide is taking in altogether: the chord gains a warm third, then a ninth, then air above.
+   */
+  home(k: number, rich = false, far = false, flow = 0) {
     const up = far ? 1.5 : 1;
     [293.66, 440, 587.33, 880].forEach((f, i) => this.tone(f * up, 0.9 + 0.4 * k, 'triangle', 0.05 + 0.04 * k, i * 0.09));
     if (rich) [739.99, 1108.73, 1479.98, 2217.46].forEach((f, i) => this.tone(f * up, 1.5, 'sine', 0.03, 0.05 + i * 0.09));
+    if (flow > 0.2) this.tone(369.99 * up, 1.3, 'sine', 0.05 * Math.min(1, (flow - 0.2) * 3), 0.04);
+    if (flow > 0.5) this.tone(659.26 * up, 1.6, 'sine', 0.04 * Math.min(1, (flow - 0.5) * 3), 0.2);
+    if (flow > 0.8) { this.tone(1760 * up, 2, 'sine', 0.02, 0.3); this.tone(2637 * up, 2.2, 'sine', 0.012, 0.38); }
     buzz([6, 40, 6]);
   }
+
+  private pad: GainNode | null = null;
+  private padAt = -1;
+  /**
+   * How much Tide is taking in, 0..1, told every frame: from about half, a soft shimmering chord that swells
+   * to full. Silent below that; it never stops and starts, it only fades.
+   */
+  sing(level: number) {
+    const ctx = this.ctx, want = Math.max(0, Math.min(1, (level - 0.45) / 0.55));
+    if (!ctx || !this.master || (!this.pad && want <= 0) || Math.abs(want - this.padAt) < 0.02) return;
+    if (!this.pad) {
+      this.pad = ctx.createGain();
+      this.pad.gain.value = 0;
+      // Three voices of D major high up, each wavering at its own slow pace.
+      [[587.33, 0.13], [880, 0.19], [1479.98, 0.11], [1174.66, 0.07]].forEach(([f, rate], i) => {
+        const o = ctx.createOscillator(), g = ctx.createGain(), lfo = ctx.createOscillator(), depth = ctx.createGain();
+        o.frequency.value = f * (1 + 0.002 * (i - 1.5));
+        g.gain.value = 0.5 / (1 + i);
+        lfo.frequency.value = rate; depth.gain.value = 0.3 / (1 + i);
+        lfo.connect(depth).connect(g.gain);
+        o.connect(g).connect(this.pad!);
+        o.start(); lfo.start();
+      });
+      this.pad.connect(this.master);
+    }
+    this.padAt = want;
+    this.pad.gain.setTargetAtTime(0.05 * want, ctx.currentTime, 0.8);
+  }
+
+  /** A seed unfolds: a low bloom and a chord rising out of it. A gate's is glassier; settling onto an L-point adds a bell. */
+  deploy(gate: boolean, snapped: boolean) {
+    this.tone(gate ? 110 : 73.42, 1.8, 'sine', 0.3, 0, 1.5);
+    this.hiss(1.2, 300, gate ? 6000 : 3200, 0.07);
+    (gate ? [440, 659.26, 880, 1318.51, 1760] : [293.66, 440, 587.33, 739.99, 1174.66]).forEach((f, i) => this.tone(f, 1.9, gate ? 'sine' : 'triangle', 0.07, 0.08 + 0.09 * i));
+    if (snapped) [1479.98, 2217.46].forEach((f, i) => this.tone(f, 2.4, 'sine', 0.04, 0.6 + 0.12 * i));
+    buzz([12, 40, 12, 40, 30]);
+  }
+  /** A gate fires: a crack of light and a thump under it. */
+  gate() {
+    this.tone(48, 0.5, 'sine', 0.4, 0, 2.6);
+    this.tone(1760, 0.16, 'square', 0.03, 0, 2.2);
+    this.hiss(0.3, 5000, 900, 0.16);
+    this.tone(1318.51, 0.7, 'sine', 0.05, 0.05);
+    buzz([30, 20, 10]);
+  }
+  /** A chip on Tide's pill: chosen, or put back. */
+  chip(on: boolean) { this.pluck(on ? 1174.66 : 880, 0.07); if (on) this.pluck(1760, 0.05, 0.07); buzz(8); }
+  /** A gate turned. */
+  turn() { this.tone(660, 0.12, 'sine', 0.06, 0, 1.5); this.tone(1320, 0.3, 'sine', 0.03, 0.06); buzz(10); }
+  /** Not now: nothing to fling, or nowhere a seed can settle. */
+  deny() { this.tone(196, 0.16, 'triangle', 0.07, 0, 0.8); buzz([12, 30, 12]); }
   sling(k: number) {
     this.hiss(0.9, 180, 1800 + 1200 * k, 0.14 + 0.16 * k);
     this.tone(55, 0.9, 'sine', 0.25 + 0.2 * k, 0, 1.6);

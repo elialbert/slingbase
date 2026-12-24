@@ -162,8 +162,43 @@ async function cycler() {
   await shot(page, 'cycler-9-comet');
   await page.evaluate(() => { const T = window.toy; T.session.state.total = 5000; for (let i = 0; i < 4; i++) T.step(); });
   await page.waitForTimeout(700);
-  ok('every stage has begun', (await page.evaluate(() => window.toy.session.state.stage)) === 4);
+  ok('every stage has begun', (await page.evaluate(() => window.toy.session.state.stage)) === 5);
   await shot(page, 'cycler-10-stages');
+  // Building (docs/cycler-evolution.md), with the pointer: choose a seed on Tide's pill, fling it, unfold it, turn it, fold it up.
+  {
+    const M = page.mouse, T = (f, a) => page.evaluate(f, a);
+    const btn = (which) => T((which) => { const t = window.toy, v = t.shell.view, W = Math.min(292, v.W - 16), D = 116 - (292 - W) / 2, rest = t.pill.buttons.filter((b) => b !== 'x'), gap = rest.includes('deploy') ? 72 : 48; return [v.W / 2 + (which === 'x' ? -D : D - (rest.length - 1 - rest.indexOf(which)) * gap), v.H - Math.max(14, t.shell.safeBottom) - 14 - 29]; }, which);
+    const hold = async (which, ms) => { const [x, y] = await btn(which); await M.move(x, y); await M.down(); await page.waitForTimeout(ms); await M.up(); await page.waitForTimeout(250); };
+    const state = () => T(() => { const t = window.toy, s = t.session.state; return { picked: t.picked.id, load: t.loadNow, pill: t.pill.buttons.join(), seeds: s.probes.filter((p) => p.seed).map((p) => p.id), stations: s.stations.map((y) => ({ id: y.id, kind: y.kind, turn: y.turn })) }; });
+    let q = await state();
+    ok('a new seed brings Tide to hand with its chips up, and chooses nothing', q.picked === 2 && q.pill === 'x,dart,relaySeed,gateSeed' && q.load !== 'relay' && q.load !== 'gate', JSON.stringify(q));
+    await M.click(...(await btn('gateSeed'))); await page.waitForTimeout(200);
+    ok('a tap on a chip chooses what Tide flings', (await state()).load === 'gate');
+    await shot(page, 'cycler-11-chip');
+    const [hx, hy] = await at(page, 2);
+    await M.move(hx, hy); await M.down(); await M.move(hx + 30, hy + 60, { steps: 6 }); await page.waitForTimeout(500);
+    await shot(page, 'cycler-12-seed-aim');
+    await M.up(); await page.waitForTimeout(1500);
+    q = await state();
+    ok('the seed is flung, is in hand as it leaves, and the next thing from Tide is a probe again', q.seeds.length === 1 && q.picked === q.seeds[0] && q.pill === 'x,deploy,retire' && q.load !== 'gate', JSON.stringify(q));
+    await page.waitForTimeout(4500);
+    ok('a seed in flight stays in hand', (await state()).picked === q.seeds[0]);
+    await shot(page, 'cycler-13-seed');
+    await M.click(...(await btn('deploy'))); await page.waitForTimeout(200);
+    ok('a tap on unfold is not enough', (await state()).stations.length === 0);
+    await hold('deploy', 650);
+    q = await state();
+    ok('holding unfold makes a gate of it, and the gate is in hand', q.stations.length === 1 && q.stations[0].kind === 'gate' && q.seeds.length === 0 && q.picked === q.stations[0].id && q.pill === 'x,reclaim', JSON.stringify(q));
+    const log = await T(() => window.toy.session.log.length);
+    await M.move(120, 300); await M.down(); await M.move(120, 380, { steps: 5 }); await page.waitForTimeout(300);
+    await shot(page, 'cycler-14-gate-turn');
+    await M.up(); await page.waitForTimeout(300);
+    const turned = await state();
+    ok('a pull anywhere turns the picked gate, and nothing else', turned.stations[0].turn !== 0 && (await T(() => window.toy.session.log.length)) === log + 1 && (await T(() => window.toy.session.log.at(-1).action?.kind)) === 'aimGate', JSON.stringify(turned.stations));
+    await hold('reclaim', 800);
+    q = await state();
+    ok('holding fold-up takes the gate away; its seed comes home', q.stations.length === 0 && q.picked === -1 && (await T(() => window.toy.session.state.seedCooling.length)) === 1);
+  }
   await page.keyboard.press('g'); await page.waitForTimeout(300);
   ok('G opens the panel', await page.locator('#gui').isVisible());
   await page.close();

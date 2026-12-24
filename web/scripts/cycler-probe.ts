@@ -79,3 +79,37 @@ if (process.env.AIM) {
   }
   console.log(`aimed: ${(beads / STARTS).toFixed(1)} beads in the preview, worth ${(sum / STARTS).toFixed(0)} in ${secs} s, ${alive}/${STARTS} still flying`);
 }
+
+// What does Tide take in a minute (`flow`), played plainly? FLOW=1: a bot that, whenever a slot is ready, flings
+// the launch whose preview brings most home (never a nudge, never a seed), for ten minutes. Every half minute:
+// worth a minute now, the best minute so far, all banked, the stage, probes flying. The flow that begins the
+// later stages early (CYCLER.stages) and the flow that lights Tide all the way (CYCLER.flowFull) are set against this.
+if (process.env.FLOW) {
+  const { flowOf, slotsReady } = await import('../src/game/cycler');
+  for (const seed of [0, 1, 2]) {
+    const s = cyclerSession({ ...cfg });
+    s.advance(seed * 700);
+    console.log(`\nbot ${seed}:   t   flow   peak  total stage probes`);
+    const mins = Number(process.env.FLOW) > 1 ? Number(process.env.FLOW) : 10;
+    for (let i = 0; i < mins * 60 * 120; i++) {
+      if (i % 240 === 0 && slotsReady(s.state) > 0) {
+        const t = s.world.body(TIDE)!, step = s.step, id = s.state.nextId;
+        let best = -1, pick = { dx: 1, dy: 0, dv: 4 };
+        for (let k = 0; k < 16; k++) for (const dv of [2.5, 4, 5.5, 7, 9, 11, 13]) {
+          const a = Math.atan2(t.vy, t.vx) + (k / 16) * 2 * Math.PI, dx = Math.cos(a), dy = Math.sin(a);
+          const f = predict(s.world, [{ kind: 'spawn', step, body: probeBody(s.world, cfg, id, step, dx, dy, dv) }], cfg.previewSec * 120, 8, [id], false, id);
+          if (crashIn(f, id)) continue;
+          const r = readPath(s.state, s.world, f, id, 1, step, 0);
+          let ore = 0;
+          for (let q = 0; q < r.rockOre.length; q++) ore += r.rockOre[q] * s.state.rocks[q].grade;
+          const score = r.returns.length * 100 + ore;
+          if (score > best) { best = score; pick = { dx, dy, dv }; }
+        }
+        if (best >= 0) s.commitAction({ kind: 'launch', ...pick });
+      }
+      s.stepOnce();
+      s.events.length = 0;
+      if ((i + 1) % (30 * 120) === 0) console.log(`      ${String((i + 1) / 120).padStart(5)} ${flowOf(s.state).toFixed(0).padStart(6)} ${s.state.flow.peak.toFixed(0).padStart(6)} ${s.state.total.toFixed(0).padStart(6)} ${String(s.state.stage).padStart(5)} ${String(s.state.probes.length).padStart(6)}`);
+    }
+  }
+}

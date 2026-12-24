@@ -45,6 +45,18 @@ async function toys() {
   // A probe in hand (reticle, everything dimmed, its road) while a comet passes with every stage begun.
   await page.evaluate(() => { const T = window.toy, s = T.session, c = T.cfg, n = Math.ceil((s.step / 120 - c.cometFirst) / c.cometEvery) + 1; while (s.step / 120 < c.cometFirst + n * c.cometEvery - 4) T.step(); s.state.total = 5000; T.pick(s.state.probes[0].id); });
   await run('picked, comet, all stages', 4000);
+  // Everything built: both relays and the gate unfolded where their seeds happen to be, Tide lit all the way,
+  // a probe in hand (its road looks for the gate), then a seed in hand (L-points, the track it would settle on).
+  await page.evaluate(() => {
+    const T = window.toy, s = T.session, fling = (load, a) => { const t = s.world.body(2), b = Math.atan2(t.vy, t.vx) + a; s.commitAction({ kind: 'launch', dx: Math.cos(b), dy: Math.sin(b), dv: 7, load }); for (let i = 0; i < 600; i++) T.step(); };
+    for (const [load, a] of [['relay', 0.3], ['gate', 0.2], ['relay', -0.2]]) { fling(load, a); const p = s.state.probes.find((q) => q.seed); if (p && load !== 'relay' || s.state.stations.length < 1) { s.commitAction({ kind: 'deploy', probe: p.id }); T.step(); } }
+    for (let k = 0; k < 60; k++) s.state.flow.buckets[k] = 25;
+    T.pick(s.state.probes.find((q) => !q.seed).id);
+  });
+  await run('built, flowing, probe picked', 4000);
+  await page.evaluate(() => { const T = window.toy, p = T.session.state.probes.find((q) => q.seed); if (p) T.pick(p.id); });
+  await run('seed in hand', 4000);
+  console.log('stations', await page.evaluate(() => window.toy.session.state.stations.map((y) => y.kind).join(',')), 'seeds flying', await page.evaluate(() => window.toy.session.state.probes.filter((q) => q.seed).length));
 }
 
 await page.evaluate(() => window.app.fitView(420));

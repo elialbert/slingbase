@@ -11,7 +11,7 @@ if ((x === null || x === 'cycler') && !q.has('p')) {
   if (import.meta.hot) import.meta.hot.on('vite:ws:disconnect', () => new Promise<never>(() => {}));
   const { ToyShell } = await import('./app/toyshell');
   canvas.setAttribute('role', 'img');
-  canvas.setAttribute('aria-label', 'Probes looping round a star. Pull back from the blue planet to fling one; tap a probe to steer it.');
+  canvas.setAttribute('aria-label', 'Probes looping round a star. Pull back from the blue planet to fling one; tap a probe to steer it. Tap the blue planet to choose a seed to fling; hold the button at the bottom to unfold it into a station.');
   const shell = new ToyShell(canvas);
   const toy = new (await import('./app/cyclertoy')).CyclerToy(shell);
   Object.assign(window, { toy, shell });
