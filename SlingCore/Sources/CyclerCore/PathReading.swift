@@ -28,6 +28,8 @@ public struct PathReading: Equatable, Sendable {
     public internal(set) var rocks: [RockPass] = []
     /// The sample at which most comet dust is skimmed, if any is.
     public internal(set) var cometSample: Int?
+    /// The planet the builder converts, if it does: at the last sample, where the road ends.
+    public internal(set) var converts: Pass<BodyID>?
 }
 
 extension CyclerState {
@@ -96,6 +98,8 @@ private struct PathReader {
         let span = Double(path.steps[next] - path.steps[j]) * dt
         let velocity = span > 0 ? (path.positions[next] - path.positions[j]) * (1 / span) : .zero
 
+        // Neither gates nor slingshots do anything to the builder, and it takes nothing.
+        guard !probe.isBuilder else { return }
         thread(i, step, position)
         // A seed takes nothing and brings nothing: its road is only a road.
         if probe.seed == nil {
@@ -174,6 +178,7 @@ private struct PathReader {
 
     mutating func finish() -> PathReading {
         endVisit()
+        if let planet = path.converts, !path.steps.isEmpty { out.converts = .init(sample: path.steps.count - 1, place: planet) }
         for (k, pass) in threading.enumerated() {
             if let pass { out.gates.append(.init(sample: pass.sample, place: state.stations[k].id)) }
         }

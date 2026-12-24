@@ -104,6 +104,9 @@ extension CyclerEvent {
         case .comet: "comet"
         case .lost: "lost"
         case .slot: "slot"
+        // (not the web's)
+        case .builderReady: "builder"
+        case .convert: "convert"
         }
     }
 }

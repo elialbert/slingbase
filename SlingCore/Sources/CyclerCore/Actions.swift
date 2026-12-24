@@ -20,7 +20,7 @@ public struct Launch: Equatable, Sendable {
     }
 }
 
-/// A push on a probe or seed in flight, paid from its fuel.
+/// A push on a probe, a seed or the builder in flight, paid from its fuel.
 public struct Nudge: Equatable, Sendable {
     public var probe: BodyID
     /// Its length is what it costs.
@@ -44,7 +44,7 @@ public enum CyclerAction: Equatable, Sendable {
     case launch(Launch)
     /// Logged when it is committed, not when it burns: its fuel is set aside at once.
     case nudge(Nudge)
-    /// A probe is let go; a seed in flight is called home.
+    /// A probe is let go; a seed or the builder in flight is called home.
     case retire(BodyID)
     /// A seed in flight unfolds where it is.
     case deploy(BodyID)
@@ -97,4 +97,8 @@ public enum CyclerEvent: Equatable, Sendable {
     case lost(probe: BodyID, reason: LossReason, position: Vec2, velocity: Vec2)
     /// There are now this many slots.
     case slot(Int)
+    /// The builder is back at Tide. (The first comes with its stage, and only that is told.)
+    case builderReady
+    /// The builder has touched `planet` and is gone. `position`: where it was.
+    case convert(probe: BodyID, planet: BodyID, position: Vec2)
 }

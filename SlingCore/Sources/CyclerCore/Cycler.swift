@@ -58,10 +58,10 @@ public enum Cycler {
     }
 
     /// 1: a wider aura; 2: a relay seed; 3: every fourth slot can fly a heavy
-    /// probe; 4: a gate seed; 5: a second relay seed.
+    /// probe; 4: a gate seed; 5: a second relay seed; 6: the builder. (The web has the first five.)
     public static let stages = [
         Stage(total: 120, flow: nil), Stage(total: 400, flow: nil), Stage(total: 900, flow: nil),
-        Stage(total: 1800, flow: 700), Stage(total: 3200, flow: 1100),
+        Stage(total: 1800, flow: 700), Stage(total: 3200, flow: 1100), Stage(total: 5000, flow: 1400),
     ]
     /// Tide has one more seed of the kind from each of these stages on.
     public static func seedStages(_ kind: SeedKind) -> [Int] {
@@ -91,6 +91,21 @@ public enum Cycler {
     public static let orbitFar = 0.93
     /// and no more stretched (eccentric) than this.
     public static let orbitMaxEccentricity = 0.8
+
+    // MARK: The endgame
+
+    /// From this stage on Tide has a builder: a ship the size of a planet. The first planet it
+    /// touches is converted, and becomes the hub of a panel that ore grows into a ring.
+    public static let builderStage = 6
+    /// How big it is: it touches a planet this far, and the planet's drawn radius, from its middle.
+    /// (To crash it is as small as a probe, `probeRadius`: what it can crash into is all cores.)
+    public static let builderRadius = 10.0
+    /// Thrust of its nudges, u/s²: slow, it is the size of a planet.
+    public static let builderAccel = 12.0
+    /// It is back at Tide this long after it is lost, called home or has converted a planet, s.
+    public static let builderCooldown = 10.0
+    /// A panel begins as this much of its track, with the planet in the middle.
+    public static let firstArc = 40.0
 
     // MARK: Rocks
 

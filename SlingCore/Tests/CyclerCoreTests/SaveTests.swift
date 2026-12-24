@@ -77,7 +77,7 @@ struct SaveTests {
                 saves.append(read)
             }
         }
-        for kind in ["burning", "to burn", "asked for", "in a gate", "handing over", "passing a planet", "comet", "seed", "stage 0", "stage 5"] {
+        for kind in ["burning", "to burn", "asked for", "in a gate", "handing over", "passing a planet", "comet", "seed", "stage 0", "stage 6"] {
             #expect(seen.contains(kind), "\(kind) never came up")
         }
         #expect(whole.state.stations.count == 3)
@@ -223,6 +223,28 @@ struct SaveTests {
             #expect(save.session.state.system == .classic && save.session.state.system.seed == nil)
             #expect(try again(save.session).session.state == save.session.state)
         }
+    }
+
+    /// What a game has come to, in a few numbers: total, banked, the ore left, and where each probe is.
+    static func gist(_ s: CyclerSession) -> [Double] {
+        [s.state.total, s.state.banked, s.state.rocks.reduce(0) { $0 + $1.ore }]
+            + s.state.probes.flatMap { p in s.world.body(p.id).map { [$0.position.x, $0.position.y] } ?? [] }
+    }
+
+    /// Games from before the endgame go on as they did in the build that wrote them: what
+    /// they came to 3000 steps on was written down with the rules as they were before it (at b742086).
+    @Test(arguments: SaveFixtures.goneOn.keys.sorted()) func anOldGameGoesOnAsItDid(name: String) throws {
+        var s = try Self.fixture(name).session
+        s.advance(steps: 3000)
+        let now = Self.gist(s), then = try #require(SaveFixtures.goneOn[name])
+        if ProcessInfo.processInfo.environment["CYCLER_GIST"] != nil {
+            print("GIST \"\(name)\": \(now),")
+            var bits = s.world.bodies.flatMap { [$0.position.x, $0.position.y, $0.velocity.x, $0.velocity.y] } + s.state.rocks.map(\.ore) + s.state.flow.buckets
+            bits += s.state.probes.flatMap { [$0.cargo, $0.worth, $0.fuel, $0.brought, $0.gave, Double($0.streak), Double($0.overdriveEnd)] } + s.state.stations.map(\.relayed) + now
+            print("DIGEST \(name) \(SaveBits.hex(CyclerSave.checksum(bits.flatMap { SaveBits.hex($0.bitPattern).utf8 })))")
+        }
+        // Another machine's sines may differ in the last bit: see `GoldenTests.flight`, which this is.
+        #expect(now.count == then.count && zip(now, then).allSatisfy { abs($0 - $1) <= GoldenTests.flight * max(1, abs($1)) }, "\(now)")
     }
 
     /// Every fixture is looked at, and there are some of every version there has been.
