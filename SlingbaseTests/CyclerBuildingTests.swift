@@ -421,6 +421,52 @@ struct CyclerBuildingTests {
         #expect(p.game.state.stations.isEmpty && p.thing == seed && seed?.probe != nil)
     }
 
+    /// Chips, refusals and a turned gate are heard, each once, and only when they happen.
+    @Test func choosingRefusingAndTurningAreHeard() async throws {
+        var p = CyclerPlayer.staged()
+        let feedback = CyclerFeedback(speaker: CyclerSpeaker(), haptics: CyclerHaptics(), sound: CyclerSound(note: { _ in }, buzz: { _ in }, pad: { _ in }))
+        feedback.attach(to: p.scene)
+        var cues: [CyclerCue] = []
+        feedback.onCue = {
+            switch $0 {
+            case .chip, .deny, .turn: cues.append($0)
+            default: break
+            }
+        }
+        p.scene.onTouch?()
+        p.tap(p.pill(.seed(.gate)))
+        p.tap(p.pill(.seed(.gate)))
+        #expect(cues == [.chip(on: true), .chip(on: false)])
+        cues = []
+        _ = try await p.build(.gate)
+        #expect(cues == [.chip(on: true)], "unfolding has its own sound")
+        cues = []
+        let from = p.clear
+        p.down(from)
+        p.move(from + Vec2(0, 80))
+        p.up(from)
+        #expect(cues.isEmpty, "taken back")
+        p.frames(30)
+        p.down(from)
+        p.move(from + Vec2(0, 80))
+        p.up(from + Vec2(0, 80))
+        #expect(cues == [.turn])
+        cues = []
+        p.game.pick(.tide)
+        p.frames(30)
+        p.tap(p.pill(.seed(.gate)))
+        #expect(cues == [.deny])
+    }
+
+    /// A relay unfolded at the L-point, and in the slot, a gate has left takes its own colour.
+    @Test func aTrackReusedTakesTheNewColour() {
+        let track = OrbitNode(z: 0), orbit = LagrangePoint.all[0].orbit
+        track.show(orbit, star: .zero, scale: 1, .cyan, alpha: 1)
+        let path = track.node.path
+        track.show(orbit, star: .zero, scale: 1, .orange, alpha: 1)
+        #expect(track.node.strokeColor == .orange && track.node.path == path)
+    }
+
     @Test func tidesLightFollowsItsFlow() {
         var light = CyclerFlowLight()
         func run(_ seconds: Double, _ want: Double) { for _ in 0..<Int(seconds * 60) { light.frame(1 / 60, toward: want) } }

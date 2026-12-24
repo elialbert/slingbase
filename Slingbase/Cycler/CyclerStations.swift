@@ -122,9 +122,9 @@ final class CyclerBuildView {
 
 /// An orbit drawn whole: an ellipse with the star at one focus. Its path is remade only when it or the zoom changes.
 @MainActor
-private final class OrbitNode {
+final class OrbitNode {
     let node = SKShapeNode()
-    private var orbit: Orbit?, scale = 0.0
+    private var orbit: Orbit?, scale = 0.0, tinted: SKColor?
 
     init(z: Double) {
         node.fillColor = .clear
@@ -138,10 +138,14 @@ private final class OrbitNode {
         node.isHidden = false
         node.position = CGPoint(star)
         node.alpha = alpha
+        // (before anything is skipped: another kind of station can take the same slot at the same L-point)
+        if color !== tinted {
+            tinted = color
+            node.strokeColor = color
+        }
         guard o != orbit || scale != self.scale else { return }
         orbit = o
         self.scale = scale
-        node.strokeColor = color
         let a = o.semiMajorAxis * scale, b = a * (1 - o.eccentricity * o.eccentricity).squareRoot()
         node.path = CGPath(ellipseIn: CGRect(x: -a * o.eccentricity - a, y: -b, width: 2 * a, height: 2 * b), transform: nil)
         node.zRotation = o.periapsisAngle
