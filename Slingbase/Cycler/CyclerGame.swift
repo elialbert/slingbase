@@ -84,7 +84,7 @@ final class CyclerGame {
     /// What a finger let go of, once it is logged. For sound and touch.
     var onCommit: ((CyclerAction) -> Void)?
 
-    /// One for every probe and seed there can be; one without an owner is free.
+    /// One for every probe and seed there can be, and the builder; one without an owner is free.
     let wakes: [WakeLog]
 
     /// Where each probe was before the last step (the picture is between the two).
@@ -120,7 +120,7 @@ final class CyclerGame {
         system = session.state.system
         let config = session.state.config
         let seeds = SeedKind.allCases.reduce(0) { $0 + Cycler.seedStages($1).count }
-        wakes = (0..<config.maxProbes + seeds).map { _ in WakeLog() }
+        wakes = (0..<config.maxProbes + seeds + 1).map { _ in WakeLog() }
         before.reserveCapacity(wakes.count)
     }
 

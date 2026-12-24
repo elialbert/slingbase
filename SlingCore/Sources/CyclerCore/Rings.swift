@@ -57,6 +57,7 @@ public struct Rings: Equatable, Sendable, RandomAccessCollection {
 
     public internal(set) subscript(k: Int) -> Ring {
         get {
+            precondition((0..<count).contains(k), "ring \(k) of \(count)")
             let ring = switch k {
             case 0: first
             case 1: second
@@ -68,7 +69,7 @@ public struct Rings: Equatable, Sendable, RandomAccessCollection {
             return ring
         }
         set {
-            precondition(k < count)
+            precondition((0..<count).contains(k), "ring \(k) of \(count)")
             put(newValue, at: k)
         }
     }

@@ -443,6 +443,65 @@ struct EndgameTests {
         expectSame(again, s)
     }
 
+    /// The step it finishes in is the last in which anything is taken, and only until then: the
+    /// probes after the one that closes the ring do no more than fly on.
+    @Test func nothingIsTakenAfterTheRingClosesInTheSameStep() throws {
+        var s = Self.ringed(closed: 2, open: 0)
+        s.state.slots = 8
+        s.state.rings.append(Ring(s.state.system.home, born: 0))
+        s.state.rings[2].built = s.state.rings[2].length - 1e-3
+        let gate = try s.putStation(.gate, radius: 240, angle: 0.9)
+        // (rocks regrow every twelfth step: the next is one)
+        s.advance(steps: 11 - s.step)
+        s.state.rocks[0].ore = 1
+        s.state.banked = s.state.goal
+        let tide = s.world.body(Cycler.tide)!, dune = s.world.body(BodyID(3))!, now = Double(s.step)
+        // Two in Tide's reach; and after them one at a rock, one past its nearest to Dune, one at the gate and one at the edge.
+        let first = try s.put(tide.position * 1.12, tide.velocity, cargo: 40), second = try s.put(tide.position * 0.88, tide.velocity, cargo: 40)
+        let skimming = try s.put(s.state.rocks[20].track.position(atStep: now, dt: dt), .zero)
+        let slung = try s.put(dune.position * 1.1, dune.velocity)
+        s.edit(slung) { ($0.fuel, $0.passes[0]) = (5, .init(distance: 1, counted: false)) }
+        let pushed = try s.put(gate.orbit.position(atStep: now, dt: dt), Vec2(20, 0)), lost = try s.put(Vec2(580, 0), Vec2(50, 0))
+        let before = s, roads = try [second, slung, pushed].map { id in
+            var ahead = try #require(s.predictor(probe: id))
+            return try ahead.run(seconds: 5)
+        }
+        _ = s.takeEvents()
+        s.stepOnce()
+        #expect(s.step == 12 && s.state.finished == 12)
+        let events = s.takeEvents(), worth = try #require(s.state.probe(first)).brought
+        #expect(worth > 0 && s.state.total == before.state.total + worth && s.state.banked == before.state.banked + worth)
+        #expect(events.last == .finished && events.count { $0 == .finished } == 1 && events.contains(.ringClosed(Cycler.tide)))
+        #expect(events.contains(.gate(probe: pushed, station: gate.id)) && events.contains { if case .lost(lost, .escape, _, _) = $0 { true } else { false } })
+        #expect(!events.contains { event in
+            switch event {
+            case .slot, .stage, .slingshot, .skim(second, _, _, _), .skim(skimming, _, _, _), .deliver(second, _, _, _): true
+            default: false
+            }
+        })
+        for id in [second, skimming, slung] { #expect(s.state.probe(id) == before.state.probe(id)) }
+        #expect(s.state.slots == before.state.slots && s.state.goal == before.state.goal && s.state.rocks[0].ore == 1 && s.state.rocks[20] == before.state.rocks[20])
+
+        // The preview is the flight through that step, and the log gives it again.
+        for road in roads {
+            var flown = before
+            expectFlown(road, by: &flown)
+        }
+        s.advance(steps: 1200)
+        var again = CyclerSession.replay(from: before.checkpoint(), log: before.log)
+        again.advance(steps: s.step - again.step)
+        expectSame(again, s)
+    }
+
+    @Test func aRingThatIsNotThereIsNotGiven() async {
+        await #expect(processExitsWith: .failure) { _ = Rings()[0] }
+        await #expect(processExitsWith: .failure) { _ = EndgameTests.ringed(closed: 2, open: 0).state.rings[-1] }
+        await #expect(processExitsWith: .failure) {
+            var s = EndgameTests.ringed()
+            s.state.rings[1] = s.state.rings[0]
+        }
+    }
+
     // MARK: Saved
 
     /// A game in the middle of it, in a system of four other planets: one ring closed, one open, the builder in flight.
@@ -533,6 +592,8 @@ struct EndgameTests {
             { $0.rings[1].built = -1 },
             // Every planet has been converted: there is no builder.
             { $0.builderBack = 50 },
+            // Rings before the stage the builder comes with.
+            { $0.stage = Cycler.builderStage - 1 },
         ]
         for (k, change) in changes.enumerated() {
             var bad = good
@@ -543,8 +604,17 @@ struct EndgameTests {
         var two = Self.late()
         try two.put(radius: 200, angle: 0, load: .builder)
         #expect(throws: Never.self) { try open(two) }
+        // (nor is there one, in flight or on its way back, before its stage)
+        two.state.stage = Cycler.builderStage - 1
+        #expect(throws: CyclerSaveError.self) { try open(two) }
+        two.state.stage = Cycler.builderStage
         two.state.builderBack = 50
         #expect(throws: CyclerSaveError.self) { try open(two) }
+        var back = Self.late()
+        back.state.builderBack = 50
+        #expect(throws: Never.self) { try open(back) }
+        back.state.stage = Cycler.builderStage - 1
+        #expect(throws: CyclerSaveError.self) { try open(back) }
     }
 
     // MARK: The preview

@@ -95,15 +95,19 @@ enum CyclerRules {
                let fired = gateStep(s.stations, inside: &s.probes[i].insideGates, body: body, world: &world, config: s.config) {
                 events.append(.gate(probe: id, station: fired))
             }
+            // The game may have finished in this very step, by a probe before this one: then this one only flies on, as in `keepFlying`.
+            guard s.finished == nil else { continue }
             let tell = (step + id.rawValue) % Cycler.eventEvery == 0
             if s.probes[i].isProbe { skim(&s, probe: i, body: body, comet: comet, step: step, dt: dt, tell: tell, events: &events) }
             visit(&s, probe: i, body: body, aura: aura, world: world, tell: tell, events: &events)
-            if !isBuilder { sling(&s.probes[i], body: body, system: s.system, world: world, config: s.config, events: &events) }
+            if !isBuilder, s.finished == nil { sling(&s.probes[i], body: body, system: s.system, world: world, config: s.config, events: &events) }
         }
         if !gone.isEmpty {
             s.probes.removeAll { gone.contains($0.id) }
             remove(gone, from: &world)
         }
+        // (told last of all, after whoever was still lost or pushed by a gate in this step)
+        guard s.finished == nil else { return events.append(.finished) }
 
         lightSlots(&s, events: &events)
         while s.stageDue {
@@ -311,8 +315,8 @@ enum CyclerRules {
             more = built - length
             events.append(.ringClosed(s.rings[k].planet))
             if s.rings[k].planet == s.system.home.id {
+                // (`afterStep` tells of it, at the end of the step)
                 s.finished = step
-                events.append(.finished)
             } else if s.isHomeDue {
                 s.rings.append(Ring(s.system.home, born: step))
                 events.append(.homeRing)

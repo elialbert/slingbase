@@ -245,6 +245,8 @@ private extension SaveV3.Rules {
         s.builderBack = try builderBack.map { step throws(CyclerSaveError) in try Sound.whole(step, "the builder back at") }
         // There is one, for as long as there is a planet left for it.
         let builders = s.probes.count { $0.isBuilder } + (s.builderBack == nil ? 0 : 1)
+        // It comes with its stage, and rings by it: no stage is ever undone.
+        try Sound.check(s.stage >= Cycler.builderStage || (builders == 0 && s.rings.isEmpty), "\(builders) builders and \(s.rings.count) rings at stage \(s.stage)")
         try Sound.check(builders <= (s.hasPlanetToConvert ? 1 : 0), "\(builders) builders")
     }
 }

@@ -107,6 +107,6 @@ public enum CyclerEvent: Equatable, Sendable {
     case ringClosed(BodyID)
     /// Every other ring is closed, and Tide's own has begun.
     case homeRing
-    /// Tide's ring is closed, and with it the game is finished.
+    /// Tide's ring is closed, and with it the game is finished: the last event of its step.
     case finished
 }

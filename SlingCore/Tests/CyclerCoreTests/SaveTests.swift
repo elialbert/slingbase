@@ -383,6 +383,7 @@ struct SaveTests {
     static func spoilable() throws -> [String: Any] {
         var save = try fixture("v1-built.sav"), s = save.session
         let probe = s.state.probes[1].id
+        s.state.stage = Cycler.builderStage
         s.state.rings.append(Ring(s.state.system.planets[1], born: s.step - 100))
         s.state.builderBack = s.step + 10
         try s.commit(.launch(Launch(direction: Vec2(1, 0), dv: 5, load: .light)), atStep: s.step + 3)
