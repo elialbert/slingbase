@@ -33,6 +33,11 @@ final class CyclerFingers {
     private var slip = 0.0
     private var pinch: (span: Double, middle: Vec2)?
     private var lastTap: (time: Double, at: Vec2)?
+    /// When the last finger of a pinch lifted.
+    private var pinchEnd = -Double.infinity
+
+    /// Fingers are moving the camera, or two are down and about to.
+    var hasCamera: Bool { mode == .pinch || (mode == .pan && slip > CyclerTouch.panSlip) }
 
     func down(_ id: ObjectIdentifier, at point: Vec2, time: Double) {
         // (one that never said it lifted)
@@ -42,12 +47,19 @@ final class CyclerFingers {
             downAt = point
             downTime = time
             slip = 0
+            // The hand is still settling after a pinch: this one means nothing (a second makes it a pinch again).
+            guard !(0..<CyclerTouch.settleSeconds).contains(time - pinchEnd) else {
+                mode = .none
+                return
+            }
             mode = hands?.grab(at: point) == true ? .grab : .pan
             return
         }
         if mode == .grab { hands?.callOff() }
         mode = .pinch
         pinch = nil
+        // (a tap before a pinch and one after it are not a double tap)
+        lastTap = nil
     }
 
     func move(_ id: ObjectIdentifier, to point: Vec2) {
@@ -77,12 +89,16 @@ final class CyclerFingers {
         if mode == .pinch {
             // (what is left of a pinch does nothing until every finger is up)
             pinch = nil
-            if fingers.isEmpty { mode = .none }
+            if fingers.isEmpty {
+                mode = .none
+                pinchEnd = time
+            }
             return
         }
         guard fingers.isEmpty else { return }
         let was = mode
         mode = .none
+        guard was != .none else { return }
         if cancelled {
             if was == .grab { hands?.callOff() }
             return

@@ -19,6 +19,11 @@ import UIKit
 /// unfolds it; a station is picked by a tap, and while a gate is, a pull turns it.
 /// With nothing picked one finger pans; two always zoom. A double tap follows a
 /// planet or a probe, and on empty space goes back to the star.
+///
+/// While something is picked or pulled on, the view holds it and its road by
+/// itself (`CyclerFraming`), until a hand moves the camera. It does so in the
+/// frame of a planet that is followed; a probe is no longer followed then,
+/// since its road can only be held in view by a view that stays put.
 @MainActor
 final class CyclerScene: SKScene, CyclerHands {
     let game: CyclerGame
@@ -42,7 +47,11 @@ final class CyclerScene: SKScene, CyclerHands {
 
     private let fingers = CyclerFingers()
     private var voice: CyclerVoice?
-    private var userMovedCamera = false
+    private var framing = CyclerFraming(limits: CyclerScene.zoom)
+    /// The view keeps still until then (`CyclerGame.time`): a tap may be the first half of a double tap.
+    private var stillUntil = 0.0
+    /// It isn't the opening view any more.
+    private var hasMovedCamera = false
     private var lastUpdateTime: TimeInterval?
     private var projection = CyclerProjection()
 
@@ -140,7 +149,7 @@ final class CyclerScene: SKScene, CyclerHands {
     private func layout() {
         guard size.width > 0, size.height > 0 else { return }
         backdrop.layout(size)
-        if !userMovedCamera { frameCamera.set(Cycler.star, camera: openingCamera) }
+        if !hasMovedCamera { frameCamera.set(Cycler.star, camera: openingCamera) }
         project()
         #if DEBUG
         statsLabel.position = CGPoint(x: -size.width / 2 + 12, y: -size.height / 2 + 10)
@@ -166,16 +175,112 @@ final class CyclerScene: SKScene, CyclerHands {
     /// Follows `id`: it eases to the middle and stays there. The zoom is left alone.
     func follow(_ id: BodyID) {
         guard game.place(id) != nil else { return }
-        userMovedCamera = true
+        hasMovedCamera = true
+        framing.letGo(pick: game.picked?.thing)
         frameCamera.switchTo(id, camera: Camera(scale: frameCamera.camera.scale))
     }
 
-    /// What was followed is gone: the camera stays where it is, then eases back to the star.
+    /// What was followed is gone: the camera stays where it is.
     private func letGo(of id: BodyID) {
         guard frameCamera.mix.contains(where: { $0.body == id }) || frameCamera.frame == id else { return }
-        let scale = frameCamera.camera.scale, next = frameCamera.frame == id ? Cycler.star : frameCamera.frame
-        frameCamera.set(Cycler.star, camera: Camera(center: projection.middle, scale: scale))
-        frameCamera.switchTo(next, camera: Camera(scale: scale))
+        let next = frameCamera.frame
+        stayPut()
+        if next != id { frameCamera.switchTo(next, camera: Camera(scale: frameCamera.camera.scale)) }
+    }
+
+    /// The same view, in the star's frame.
+    private func stayPut() {
+        frameCamera.set(Cycler.star, camera: Camera(center: projection.middle, scale: frameCamera.camera.scale))
+        framing.stop()
+    }
+
+    /// Where things can be seen: inside the safe area, above the pill (whether or not it is up).
+    private var room: CyclerFraming.Room {
+        let safe = view?.window?.safeAreaInsets ?? .zero
+        return .init(width: size.width, height: size.height, top: safe.top, left: safe.left, right: safe.right,
+                     pillTop: pill.middle.y + CyclerPill.height / 2)
+    }
+
+    /// The active camera's part of a frame.
+    private func frameSubject(_ seconds: Double) {
+        let picked = game.picked?.thing, aim = game.aim, isPulling = (aim?.power ?? 0) > 0
+        if fingers.hasCamera { framing.letGo(pick: picked) }
+        framing.attend(pick: picked, isPulling: isPulling)
+        if framing.isActive, frameCamera.frame != Cycler.star, !Cycler.planets.contains(where: { $0.id == frameCamera.frame }) {
+            stayPut()
+            project()
+        }
+        // A finger that has only landed, or a tap that may be half of a double one: nothing moves under it.
+        let isStill = (aim != nil && !isPulling) || game.time < stillUntil
+        let subject = framing.isActive && !isStill ? subject(aim, picked) : nil
+        guard let camera = framing.frame(seconds, frameCamera.camera, subject: subject, in: room,
+                                         reducesMotion: UIAccessibility.isReduceMotionEnabled) else { return }
+        hasMovedCamera = true
+        frameCamera.setCamera(camera)
+        project()
+    }
+
+    /// What the view should hold: what is pulled or in hand, and its road as it is drawn. Nil while that is being worked out.
+    private func subject(_ aim: CyclerAim?, _ picked: CyclerThing?) -> CyclerFraming.Subject? {
+        var out = CyclerFraming.Subject()
+        guard let thing = aim?.target ?? picked else {
+            // A launch, with nothing in hand after it.
+            guard let road = game.look?.road else { return nil }
+            add(road, to: &out.box)
+            return out
+        }
+        let config = game.state.config, place: Vec2, reach: Double
+        var road = aim?.shown
+        switch thing {
+        case .tide:
+            (place, reach) = (game.place(Cycler.tide) ?? .zero, game.state.aura)
+            if aim == nil {
+                road = game.look?.road
+                out.mayCloseIn = false
+            }
+        case let .probe(id):
+            guard let at = game.place(id) else { return nil }
+            (place, reach) = (at, 0)
+            if road == nil, let look = game.look, look.road.probe == id { road = look.road }
+            if road == nil, aim == nil { return nil }
+        case let .station(id):
+            guard let station = game.state.station(id), let at = game.place(id) else { return nil }
+            (place, reach) = (at, station.kind == .gate ? config.gateRadius * 1.5 : config.relayRadius)
+            out.mayCloseIn = false
+        }
+        let at = projection.inFrame(place, atStep: game.now)
+        out.box.add(at, radius: reach)
+        if aim != nil { out.pulled = at }
+        if let road { add(road, to: &out.box) }
+        return out
+    }
+
+    /// A road from now on, as `CyclerRoadView` draws it, with Tide and the
+    /// stations where it meets them and the planets that bend it.
+    private func add(_ road: CyclerRoad, to box: inout CyclerFraming.Box) {
+        let steps = road.path.steps, places = road.path.positions, read = road.reading, now = game.now
+        for j in road.joints where Double(steps[j]) >= now {
+            let step = Double(steps[j])
+            box.add(projection.inFrame(places[j], atStep: step))
+            if let planet = read.sling[j], let body = Cycler.planets.first(where: { $0.id == planet }) {
+                box.add(projection.inFrame(body.position(atStep: step), atStep: step), radius: body.drawnRadius)
+            }
+        }
+        if let end = road.path.end { box.add(projection.inFrame(end.position, atStep: Double(end.step))) }
+        for pass in read.returns where Double(steps[pass.sample]) >= now {
+            let step = Double(steps[pass.sample])
+            switch pass.place {
+            case .tide: box.add(projection.inFrame(Cycler.planets[0].position(atStep: step), atStep: step), radius: Cycler.planets[0].drawnRadius)
+            case let .relay(id): add(id, atStep: step, to: &box)
+            }
+        }
+        for pass in read.gates where Double(steps[pass.sample]) >= now { add(pass.place, atStep: Double(steps[pass.sample]), to: &box) }
+    }
+
+    private func add(_ id: StationID, atStep step: Double, to box: inout CyclerFraming.Box) {
+        guard let station = game.state.station(id) else { return }
+        box.add(projection.inFrame(station.orbit.position(atStep: step, dt: game.dt), atStep: step),
+                radius: station.kind == .gate ? game.state.config.gateRadius : 0)
     }
 
     // MARK: Hands
@@ -281,6 +386,7 @@ final class CyclerScene: SKScene, CyclerHands {
             return
         }
         let done = game.endPull()
+        if case .launch = done { framing.launched() }
         if case .aimGate = done { onHand?(.turn) }
         guard case let .nudge(nudge) = done, let body = game.session.world.body(nudge.probe) else { return }
         // Its engine's flame, the other way.
@@ -296,19 +402,26 @@ final class CyclerScene: SKScene, CyclerHands {
 
     func tap(at point: Vec2) -> Bool {
         guard !touch.onPill else { return false }
+        stillUntil = game.time + CyclerTouch.doubleTapSeconds
         if !touch.hasPicked {
             if let near = touch.near { if near != game.picked?.thing { game.pick(near) } } else { game.unpick() }
         }
         return true
     }
 
+    /// The player's hand has it.
+    private func takeCamera() {
+        hasMovedCamera = true
+        framing.letGo(pick: game.picked?.thing)
+    }
+
     func pan(by delta: Vec2) {
-        userMovedCamera = true
+        takeCamera()
         frameCamera.pan(byScreen: delta)
     }
 
     func zoom(by factor: Double, about point: Vec2) {
-        userMovedCamera = true
+        takeCamera()
         let scale = frameCamera.camera.scale, to = max(Self.zoom.lowerBound, min(Self.zoom.upperBound, scale * factor))
         frameCamera.zoom(by: to / scale, about: point)
     }
@@ -549,6 +662,7 @@ final class CyclerScene: SKScene, CyclerHands {
         glitter(played)
         frameCamera.advance(to: game.time)
         project()
+        frameSubject(real)
         draw(played: played)
         onFrame?(real)
 
@@ -608,6 +722,10 @@ final class CyclerScene: SKScene, CyclerHands {
     /// Tests: whether the L-points show, and in how many dashes the track a seed would settle on.
     var buildForTesting: (isShowing: Bool, dashes: Int) { (buildView.isShowing, buildView.dashCount) }
     var isReticleShowingForTesting: Bool { reticle.isShowing }
+    var framingForTesting: CyclerFraming { framing }
+    var roomForTesting: CyclerFraming.Room { room }
+    /// Tests: the box the active camera would hold now.
+    var subjectForTesting: CyclerFraming.Box? { subject(game.aim, game.picked?.thing)?.box }
     var fingersForTesting: CyclerFingers { fingers }
     var projectionStorageForTesting: UnsafeRawPointer? { projection.storageForTesting }
     #endif

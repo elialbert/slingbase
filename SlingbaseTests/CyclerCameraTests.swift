@@ -1,0 +1,340 @@
+import CyclerCore
+import Foundation
+import SlingCore
+import Testing
+@testable import Slingbase
+
+extension CyclerPlayer {
+    var camera: Camera { scene.frameCamera.camera }
+    /// What the active camera should hold is in view, clear of the pill (give or take the dead band's `slack`).
+    func isFramed(slack: Double = 0) -> Bool {
+        scene.subjectForTesting.map { CyclerFraming.holds($0, camera, in: scene.roomForTesting.inset(-slack)) } ?? false
+    }
+
+    /// Frames, with the roads asked for in them worked out.
+    mutating func fly(_ seconds: Double, each: (CyclerPlayer) -> Void = { _ in }) async throws {
+        let game = game
+        for _ in 0..<Int(seconds * 60) {
+            frames(1)
+            if game.isLookingAhead { try await wait("no road") { !game.isLookingAhead } }
+            each(self)
+        }
+    }
+
+    /// Two fingers, spread or closed by `factor` about `middle`, and both lifted.
+    mutating func pinch(by factor: Double, about middle: Vec2 = Vec2(0, 100)) {
+        let arm = Vec2(60, 0)
+        down(middle - arm)
+        frames(2)
+        secondFinger(middle + arm)
+        for k in 1...6 {
+            let now = 1 + (factor - 1) * Double(k) / 6
+            move(middle - arm * now)
+            secondMove(middle + arm * now)
+            frames(1)
+        }
+        up(middle - arm * factor)
+        frames(2)
+        secondUp(middle + arm * factor)
+    }
+
+    /// What a hand can have done: what is logged, its flame, and what was heard.
+    func expectNothingDone(since log: Int, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(launches.count == log && game.aim == nil, sourceLocation: sourceLocation)
+    }
+}
+
+@MainActor
+struct CyclerCameraTests {
+    nonisolated static let sizes = [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390)]
+
+    @Test(arguments: sizes)
+    func aPickedProbesRoadIsInViewWithinASecondAndStays(size: CGSize) async throws {
+        var p = CyclerPlayer.flying([(20, 9), (180, 3)], then: 3)
+        p.scene.size = size
+        p.frames(2)
+        // Close in on it, so that its road is well off the screen.
+        p.scene.zoom(by: 3, about: p.at(p.first))
+        p.tap(p.at(p.first))
+        try await p.fly(1)
+        #expect(p.isFramed())
+        // Its road is worked out again more than once; the view moves only now and then.
+        var moves = 0, last = p.camera, wasMoving = false, turns = 0
+        try await p.fly(11) { p in
+            #expect(p.isFramed(slack: 30))
+            let isMoving = p.camera != last
+            if isMoving { moves += 1 }
+            if isMoving, !wasMoving { turns += 1 }
+            (last, wasMoving) = (p.camera, isMoving)
+        }
+        #expect(turns <= 3 && moves < 4 * 60, "\(turns) moves, \(moves) frames")
+    }
+
+    @Test(arguments: sizes)
+    func theLongestLaunchIsFramedAsItIsPulledAndFliesAsShown(size: CGSize) async throws {
+        var p = CyclerPlayer()
+        p.scene.size = size
+        p.frames(2)
+        p.scene.zoom(by: 1.6, about: p.tide)
+        let start = p.tide, scale = p.camera.scale
+        p.down(start)
+        for k in 1...30 {
+            p.move(start + Vec2(-20, -5) * Double(k) * 0.25)
+            try await p.fly(1.0 / 60)
+        }
+        var last = p.camera.scale
+        try await p.fly(1.2) { p in
+            #expect(p.camera.scale <= last + 1e-12)
+            last = p.camera.scale
+        }
+        #expect(p.isFramed(slack: 1) && p.camera.scale < scale)
+        #expect((p.tide - start).length < 120, "Tide ran from under the finger")
+        let shown = try #require(p.game.aim?.shown), planned = try #require(shown.planned)
+        p.up(try #require(p.game.aim?.finger))
+        #expect(p.launches.last?.action == .launch(planned.launch) && p.launches.last?.step == planned.step)
+        p.expectFlight(along: shown, samples: 60)
+    }
+
+    @Test func aNudgeThatGrowsTheRoadIsFramed() async throws {
+        var p = CyclerPlayer.flying()
+        p.pick(p.first)
+        try await p.fly(1)
+        p.scene.zoom(by: 2, about: p.at(p.first))
+        try await p.aim(from: p.empty, Vec2(-150, 60))
+        try await p.fly(1.3)
+        #expect(p.isFramed(slack: 1))
+        let shown = try #require(p.game.aim?.shown), nudge = try #require(shown.nudge)
+        p.up(try #require(p.game.aim?.finger))
+        #expect(p.nudges == [nudge])
+        try await p.fly(1)
+        #expect(p.isFramed())
+    }
+
+    /// The same finger does the same, whatever the camera does under it.
+    @Test func aPullMeansTheSameHoweverTheCameraMoves() async throws {
+        var launched: [CyclerAction] = [], nudged: [CyclerAction] = [], moved: [Bool] = []
+        for zoom in [0.3, 4.0] {
+            var p = CyclerPlayer()
+            p.scene.zoom(by: zoom, about: .zero)
+            p.scene.pan(by: p.tide * -1)
+            let camera = p.camera
+            try await p.aim(Vec2(-90, 50))
+            try await p.fly(0.5)
+            moved.append(p.camera != camera)
+            p.up(try #require(p.game.aim?.finger))
+            launched.append(try #require(p.launches.last?.action))
+
+            p = CyclerPlayer.flying()
+            p.pick(p.first)
+            p.scene.zoom(by: zoom, about: .zero)
+            p.frames(1)
+            // (straight to the game: where nothing is near is not the same in both views)
+            p.game.beginNudge(of: p.first, at: Vec2(10, 20), onIt: false)
+            p.game.movePull(to: Vec2(10, 20) + Vec2(80, -70))
+            try await p.fly(0.5)
+            nudged.append(try #require(p.game.endPull()))
+        }
+        #expect(moved == [false, true])
+        #expect(launched[0] == launched[1] && nudged[0] == nudged[1])
+    }
+
+    @Test func aHandOnTheCameraKeepsItUntilTheNextPullOrPick() async throws {
+        var p = CyclerPlayer.flying()
+        p.pick(p.first)
+        try await p.fly(1)
+        let log = p.launches.count
+        p.pinch(by: 3)
+        let put = p.camera
+        try await p.fly(4)
+        #expect(p.camera == put && p.picked == p.first)
+        p.expectNothingDone(since: log)
+        // Landing, and staying in the dead zone, is not a pull.
+        let from = p.empty
+        p.down(from)
+        p.move(from + Vec2(8, 8))
+        try await p.fly(0.5)
+        #expect(p.camera == put)
+        p.move(from + Vec2(60, 40))
+        try await p.fly(1.3)
+        #expect(p.camera != put && p.isFramed(slack: 1))
+        p.up(from)
+        p.frames(60)
+
+        p.pinch(by: 2)
+        let again = p.camera, other = p.game.state.probes[1].id
+        try await p.fly(0.5)
+        #expect(p.camera == again)
+        p.game.pick(.probe(other))
+        try await p.fly(1.2)
+        #expect(p.camera != again && p.isFramed())
+    }
+
+    @Test func withNothingPickedItNeverMoves() async throws {
+        var p = CyclerPlayer.flying()
+        let camera = p.scene.frameCamera
+        try await p.fly(5)
+        #expect(p.scene.frameCamera == camera)
+        // A pick let go of: it stays where it was, and does not go back to the star.
+        p.pick(p.first)
+        p.scene.zoom(by: 2, about: p.at(p.first))
+        p.game.pick(.probe(p.game.state.probes[1].id))
+        try await p.fly(1.5)
+        p.game.unpick()
+        p.frames(40)
+        let left = p.scene.frameCamera
+        try await p.fly(3)
+        #expect(p.scene.frameCamera == left && left != camera)
+    }
+
+    @Test func tideInHandDoesNotCloseIn() async throws {
+        var p = CyclerPlayer()
+        p.scene.zoom(by: 0.4, about: .zero)
+        let camera = p.camera
+        p.tap(p.tide)
+        try await p.fly(3)
+        #expect(p.game.picked?.thing == .tide && p.camera == camera)
+    }
+
+    /// In the frame of a planet the fit is made as the road is drawn there; a followed probe is let go of for its road.
+    @Test func aFollowedPlanetStaysTheFrameAndAProbeDoesNot() async throws {
+        var p = CyclerPlayer.flying()
+        let dune = Cycler.planets[1].id
+        p.scene.follow(dune)
+        p.frames(60)
+        p.game.pick(.probe(p.first))
+        try await p.fly(1.5)
+        #expect(p.scene.frameCamera.frame == dune && p.isFramed())
+
+        // Followed by a double tap, it is in the middle, picked as it is, until the next pull.
+        p = CyclerPlayer.flying()
+        let id = p.first, at = p.at(id)
+        for _ in 0..<2 {
+            p.down(at)
+            p.frames(4)
+            p.up(at)
+            p.frames(4)
+        }
+        #expect(p.scene.frameCamera.frame == id)
+        try await p.fly(1)
+        #expect(p.at(id).length < 1 && p.picked == id)
+        let before = p.at(Cycler.tide)
+        try await p.aim(from: p.empty, Vec2(60, 30))
+        #expect((p.at(Cycler.tide) - before).length < 5, "the view jumped")
+        try await p.fly(1.3)
+        #expect(p.scene.frameCamera.frame == Cycler.star && p.isFramed(slack: 1))
+    }
+
+    @Test func turningThePhoneFitsAgain() async throws {
+        var p = CyclerPlayer.flying([(20, 9), (180, 3)], then: 3)
+        p.pick(p.first)
+        try await p.fly(1)
+        p.scene.size = Self.sizes[1]
+        try await p.fly(1.2)
+        #expect(p.isFramed())
+    }
+}
+
+/// A hand that reaches for the camera does nothing else.
+@MainActor
+struct CyclerReachingTests {
+    /// A pull of each kind, held with its road or arrow up.
+    enum Kind: CaseIterable { case launch, nudge, turn }
+
+    private func pulling(_ kind: Kind) async throws -> CyclerPlayer {
+        var p = kind == .turn ? CyclerPlayer.staged() : CyclerPlayer.flying()
+        switch kind {
+        case .launch: try await p.aim(Vec2(-90, 50))
+        case .nudge:
+            p.pick(p.first)
+            try await p.aim(from: p.empty, Vec2(-90, 50))
+        case .turn:
+            _ = try await p.build(.gate)
+            let from = p.clear
+            p.down(from)
+            p.move(from + Vec2(0, 80))
+            p.frames(3)
+            #expect(p.game.aim?.turn != nil)
+        }
+        return p
+    }
+
+    @Test(arguments: Kind.allCases, [true, false])
+    func aPullThatBecomesAPinchDoesNothing(kind: Kind, firstLiftsFirst: Bool) async throws {
+        var p = try await pulling(kind)
+        let feedback = CyclerFeedback()
+        feedback.attach(to: p.scene)
+        feedback.touched()
+        p.frames(2)
+        var heard: [CyclerCue] = []
+        let isFlung = { (cue: CyclerCue) in if case .fling = cue { true } else { cue == .turn } }
+        feedback.onCue = { heard.append($0) }
+        let log = p.launches.count, thing = p.game.picked?.thing, finger = try #require(p.game.aim?.finger), sparks = p.scene.sparks.countForTesting
+        p.secondFinger(finger + Vec2(100, 60))
+        #expect(p.game.aim == nil)
+        p.move(finger + Vec2(-30, 0))
+        p.secondMove(finger + Vec2(140, 90))
+        #expect(p.scene.sparks.countForTesting == sparks)
+        p.frames(3)
+        if firstLiftsFirst { p.up(finger) } else { p.secondUp(finger) }
+        p.frames(3)
+        // What is left on the glass moves nothing.
+        let camera = p.camera
+        if firstLiftsFirst { p.secondMove(finger + Vec2(0, 200)) } else { p.move(finger + Vec2(0, 200)) }
+        #expect(p.camera == camera)
+        if firstLiftsFirst { p.secondUp(finger) } else { p.up(finger) }
+        p.frames(30)
+        p.expectNothingDone(since: log)
+        #expect(p.game.picked?.thing == thing && !heard.contains(where: isFlung))
+    }
+
+    @Test func aFingerThatLandsRightAfterAPinchDoesNothing() {
+        var p = CyclerPlayer.flying()
+        p.pick(p.first)
+        let log = p.launches.count, other = p.game.state.probes[1].id
+        p.pinch(by: 0.8)
+        p.frames(12)        // 0.2 s
+        let from = p.empty, camera = p.camera
+        p.down(from)
+        p.move(from + Vec2(80, 40))
+        p.frames(20)
+        p.up(from + Vec2(80, 40))
+        p.expectNothingDone(since: log)
+        #expect(p.camera == camera && p.picked == p.first)
+        // Nor does a tap: it neither picks nor lets go.
+        p.pinch(by: 0.9)
+        p.frames(6)
+        p.tap(p.at(other))
+        #expect(p.picked == p.first)
+        p.pinch(by: 0.9)
+        p.frames(6)
+        p.tap(p.empty)
+        #expect(p.picked == p.first)
+
+        // Another pinch so soon is one, and once it has settled a pull is a pull.
+        let scale = p.camera.scale
+        p.pinch(by: 2)
+        p.pinch(by: 1.5)
+        #expect(p.camera.scale > scale * 2)
+        p.frames(16)
+        let start = p.empty
+        p.down(start)
+        p.move(start + Vec2(80, 40))
+        p.frames(2)
+        p.up(start + Vec2(80, 40))
+        #expect(p.launches.count == log + 1)
+    }
+
+    @Test(arguments: Kind.allCases)
+    func aPullShorterThanTheDeadZoneDoesNothing(kind: Kind) async throws {
+        var p = try await pulling(kind)
+        let start = try #require(p.game.aim?.start), log = p.launches.count
+        for back in [Vec2(9, 9), Vec2(0, -CyclerTouch.deadZone)] {
+            p.move(start + back)
+            p.frames(2)
+            #expect(p.game.aim?.want == nil && p.game.aim?.turn == nil)
+        }
+        p.up(start + Vec2(0, -CyclerTouch.deadZone))
+        p.frames(20)
+        p.expectNothingDone(since: log)
+    }
+}

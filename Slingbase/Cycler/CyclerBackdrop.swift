@@ -53,11 +53,14 @@ struct CyclerProjection {
     func screen(_ p: Vec2) -> Vec2 { camera.worldToScreen(p - origin) }
 
     /// Where a path that passes `p` at `step` is drawn.
-    func screen(_ p: Vec2, atStep step: Double) -> Vec2 {
-        guard isMoving else { return screen(p) }
+    func screen(_ p: Vec2, atStep step: Double) -> Vec2 { camera.worldToScreen(inFrame(p, atStep: step)) }
+
+    /// The same in the frame's own coordinates, the camera's.
+    func inFrame(_ p: Vec2, atStep step: Double) -> Vec2 {
+        guard isMoving else { return p - origin }
         var o = Vec2.zero
         for part in parts { o = o + (part.planet?.position(atStep: step) ?? part.place) * part.weight }
-        return camera.worldToScreen(p - o)
+        return p - o
     }
 
     /// Everything drawn when it looked like `old` would be drawn the same now.
