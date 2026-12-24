@@ -128,6 +128,16 @@ struct CyclerEndgameTests {
         #expect(p.game.state.rings.map(\.planet) == [Self.dune] && p.thing == nil)
     }
 
+    /// The mark at the road's end has nothing across its rings, which would forbid: the panel is outside them on both sides, at any zoom.
+    @Test(arguments: [0.3, 0.7, 1.4, 4]) func theMarkOfAConversionIsClearInside(scale: Double) {
+        for planet in CyclerSystem.classic.slingers {
+            let r = CyclerSlingers.radius(of: planet, scale: scale), rings = CyclerRoadView.markRings
+            let reach = CyclerRoadView.markReach(planetRadius: r, orbitRadius: planet.orbitRadius, scale: scale)
+            #expect(2 * planet.orbitRadius * sin(reach.from / 2) * scale > r + rings.outer + rings.pulse)
+            #expect((reach.to - reach.from) * planet.orbitRadius * scale >= 40)
+        }
+    }
+
     @Test(arguments: sizes) func aPlanetFoldsOpenInViewAndTheCameraGoesHome(size: CGSize) async throws {
         var p = try await CyclerPlayer.sending(short: 6, size: size)
         for _ in 0..<600 where p.game.state.rings.isEmpty { p.frames(1) }
@@ -159,6 +169,35 @@ struct CyclerEndgameTests {
             p.frames(1)
         }
         #expect(p.game.state.rings.count == 1 && p.scene.beheldForTesting == nil)
+    }
+
+    /// The builder let go of, and then the view moved by hand until the planet is out of it: it is the player's, and stays. Not moved, it looks.
+    @Test(arguments: [true, false]) func aViewMovedAfterTheBuilderWasLetGoOfStays(isMoved: Bool) async throws {
+        var p = try await CyclerPlayer.sending(short: 6)
+        p.tap(p.pill(.letGo))
+        p.frames(2)
+        #expect(p.thing == nil)
+        if isMoved {
+            let from = p.empty, by = Vec2(p.at(Self.dune).x > 0 ? 150 : -150, 0)
+            for _ in 0..<2 {
+                p.down(from)
+                for k in 1...6 {
+                    p.move(from + by * (Double(k) / 6))
+                    p.frames(1)
+                }
+                p.up(from + by)
+                p.frames(2)
+            }
+        }
+        #expect(p.game.state.rings.isEmpty && !p.scene.fingersForTesting.areDown)
+        let camera = p.camera
+        for _ in 0..<600 where p.game.state.rings.isEmpty { p.frames(1) }
+        #expect(p.game.state.rings.count == 1)
+        #expect(p.scene.beheldForTesting == (isMoved ? nil : Self.dune))
+        guard isMoved else { return }
+        #expect(camera == p.scene.framingForTesting.home.view)
+        p.frames(180)
+        #expect(p.camera == camera)
     }
 
     // MARK: Rings
