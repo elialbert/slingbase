@@ -231,7 +231,6 @@ private enum PillPaint {
         dart(g, long: heavy ? 10.5 : 8, wide: heavy ? 6.8 : 5)
         g.drawPath(using: .fillStroke)
     }
-
 }
 
 /// A whole number. Its picture is made again only when it changes, and not on
