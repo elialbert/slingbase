@@ -105,14 +105,14 @@ async function cycler() {
     await page.waitForTimeout(350);
     await shot(page, 'cycler-6-picked');
     // The pill: ✕ lets go of it; the other button has to be held.
-    const pill = await page.evaluate(() => { const v = window.shell.view; return [v.W / 2, v.H - 14 - 14 - 27]; });
-    await M.click(pill[0] - 49, pill[1]);
+    const pill = await page.evaluate(() => { const v = window.shell.view; return [v.W / 2, v.H - 14 - 14 - 29]; }), PX = 116;
+    await M.click(pill[0] - PX, pill[1]);
     ok('the pill\'s ✕ lets go of the probe', (await sel()) === -1 && (await page.evaluate(() => window.toy.session.state.probes.length)) === n);
     const [hx3, hy3] = await at(page, id);
     await M.click(hx3, hy3); await page.waitForTimeout(350);
-    await M.click(pill[0] + 49, pill[1]); await page.waitForTimeout(150);
+    await M.click(pill[0] + PX, pill[1]); await page.waitForTimeout(150);
     ok('a tap on retire is not enough', (await page.evaluate(() => window.toy.session.state.probes.length)) === n && (await sel()) === id);
-    await M.move(pill[0] + 49, pill[1]); await M.down(); await page.waitForTimeout(350);
+    await M.move(pill[0] + PX, pill[1]); await M.down(); await page.waitForTimeout(350);
     await shot(page, 'cycler-6b-retiring');
     await page.waitForTimeout(500); await M.up(); await page.waitForTimeout(100);
     ok('holding retire lets the probe go', (await page.evaluate(() => window.toy.session.state.probes.length)) === n - 1 && (await sel()) === -1);

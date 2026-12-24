@@ -20,7 +20,8 @@ No menus and no words on screen. Tide (the blue planet) is home. Pull back from 
 ribbon shows the next 90 s of its flight, gold where it will skim a rock, with a diamond and a ghost of Tide
 at every pass home. A probe skims every rock within reach (more when it goes the rock's way), and beams its
 hold home and recharges its nudges each time it passes through Tide's aura. Ore brought home lights more
-slots (the pips round Tide), up to ten probes.
+slots (the pips round Tide), up to ten probes. A full hold still trades up: richer ore pushes out as much
+of what it held, so a full probe gains from the outer ring, the trojans or a comet, and poorer ore is left alone.
 
 | | |
 | --- | --- |
@@ -28,7 +29,7 @@ slots (the pips round Tide), up to ten probes.
 | touch a probe | pick it: a turning reticle in its colour, everything else dims, its road shows, and a pill appears at the bottom |
 | pull back on a picked probe, or anywhere on empty space while one is picked | bend its orbit; an arrow at the probe shows the push, the band is under the thumb |
 | back to where the pull began, or a second finger | call it off |
-| the pill | ✕ lets go of the probe; the red button, held half a second, retires it (Delete on a keyboard) |
+| the pill | ✕ lets go of the probe; the red button, held half a second, retires it (Delete on a keyboard). Between them, the probe at a glance: a gold bar for its hold (brighter the richer the ore), a bar in its own colour for nudge fuel, a pip for each untouched load home on the way to attuning, and the worth it has brought home in all |
 | a pick | lapses by itself: 4 s after a nudge, 12 s if nothing is done with it; Esc or a tap on empty space ends it now |
 | tap Tide | the next pull anywhere launches |
 | drag on empty space, nothing picked | move the camera; pinch or wheel to zoom |
@@ -43,7 +44,8 @@ whatever it is skimming, and to Tide or a relay while it hands over.
 
 - **Comets.** About once a minute one sweeps through on a parabola, trailing motes of grade 6 to 8 dust (belt
   rocks are 1, the outer ring 3, Atlas's trojans 5). Its path ahead is a faint violet line, brighter while a
-  probe is in hand, and a preview that crosses its tail lights up violet.
+  probe is in hand. Once it is in the system a preview that crosses its tail lights up violet, with a ghost of
+  the comet where they meet; one that has yet to arrive is not foreseen.
 - **Attunement.** Three loads handed over in a row with no nudge between and a probe attunes: a gold-white
   wake, a skim reach 20% wider, a fuller chord at home. A nudge undoes it.
 - **Slingshot overdrive.** A pass round Dune or Atlas gives 2 nudge fuel as before, and doubles the probe's

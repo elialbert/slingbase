@@ -160,14 +160,21 @@ export interface Probe {
   gave: number;
   /** Step its overdrive ends. */
   over: number;
+  /** All it has ever handed over, as worth. */
+  brought: number;
 }
 
 export function newProbe(id: number, born: number, heavy = false): Probe {
-  return { id, born, cargo: 0, worth: 0, near: SLINGERS.map(() => Infinity), slung: SLINGERS.map(() => false), heavy, streak: 0, gave: 0, over: -1 };
+  return { id, born, cargo: 0, worth: 0, near: SLINGERS.map(() => Infinity), slung: SLINGERS.map(() => false), heavy, streak: 0, gave: 0, over: -1, brought: 0 };
 }
 
 export const attuned = (p: Probe, c: CyclerConfig) => p.streak >= c.attuneAfter;
 export const holdOf = (p: { heavy: boolean }, c: CyclerConfig) => c.cargoCap * (p.heavy ? CYCLER.heavyHold : 1);
+/**
+ * Does a hold take ore of this grade? Always while there is room. Full, only richer ore than it holds on
+ * average: that much of what it had is thrown out for it, so a full probe still gains from a rich rock or a comet.
+ */
+export const takes = (cargo: number, worth: number, hold: number, grade: number) => cargo < hold || grade > worth / cargo + 1e-9;
 /** How far a probe skims from. */
 export const reachOf = (heavy: boolean, tuned: boolean, c: CyclerConfig) => c.skimRadius * (heavy ? CYCLER.heavyReach : 1) * (tuned ? c.attuneReach : 1);
 
@@ -316,6 +323,14 @@ export function probeBody(w: World, c: CyclerConfig, id: number, step: number, d
 
 const at = { x: 0, y: 0 };
 
+/** Puts `take` ore of `grade` in a hold: into the room there is, and for the rest in place of as much of what it held. */
+function stow(p: { cargo: number; worth: number }, hold: number, take: number, grade: number) {
+  const fresh = Math.min(take, Math.max(0, hold - p.cargo));
+  if (take > fresh && p.cargo > 0) p.worth -= (take - fresh) * (p.worth / p.cargo);
+  p.cargo += fresh;
+  p.worth += take * grade;
+}
+
 function lose(s: CyclerState, w: World, p: Probe, why: 'crash' | 'escape' | 'retire', out: CyclerEvent[]) {
   const b = w.body(p.id)!;
   out.push({ type: 'lost', probe: p.id, why, x: b.x, y: b.y, vx: b.vx, vy: b.vy });
@@ -375,33 +390,31 @@ export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
 
       // Skim: every rock in reach gives, nearer and slower gives more.
       const hold = holdOf(p, c);
-      if (p.cargo < hold) {
+      {
         const reach = reachOf(p.heavy, attuned(p, c), c), boost = p.over > step ? c.overdriveBoost : 1;
         for (let k = 0; k < s.rocks.length; k++) {
           const q = s.rocks[k];
-          if (!(q.ore > 0) || Math.abs(q.r - r) >= reach) continue;
+          if (!(q.ore > 0) || Math.abs(q.r - r) >= reach || !takes(p.cargo, p.worth, hold, q.grade)) continue;
           trackAt(q, step, dt, at);
           const d = Math.hypot(b.x - at.x, b.y - at.y);
           if (d >= reach) continue;
           const v = Math.hypot(b.vx + q.w * at.y, b.vy - q.w * at.x);
-          const take = Math.min(q.ore, hold - p.cargo, skimFlow(c, d, v, reach) * boost * dt);
+          const take = Math.min(q.ore, skimFlow(c, d, v, reach) * boost * dt);
           q.ore -= take;
           q.touched = step;
-          p.cargo += take;
-          p.worth += take * q.grade;
+          stow(p, hold, take, q.grade);
           if (tell && take > 0) out.push({ type: 'skim', probe: p.id, rock: k, amount: take * EVENT_EVERY, grade: q.grade });
         }
         // A comet's dust: the same, from further off, and worth far more.
         if (comet && Math.hypot(b.x - dust[0], b.y - dust[1]) < TAIL) {
           const far = reach * CYCLER.comet.reach;
           for (let j = 0; j < MOTES; j++) {
-            if (!(s.comet.ore[j] > 0)) continue;
+            if (!(s.comet.ore[j] > 0) || !takes(p.cargo, p.worth, hold, comet.grade)) continue;
             const d = Math.hypot(b.x - dust[4 * j], b.y - dust[4 * j + 1]);
             if (d >= far) continue;
-            const take = Math.min(s.comet.ore[j], hold - p.cargo, skimFlow(c, d, Math.hypot(b.vx - dust[4 * j + 2], b.vy - dust[4 * j + 3]), far) * boost * dt);
+            const take = Math.min(s.comet.ore[j], skimFlow(c, d, Math.hypot(b.vx - dust[4 * j + 2], b.vy - dust[4 * j + 3]), far) * boost * dt);
             s.comet.ore[j] -= take;
-            p.cargo += take;
-            p.worth += take * comet.grade;
+            stow(p, hold, take, comet.grade);
             if (tell && take > 0) out.push({ type: 'skim', probe: p.id, rock: -1 - j, amount: take * EVENT_EVERY, grade: comet.grade });
           }
         }
@@ -423,6 +436,7 @@ export const cyclerRules: ToyRules<CyclerState, CyclerAction, CyclerEvent> = {
           p.cargo -= amount;
           p.worth -= worth;
           p.gave += amount;
+          p.brought += worth;
           s.banked += worth;
           s.total += worth;
           if (tell || p.cargo === 0) out.push({ type: 'deliver', probe: p.id, amount, worth, at: where });
@@ -499,10 +513,13 @@ export interface PathReading {
   /** Per rock: the sample it is best skimmed at (-1: never), and how much it gives. */
   rockAt: Int32Array;
   rockOre: Float32Array;
+  /** The sample at which most comet dust is skimmed, or -1. */
+  cometAt: number;
 }
 
 /**
- * Reads a predicted path of one probe: rocks, comets, Tide and relays are looked up where they will be. Close
+ * Reads a predicted path of one probe: rocks, Tide and relays are looked up where they will be, and a comet
+ * if it is in the system now (one that has yet to arrive is not foreseen: it is a surprise). Close
  * to the real rules but sampled every few steps, so amounts are estimates; the path itself is exact. `from`:
  * the first sample that counts. `born`: launch step (deliveries wait a moment after it). `nudged`: the path
  * begins with a nudge, which undoes an attunement.
@@ -517,28 +534,29 @@ export function readPath(s: CyclerState, w: World, pred: Prediction, id: number,
   // Dust already taken from the comet that is here now; a later one comes whole.
   const taken = new Float32Array(MOTES);
   let takenOf = -1, over = p ? p.over : -1;
-  let cargo = cargo0, inside = -1, insideD = Infinity, insideAt = 0;
+  const load = { cargo: cargo0, worth: p && p.cargo > 0 ? (p.worth * cargo0) / p.cargo : cargo0 }, here = cometNow(c, w.step * dt);
+  let inside = -1, insideD = Infinity, insideAt = 0, cometBest = 0, cometI = -1;
   for (let i = from; i < n; i++) {
     const x = track[2 * i], y = track[2 * i + 1], step = pred.steps[i], r = Math.hypot(x, y);
     const j = i + 1 < n ? i : Math.max(from, i - 1), span = (pred.steps[Math.min(n - 1, j + 1)] - pred.steps[j]) * dt;
     const vx = span > 0 ? (track[2 * (j + 1)] - track[2 * j]) / span : 0, vy = span > 0 ? (track[2 * (j + 1) + 1] - track[2 * j + 1]) / span : 0;
     const boost = over > step ? c.overdriveBoost : 1;
-    if (cargo < hold) {
+    {
       for (let k = 0; k < s.rocks.length; k++) {
         const q = s.rocks[k];
-        if (Math.abs(q.r - r) >= reach || rockOre[k] >= q.ore) continue;
+        if (Math.abs(q.r - r) >= reach || rockOre[k] >= q.ore || !takes(load.cargo, load.worth, hold, q.grade)) continue;
         trackAt(q, step, dt, at);
         const d = Math.hypot(x - at.x, y - at.y);
         if (d >= reach) continue;
-        const flow = skimFlow(c, d, Math.hypot(vx + q.w * at.y, vy - q.w * at.x), reach) * boost, take = Math.min(q.ore - rockOre[k], hold - cargo, flow * span);
+        const flow = skimFlow(c, d, Math.hypot(vx + q.w * at.y, vy - q.w * at.x), reach) * boost, take = Math.min(q.ore - rockOre[k], flow * span);
         if (!(take > 0)) continue;
         glow[i] += flow;
-        cargo += take;
+        stow(load, hold, take, q.grade);
         rockOre[k] += take;
         if (flow > best[k]) { best[k] = flow; rockAt[k] = i; }
       }
-      const comet = cometNow(c, step * dt);
-      if (comet) {
+      const comet = here && Math.abs(step * dt - here.t0) < here.span ? here : null;
+      if (comet && takes(load.cargo, load.worth, hold, comet.grade)) {
         cometAt(comet, step * dt, at);
         if (Math.hypot(x - at.x, y - at.y) < TAIL) {
           if (takenOf !== comet.n) { takenOf = comet.n; for (let m = 0; m < MOTES; m++) taken[m] = comet.n === s.comet.n ? (m ? CYCLER.comet.ore : CYCLER.comet.head) - s.comet.ore[m] : 0; }
@@ -546,10 +564,11 @@ export function readPath(s: CyclerState, w: World, pred: Prediction, id: number,
           for (let m = 0; m < MOTES; m++) {
             const left = (m ? CYCLER.comet.ore : CYCLER.comet.head) - taken[m], d = Math.hypot(x - dust[4 * m], y - dust[4 * m + 1]);
             if (!(left > 0) || d >= far) continue;
-            const flow = skimFlow(c, d, Math.hypot(vx - dust[4 * m + 2], vy - dust[4 * m + 3]), far) * boost, take = Math.min(left, hold - cargo, flow * span);
+            const flow = skimFlow(c, d, Math.hypot(vx - dust[4 * m + 2], vy - dust[4 * m + 3]), far) * boost, take = Math.min(left, flow * span);
             if (!(take > 0)) continue;
             glow[i] += flow; rich[i] = 1;
-            cargo += take;
+            if (flow > cometBest) { cometBest = flow; cometI = i; }
+            stow(load, hold, take, comet.grade);
             taken[m] += take;
           }
         }
@@ -566,7 +585,9 @@ export function readPath(s: CyclerState, w: World, pred: Prediction, id: number,
       if (d < q.radius) { where = q.id; dW = d; }
     }
     if (where) {
-      cargo = Math.max(0, cargo - c.beamRate * span);
+      const left = Math.max(0, load.cargo - c.beamRate * span);
+      load.worth = load.cargo > 0 ? (load.worth * left) / load.cargo : 0;
+      load.cargo = left;
       if (inside < 0 || dW < insideD) { inside = i; insideD = dW; insideAt = where; }
     } else if (inside >= 0) { returns.push(inside); returnAt.push(insideAt); inside = -1; insideD = Infinity; }
     for (const g of slingers) {
@@ -575,7 +596,7 @@ export function readPath(s: CyclerState, w: World, pred: Prediction, id: number,
     }
   }
   if (inside >= 0) { returns.push(inside); returnAt.push(insideAt); }
-  return { glow, rich, sling, returns, returnAt, rockAt, rockOre };
+  return { glow, rich, sling, returns, returnAt, rockAt, rockOre, cometAt: cometI };
 }
 
 /** The first collision a prediction holds for `id`. */

@@ -2,7 +2,7 @@
 // Light is baked sprites stamped additively and plain strokes: no shadowBlur, nothing allocated per frame
 // but a few short strings.
 
-import { attuned, ATLAS, auraOf, cometAt, cometNow, CYCLER, DUNE, holdOf, nextHeavy, reachOf, relayTrack, slotsReady, TIDE, type CyclerSession, type PathReading, type Probe } from '../game/cycler';
+import { attuned, ATLAS, auraOf, cometAt, cometNow, CYCLER, DUNE, holdOf, nextHeavy, reachOf, relayTrack, slotsReady, takes, TIDE, type CyclerSession, type PathReading, type Probe } from '../game/cycler';
 import { orbitRate, trackAt } from '../game/toysystem';
 import type { Prediction } from '../sim/predict';
 import { Glow, RGB, stamp, type Particles } from './particles';
@@ -54,7 +54,7 @@ const wakeOf = (k: Glow) => { let w = wakes.get(k); if (!w) wakes.set(k, (w = wa
 /** An attuned probe's wake: gold-white all the way. */
 const TUNED = wake([255, 214, 140], [255, 244, 210]);
 
-export const PILL = { w: 156, h: 54, /** Buttons: how far either side of the middle, and how near counts. */ dx: 49, r: 30 };
+export const PILL = { w: 292, h: 58, /** Buttons: how far either side of the middle, and how near counts. */ dx: 116, r: 32 };
 export const pillAt = (v: View, safe: number) => ({ x: v.W / 2, y: v.H - Math.max(14, safe) - 14 - PILL.h / 2 });
 
 const at = { x: 0, y: 0 }, off = { x: 0, y: 0 };
@@ -146,16 +146,17 @@ export function drawCycler(g: G, f: CyclerFrame) {
 /** Threads of light from a probe to every rock, mote and aura it is trading with. */
 function drawSiphons(g: G, f: CyclerFrame, p: Probe, bx: number, by: number, x: number, y: number, reach: number, lit: number) {
   const { s, now, time } = f, v = f.shell.view, st = s.state, c = st.cfg, dt = s.world.config.dt, r = Math.hypot(bx, by);
-  if (p.cargo < holdOf(p, c)) {
+  const hold = holdOf(p, c);
+  {
     for (let k = 0; k < st.rocks.length; k++) {
       const q = st.rocks[k];
-      if (!(q.ore > 0) || Math.abs(q.r - r) >= reach) continue;
+      if (!(q.ore > 0) || Math.abs(q.r - r) >= reach || !takes(p.cargo, p.worth, hold, q.grade)) continue;
       trackAt(q, now, dt, at);
       const d = Math.hypot(bx - at.x, by - at.y);
       if (d < reach) thread(g, x, y, v.sx(at.x), v.sy(at.y), gradeGlow(q.grade), Math.min(1, 0.3 + 1.3 * (1 - d / reach)) * lit, k * 1.7, time, 1);
     }
     const comet = cometNow(c, now * dt);
-    if (comet) {
+    if (comet && takes(p.cargo, p.worth, hold, comet.grade)) {
       const far = reach * CYCLER.comet.reach;
       for (let j = 0; j < CYCLER.comet.motes; j++) {
         if (st.comet.n === comet.n && !(st.comet.ore[j] > 0)) continue;
@@ -457,6 +458,15 @@ function drawPath(g: G, f: CyclerFrame, p: ShownPath, alpha: number, aiming: boo
     const k = Math.min(1, q / 16), rich = read.rich[i] || (i + 1 < n && read.rich[i + 1]);
     stamp(g, rich ? Glow.Violet : Glow.Gold, X(i), Y(i), (5 + 13 * Math.sqrt(k)) * (rich ? 1.3 : 1), alpha * (0.18 + 0.4 * k) * (0.5 + 0.5 * fade(i)) * (rich ? 1.6 : 1));
   }
+  // Where it meets the comet: the comet as it will be then.
+  if (read.cometAt >= from) {
+    const i = read.cometAt, k = cometNow(f.s.state.cfg, steps[i] * dt);
+    if (k) {
+      cometAt(k, steps[i] * dt, at); shift(steps[i], off);
+      const x = v.sx(at.x + off.x), y = v.sy(at.y + off.y), a = alpha * Math.max(0.5, fade(i));
+      stamp(g, Glow.Violet, x, y, 22, 0.6 * a); stamp(g, Glow.White, x, y, 8, 0.7 * a); glint(g, x, y, 20, 0.7 * a);
+    }
+  }
   if (aiming) {
     for (let k = 0; k < read.rockAt.length; k++) {
       const i = read.rockAt[k];
@@ -571,34 +581,66 @@ function drawAim(g: G, f: CyclerFrame, a: AimView) {
   g.beginPath(); g.moveTo(ex, ey); g.lineTo(ex - ux * head - uy * head * 0.55, ey - uy * head + ux * head * 0.55); g.lineTo(ex - ux * head + uy * head * 0.55, ey - uy * head - ux * head * 0.55); g.closePath(); g.fill();
 }
 
-/** While a probe is picked: a pill at the bottom edge in its colour. ✕ lets go of it; the other button, held, retires it. */
+/**
+ * While a probe is picked: a pill at the bottom edge in its colour. ✕ lets go; the red button, held, retires it.
+ * Between them, the probe at a glance: its hold (gold, as full as it is, and brighter the richer the ore), its
+ * nudge fuel (in its own colour), one pip for each untouched load home on the way to attuning, and all it has
+ * ever brought home.
+ */
 function drawPill(g: G, f: CyclerFrame) {
-  const v = f.shell.view, k = f.pill.k, p = f.s.state.probes.find((q) => q.id === f.pill.id), hue = p ? accentOf(p) : Glow.Cyan;
-  const { x, y: y0 } = pillAt(v, f.shell.safeBottom), y = y0 + (1 - k) * 26, w = PILL.w, h = PILL.h;
+  const v = f.shell.view, k = f.pill.k, st = f.s.state, c = st.cfg, p = st.probes.find((q) => q.id === f.pill.id), hue = p ? accentOf(p) : Glow.Cyan;
+  const { x, y: y0 } = pillAt(v, f.shell.safeBottom), y = y0 + (1 - k) * 26, w = Math.min(PILL.w, v.W - 16), h = PILL.h, dx = PILL.dx - (PILL.w - w) / 2;
   g.globalCompositeOperation = 'source-over';
   g.globalAlpha = k;
-  g.fillStyle = 'rgba(10,15,32,0.82)'; g.strokeStyle = css(hue, 0.6); g.lineWidth = 1.2;
+  g.fillStyle = 'rgba(10,15,32,0.86)'; g.strokeStyle = css(hue, 0.6); g.lineWidth = 1.2;
   g.beginPath(); g.roundRect(x - w / 2, y - h / 2, w, h, h / 2); g.fill(); g.stroke();
-  // Whose it is: its dart, in its colour.
-  g.fillStyle = '#f6fcff'; g.strokeStyle = css(hue); g.lineWidth = 1.4; g.lineJoin = 'round';
-  g.beginPath(); dart(g, x, y + 1, -Math.PI / 2, 8, 5); g.fill(); g.stroke();
-  g.lineCap = 'round';
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  if (p) {
+    const b = f.s.world.body(p.id), hold = holdOf(p, c), load = Math.min(1, p.cargo / hold), grade = p.cargo > 0.01 ? p.worth / p.cargo : 0;
+    const fuel = b ? Math.min(1, b.fuel / c.probeTank) : 0, over = p.over > f.now, x0 = x - 62, bw = 74;
+    // Whose it is: its dart, in its colour (bigger for a heavy one).
+    g.fillStyle = p.heavy ? '#fff1cf' : '#f6fcff'; g.strokeStyle = css(hue); g.lineWidth = 1.4;
+    g.beginPath(); dart(g, x0 - 14, y + 1, -Math.PI / 2, p.heavy ? 10 : 8, p.heavy ? 6.5 : 5); g.fill(); g.stroke();
+    // Two bars: what it carries, and the nudges it has left.
+    const bar = (by: number, part: number, fill: string, edge: string) => {
+      g.fillStyle = 'rgba(255,255,255,0.09)'; g.beginPath(); g.roundRect(x0, by - 3.5, bw, 7, 3.5); g.fill();
+      if (part > 0.01) { g.fillStyle = fill; g.beginPath(); g.roundRect(x0, by - 3.5, Math.max(7, bw * part), 7, 3.5); g.fill(); }
+      if (edge) { g.strokeStyle = edge; g.lineWidth = 1.2; g.beginPath(); g.roundRect(x0 - 2, by - 5.5, bw + 4, 11, 5.5); g.stroke(); }
+    };
+    // Belt ore is a dull gold, the outer ring's brighter, trojan and comet dust white-hot.
+    const rich = Math.max(0, Math.min(1, (grade - 1) / 5));
+    bar(y - 8, load, `rgb(255,${Math.round(176 + 70 * rich)},${Math.round(70 + 170 * rich)})`, over ? `rgba(125,243,255,${0.65 + 0.3 * Math.sin(f.time * 8)})` : '');
+    bar(y + 8, fuel, fuel < 0.2 ? '#ff9a6a' : css(hue), '');
+    // Loads home in a row with no nudge: lit one by one, and all gold-white once it has attuned.
+    const need = Math.max(1, Math.round(c.attuneAfter)), tuned = attuned(p, c), px = x0 + bw + 14;
+    for (let i = 0; i < Math.min(need, 5); i++) {
+      const qx = px + i * 11, lit = i < p.streak;
+      g.beginPath(); g.moveTo(qx, y - 12); g.lineTo(qx + 4, y - 8); g.lineTo(qx, y - 4); g.lineTo(qx - 4, y - 8); g.closePath();
+      if (lit) { g.fillStyle = tuned ? '#fff3d0' : '#ffd27a'; g.fill(); } else { g.strokeStyle = 'rgba(255,220,150,0.4)'; g.lineWidth = 1; g.stroke(); }
+    }
+    // All it has brought home.
+    g.fillStyle = '#ffd27a'; g.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace'; g.textAlign = 'left'; g.textBaseline = 'middle';
+    g.fillText(String(Math.round(p.brought)), px - 4, y + 9);
+  }
   // ✕
-  const xx = x - PILL.dx, d = 6.5, on = f.pill.down === 'x';
+  const xx = x - dx, d = 6.5, on = f.pill.down === 'x';
   g.fillStyle = `rgba(216,251,255,${on ? 0.22 : 0.07})`;
-  g.beginPath(); g.arc(xx, y, 19, 0, TAU); g.fill();
+  g.beginPath(); g.arc(xx, y, 20, 0, TAU); g.fill();
   g.strokeStyle = '#e6f6ff'; g.lineWidth = 2.2;
   g.beginPath(); g.moveTo(xx - d, y - d); g.lineTo(xx + d, y + d); g.moveTo(xx + d, y - d); g.lineTo(xx - d, y + d); g.stroke();
   // Retire: a dart coming apart. Held, a red ring closes round it.
-  const rx = x + PILL.dx, hold = f.pill.hold;
+  const rx = x + dx, hold = f.pill.hold;
   g.fillStyle = `rgba(255,96,80,${0.1 + 0.25 * hold})`;
-  g.beginPath(); g.arc(rx, y, 19, 0, TAU); g.fill();
+  g.beginPath(); g.arc(rx, y, 20, 0, TAU); g.fill();
   g.fillStyle = '#ff8a78';
   g.beginPath(); dart(g, rx + 3, y - 3, -Math.PI / 4, 6.5, 4); g.fill();
   for (let i = 0; i < 3; i++) { g.globalAlpha = k * (0.85 - 0.25 * i); g.beginPath(); g.arc(rx - 3.5 - 3.6 * i, y + 3.5 + 3.6 * i, 1.7 - 0.3 * i, 0, TAU); g.fill(); }
   g.globalAlpha = k;
   g.strokeStyle = 'rgba(255,106,88,0.3)'; g.lineWidth = 2.4;
-  g.beginPath(); g.arc(rx, y, 19, 0, TAU); g.stroke();
-  if (hold > 0) { g.strokeStyle = '#ff6a58'; g.lineWidth = 3; g.beginPath(); g.arc(rx, y, 19, -Math.PI / 2, -Math.PI / 2 + TAU * hold); g.stroke(); }
+  g.beginPath(); g.arc(rx, y, 20, 0, TAU); g.stroke();
+  if (hold > 0) { g.strokeStyle = '#ff6a58'; g.lineWidth = 3; g.beginPath(); g.arc(rx, y, 20, -Math.PI / 2, -Math.PI / 2 + TAU * hold); g.stroke(); }
   g.globalAlpha = 1;
 }
+
+/** Where the pill's two buttons are: how far either side of its middle, on a screen this wide. */
+export const pillDx = (v: View) => PILL.dx - (PILL.w - Math.min(PILL.w, v.W - 16)) / 2;

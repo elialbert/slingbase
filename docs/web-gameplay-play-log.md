@@ -153,6 +153,12 @@ home, a slingshot's 15 s of doubled skimming, and four stages by what Tide has b
 at Dune's L4, heavy probes, a relay among Atlas's trojans). The numbers (`CYCLER.stages`, comet ore and
 grade, the relay radius, the heavy probe's hold and reach) are first guesses and not yet tuned by play.
 
+Played, and changed: the violet trojans seemed to do nothing, because a probe reaches them with a hold already
+full from the outer ring; a full hold now trades up (richer ore pushes out what it held). Previews showed a
+comet's dust before the comet was in the system, with nothing on screen to explain it; now only a comet that is
+here is read, and a ghost of it is drawn where the path meets it. The pill was two buttons and little else; it
+now reads out the probe (hold and how rich, nudge fuel, loads toward attuning, worth brought home).
+
 Frame rate (`RATE=4 node scripts/fps.mjs`, 390×844 at 2×, CPU slowed 4×): 60 fps, p95 at most 16.8 ms, with 10
 probes, watching and with the finger moving. A real phone is not measured.
 

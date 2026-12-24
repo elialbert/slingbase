@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attuned, auraOf, cometAt, cometNow, cometPath, crashIn, CYCLER, cyclerConfig, cyclerRules, cyclerSession, newProbe, nextHeavy, probeBody, reachOf, relayTrack, RELAY_DUNE, readPath, skimFlow, slotsReady, TIDE, type CyclerSession } from '../src/game/cycler';
+import { attuned, auraOf, cometAt, cometNow, cometPath, crashIn, CYCLER, cyclerConfig, cyclerRules, cyclerSession, newProbe, nextHeavy, probeBody, reachOf, relayTrack, RELAY_DUNE, readPath, skimFlow, slotsReady, takes, TIDE, type CyclerSession } from '../src/game/cycler';
 import { ToySession, trackAt, without } from '../src/game/toysystem';
 import { predict } from '../src/sim/predict';
 import { makeShip } from '../src/sim/world';
@@ -175,10 +175,42 @@ describe('cycler: probes that never stop', () => {
     const r = ToySession.replay(start, s.log, cyclerRules);
     r.advance(180);
     same(s, r);
-    // And the road ahead knows the comet is coming: a preview from before it lights up with its dust.
-    const q = cyclerSession(), f = predict(q.world, [{ kind: 'spawn', step: start.world.step, body: makeShip(100, b.x + 3, b.y, (b.x - a.x) / dt, (b.y - a.y) / dt, 0.5, 20) }], start.world.step + 180, 8, [100], false, 100);
-    const read = readPath(q.state, q.world, f, 100, Math.ceil(start.world.step / 8) + 1, -1e6, 0);
-    expect(read.rich.some((v) => v === 1)).toBe(true);
+    // The road ahead shows the comet's dust once it is here, and not before it has come.
+    const road = (from: ReturnType<typeof s.checkpoint>) => {
+      const w0 = from.world, f = predict(w0, [{ kind: 'spawn', step: start.world.step, body: makeShip(900, b.x + 3, b.y, (b.x - a.x) / dt, (b.y - a.y) / dt, 0.5, 20) }], start.world.step - w0.step + 180, 8, [900], false, 900);
+      return readPath(from.state, w0, f, 900, Math.ceil((start.world.step - w0.step) / 8) + 1, -1e6, 0);
+    };
+    const seen = road(start);
+    expect(seen.rich.some((v) => v === 1)).toBe(true);
+    expect(seen.cometAt).toBeGreaterThan(0);
+    const early = road(cyclerSession().checkpoint());
+    expect(early.rich.some((v) => v === 1)).toBe(false);
+    expect(early.cometAt).toBe(-1);
+  });
+
+  it('a full hold trades up: richer ore pushes out what it held, poorer ore is left alone', () => {
+    const beside = (grade: number, held: number) => {
+      const s = cyclerSession(), c = s.state.cfg, k = s.state.rocks.findIndex((r) => r.grade === grade), q = s.state.rocks[k], at = { x: 0, y: 0 };
+      trackAt(q, 0, 1 / 120, at);
+      const id = put(s, at.x * 1.01, at.y * 1.01, -q.w * at.y, q.w * at.x);
+      const p = s.state.probes.find((x) => x.id === id)!;
+      p.cargo = c.cargoCap; p.worth = c.cargoCap * held;
+      s.advance(120);
+      return { p, left: s.state.rocks[k].ore, cap: q.cap, hold: c.cargoCap, skims: s.events.filter((e) => e.type === 'skim').length };
+    };
+    // Full of belt ore beside a trojan: the hold is no fuller and worth more.
+    const up = beside(5, 1);
+    expect(up.p.cargo).toBe(up.hold);
+    expect(up.p.worth).toBeGreaterThan(up.hold * 1.5);
+    expect(up.p.worth).toBeLessThanOrEqual(up.hold * 5);
+    expect(up.left).toBeLessThan(up.cap);
+    expect(up.skims).toBeGreaterThan(0);
+    // Full of trojan ore beside a belt rock: nothing happens.
+    const down = beside(1, 5);
+    expect(down.p.worth).toBe(down.hold * 5);
+    expect(down.left).toBe(down.cap);
+    expect(takes(40, 40, 40, 1)).toBe(false);
+    expect(takes(39, 39 * 8, 40, 1)).toBe(true);
   });
 
   it('three loads home with no nudge between attune a probe; a nudge undoes it', () => {

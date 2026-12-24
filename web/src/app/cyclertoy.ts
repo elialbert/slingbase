@@ -11,7 +11,7 @@ import { attuned, cometAt, cometNow, crashIn, CYCLER, cyclerConfig, cyclerSessio
 import { trackAt } from '../game/toysystem';
 import { Forecast } from '../sim/forecast';
 import type { Input } from '../sim/world';
-import { drawCycler, PILL, pillAt, type AimView, type ShownPath } from './cyclerrender';
+import { drawCycler, PILL, pillAt, pillDx, type AimView, type ShownPath } from './cyclerrender';
 import { Glow, Particles } from './particles';
 import { ForecastRunner } from './runner';
 import { detent, pull } from './toyaim';
@@ -166,7 +166,8 @@ export class CyclerToy {
     if (this.pill.k > 0.5 && this.pill.id === sel) {
       const c = pillAt(this.shell.view, this.shell.safeBottom);
       if (Math.abs(y - c.y) < PILL.h / 2 + 12 && Math.abs(x - c.x) < PILL.w / 2 + 12) {
-        this.press = { which: Math.hypot(x - (c.x - PILL.dx), y - c.y) < PILL.r ? 'x' : Math.hypot(x - (c.x + PILL.dx), y - c.y) < PILL.r ? 'retire' : '', since: this.shell.time };
+        const dx = pillDx(this.shell.view);
+        this.press = { which: Math.hypot(x - (c.x - dx), y - c.y) < PILL.r ? 'x' : Math.hypot(x - (c.x + dx), y - c.y) < PILL.r ? 'retire' : '', since: this.shell.time };
         this.hasPicked = true;
         if (this.press.which) this.sound.detent();
         return true;
@@ -220,7 +221,7 @@ export class CyclerToy {
     if (this.press) {
       // Slid off the button: it is not pressed any more.
       const c = pillAt(this.shell.view, this.shell.safeBottom), w = this.press.which;
-      if (w && Math.hypot(x - (c.x + (w === 'x' ? -PILL.dx : PILL.dx)), y - c.y) > PILL.r + 14) this.press.which = '';
+      if (w && Math.hypot(x - (c.x + (w === 'x' ? -1 : 1) * pillDx(this.shell.view)), y - c.y) > PILL.r + 14) this.press.which = '';
       return;
     }
     if (!a) return;
