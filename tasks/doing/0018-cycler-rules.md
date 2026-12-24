@@ -1,7 +1,7 @@
 ---
 id: 0018
 title: Cycler rules in pure Swift: skimming, home, comets, stages, seeds, stations, gates, flow
-owner:
+owner: claude-opus (coordinator t18f)
 depends-on: 0017
 model: opus
 branch: task/0018-cycler-rules
