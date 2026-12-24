@@ -24,3 +24,4 @@ Package.resolved.bak
 # Factory worker files
 .task-report.md
 .pr*-review*.md
+.claude/

@@ -5,6 +5,7 @@ spacecraft around a small, deterministic solar system, preview their paths,
 rewind, and watch gravity do the rest.
 
 - Product brief: [docs/vision.md](docs/vision.md)
+- Web gameplay implementation handoff: [docs/web-gameplay-build-plan.md](docs/web-gameplay-build-plan.md)
 - Working agreement for agents: [AGENTS.md](AGENTS.md)
 - Tickets: [tasks/](tasks/)
 

@@ -1,0 +1,64 @@
+:root {
+  --bg: #04060c;
+  --text: #dfe7f5;
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Inter', sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; overscroll-behavior: none; }
+canvas#c { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; cursor: crosshair; }
+#gui { position: fixed !important; top: 12px; right: 12px; max-height: calc(100vh - 24px); overflow: auto; z-index: 5; --background-color: rgba(10,14,26,0.9); --widget-color: rgba(140,170,255,0.12); --hover-color: rgba(140,170,255,0.2); --focus-color: rgba(140,170,255,0.28); --number-color: #8cebff; --string-color: #ffc85a; --title-background-color: rgba(20,26,44,0.95); --font-family: ui-sans-serif, system-ui, sans-serif; border-radius: 10px; }
+
+@media (max-width: 700px) {
+  #gui { top: 8px; right: 8px; left: 8px; width: auto !important; max-height: 60vh; }
+}
+
+/* The route experiments' buttons (controls.ts). The layer lets touches through to the canvas. */
+#controls { position: fixed; inset: 0; pointer-events: none; z-index: 3; }
+#controls .row { position: absolute; display: flex; gap: 10px; align-items: center; }
+#controls .top { top: calc(12px + env(safe-area-inset-top)); left: calc(12px + env(safe-area-inset-left)); }
+#controls .left { bottom: calc(18px + env(safe-area-inset-bottom)); left: calc(16px + env(safe-area-inset-left)); }
+#controls .right { bottom: calc(18px + env(safe-area-inset-bottom)); right: calc(16px + env(safe-area-inset-right)); }
+#controls button { pointer-events: auto; min-width: 52px; height: 52px; padding: 0; border-radius: 26px; border: 1px solid rgba(220, 235, 255, 0.28); background: rgba(10, 15, 28, 0.72); color: #dcebff; display: grid; place-items: center; touch-action: manipulation; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; cursor: pointer; }
+#controls button[hidden] { display: none; }
+#controls button:focus-visible { outline: 2px solid #dcebff; outline-offset: 3px; }
+#controls button svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#controls button svg .f { fill: currentColor; }
+#controls .launch { min-width: 68px; height: 68px; border-radius: 34px; border-width: 2px; border-color: #dcebff; }
+#controls .launch[aria-disabled='true'] { opacity: 0.35; border-style: dashed; cursor: default; }
+#controls .fast[aria-pressed='true'] { background: #dcebff; color: #0a0f1c; }
+/* After a failure it is the thing to press: down where the thumb is. */
+#controls .again.call { position: fixed; bottom: calc(18px + env(safe-area-inset-bottom)); right: calc(16px + env(safe-area-inset-right)); min-width: 68px; height: 68px; border-radius: 34px; border: 2px solid #ffb347; color: #ffb347; }
+#controls .load { grid-auto-flow: column; gap: 9px; padding: 0 16px; font: 600 16px ui-sans-serif, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+#controls .load .fuel { color: #5cc7ff; }
+#controls .load .cargo { color: #ffc759; }
+#status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#status.seen { left: 50%; bottom: calc(98px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); height: auto; clip-path: none; white-space: normal; text-align: center; padding: 6px 14px; border-radius: 14px; background: rgba(10, 15, 28, 0.8); color: #dcebff; font: 500 14px/1.35 ui-sans-serif, system-ui, sans-serif; }
+/* On its side the room is between the buttons. */
+@media (min-aspect-ratio: 1/1) { #status.seen { bottom: calc(30px + env(safe-area-inset-bottom)); max-width: calc(100vw - 230px); } }
+#controls button svg, #controls button span { pointer-events: none; }
+/* The buttons stay in reach under the open tuning panel. */
+#gui.arcade { max-height: calc(100vh - 118px); }
+@media (max-width: 700px) { #gui.arcade { max-height: min(60vh, calc(100vh - 118px)); } }
+
+/* The trips preset (tripbar.ts). */
+#trips { position: fixed; inset: 0; pointer-events: none; z-index: 2; font: 500 14px/1.35 ui-sans-serif, system-ui, sans-serif; color: #dcebff; font-variant-numeric: tabular-nums; }
+#trips [hidden], #trips[hidden] { display: none !important; }
+#trips .fleet { position: absolute; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); padding: 5px 14px; border-radius: 14px; background: rgba(10, 15, 28, 0.7); text-align: center; }
+#trips .bar, #trips .card { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(98px + env(safe-area-inset-bottom)); width: min(560px, calc(100vw - 24px)); padding: 10px 12px; border-radius: 16px; background: rgba(10, 15, 28, 0.84); border: 1px solid rgba(220, 235, 255, 0.16); pointer-events: auto; }
+#trips .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 36px; }
+#trips .head { font-size: 16px; font-weight: 600; }
+#trips canvas { display: block; width: 100%; height: 92px; touch-action: none; cursor: ew-resize; border-radius: 6px; }
+#trips canvas:focus-visible, #trips button:focus-visible { outline: 2px solid #dcebff; outline-offset: 2px; }
+#trips .facts { margin-top: 6px; min-height: 38px; }
+#trips button { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 22px; border: 1px solid rgba(220, 235, 255, 0.28); background: rgba(30, 42, 68, 0.8); color: inherit; font: 600 14px ui-sans-serif, system-ui, sans-serif; touch-action: manipulation; cursor: pointer; user-select: none; -webkit-user-select: none; }
+#trips .leave { min-height: 36px; font-weight: 500; }
+#trips .card { display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 24px); }
+#trips .card .text { white-space: pre-line; padding-right: 6px; }
+#trips .card .step { font-size: 20px; padding: 0; }
+#status.seen.trips { bottom: calc(290px + env(safe-area-inset-bottom)); }
+/* On its side: at the left, the system beside it. */
+@media (min-aspect-ratio: 1/1) {
+  #trips .bar, #trips .card { left: calc(14px + env(safe-area-inset-left)); transform: none; bottom: calc(84px + env(safe-area-inset-bottom)); width: 310px; }
+  #trips .card { width: max-content; max-width: 330px; }
+  #status.seen.trips { left: calc(84px + env(safe-area-inset-left)); transform: none; bottom: calc(24px + env(safe-area-inset-bottom)); max-width: 300px; }
+}
