@@ -13,6 +13,10 @@ import SlingCore
 ///   (A value that starts with a minus needs a space before it: `" -60,50"`.)
 /// - `-SBFling YES`: that finger lets go once its road is up.
 /// - `-SBWiggle YES`: or keeps moving, so roads are worked out all the time.
+/// - `-SBPick 2`: a finger taps this probe (1 is the oldest), and again whenever the pick lapses.
+/// - `-SBNudge "60,-40"`: then pulls by this much and holds; from the probe, or with
+///   `-SBFrom "0,300"` from there. `-SBFling` and `-SBWiggle` work on it too.
+/// - `-SBRetiring YES`: or presses the pill's retire button for a good part of what it takes, over and over.
 /// - `-SBFollow Tide`: the camera follows a planet.
 /// - `-SBHideStats YES`: no frame-rate line.
 @MainActor
@@ -21,6 +25,8 @@ struct CyclerDemo {
     private let defaults = UserDefaults.standard
     private var pull: Vec2?
     private var start: Vec2?
+    /// When the finger last did something for `-SBPick`.
+    private var touched = 0.0, isPressing = false
 
     static func config() -> CyclerConfig {
         var c = CyclerConfig()
@@ -44,15 +50,46 @@ struct CyclerDemo {
         }
         game.skip(steps: max(0, Int(defaults.double(forKey: "SBSkip") * Double(second))))
         if let name = defaults.string(forKey: "SBFollow"), let planet = Cycler.planets.first(where: { $0.name == name }) { scene.follow(planet.id) }
-        let n = numbers(defaults.string(forKey: "SBAim") ?? "", ",")
-        if n.count == 2 { pull = Vec2(n[0], n[1]) }
+        pull = point("SBAim") ?? point("SBNudge")
+    }
+
+    private func point(_ key: String) -> Vec2? {
+        let n = numbers(defaults.string(forKey: key) ?? "", ",")
+        return n.count == 2 ? Vec2(n[0], n[1]) : nil
+    }
+
+    /// The probe `-SBPick` asks for.
+    private func probe(_ scene: CyclerScene) -> BodyID? {
+        let k = defaults.integer(forKey: "SBPick"), probes = scene.game.state.probes
+        return k > 0 && k <= probes.count ? probes[k - 1].id : nil
+    }
+
+    private mutating func keepPicked(_ id: BodyID, _ scene: CyclerScene) {
+        let fingers = scene.fingersForTesting, time = scene.game.time
+        guard time - touched > 0.45 else { return }
+        if scene.game.picked?.id != id, let at = scene.screenPoint(of: id) {
+            fingers.down(Self.finger, at: at, time: time)
+            fingers.up(Self.finger, at: at, time: time)
+            touched = time
+        } else if defaults.bool(forKey: "SBRetiring"), scene.pill.shown == 1 {
+            let at = scene.pill.place(of: .retire)
+            if isPressing { fingers.up(Self.finger, at: at, time: time) } else { fingers.down(Self.finger, at: at, time: time) }
+            isPressing.toggle()
+            touched = time
+        }
     }
 
     mutating func frame(_ scene: CyclerScene) {
-        guard let pull, scene.view != nil, scene.game.time > 0.5 else { return }
+        guard scene.view != nil, scene.game.time > 0.5 else { return }
+        let picking = probe(scene)
+        if let picking, start == nil {
+            keepPicked(picking, scene)
+            guard scene.game.time > 1.5 else { return }
+        }
+        guard let pull else { return }
         let fingers = scene.fingersForTesting
         guard let start else {
-            guard let at = scene.screenPoint(of: Cycler.tide) else { return }
+            guard let at = picking == nil ? scene.screenPoint(of: Cycler.tide) : point("SBFrom") ?? scene.screenPoint(of: picking!) else { return }
             start = at
             fingers.down(Self.finger, at: at, time: scene.game.time)
             fingers.move(Self.finger, to: at + pull)

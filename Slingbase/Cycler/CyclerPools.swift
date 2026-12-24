@@ -203,6 +203,7 @@ final class CircleNode {
     let node = SKShapeNode()
     private var radius = -1.0
     private var shape = Shape.whole
+    private var tinted: SKColor?
 
     init(_ color: SKColor, width: Double, z: Double) {
         node.strokeColor = color
@@ -228,6 +229,13 @@ final class CircleNode {
     }
 
     func hide() { if !node.isHidden { node.isHidden = true } }
+
+    /// Its colour from now on (one that is kept, not made for this).
+    func tint(_ color: SKColor) {
+        guard color !== tinted else { return }
+        tinted = color
+        node.strokeColor = color
+    }
 
     /// (a part is redrawn when it has changed by enough to see)
     private static func same(_ a: Shape, _ b: Shape) -> Bool {
