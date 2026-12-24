@@ -254,6 +254,19 @@ flow of 1400) gives Tide one **builder**, a `Load` of its own with no slot. `End
 - **The end.** When every other ring is closed, Tide's own begins; when that closes, `CyclerState.finished` is the step. Then
   nothing can be launched, and a step only flies what is flying (gates still push it; it can be lost). It still saves and loads.
 
+How it looks and is played (0029):
+
+- **The hand.** The builder is a chip on Tide's pill (which is longer with it: six buttons), there while there is a planet left for
+  it, dim while it is away. Flung, it is in hand like a seed until it is let go of. A chosen builder isn't saved: the format has only
+  a seed there, and after a relaunch a probe is next.
+- **Its road** ends on the planet as it will be then, in two rings of the panel's colour with the first arc through it: not a crash.
+- **Arrival.** `.convert` tells the picture where the builder was; the planet folds open for 1.5 s, and the camera looks at it if
+  nothing else is in hand, no finger is down and the player hasn't moved the view (`CyclerFraming.behold`).
+- **Rings** are one sprite each with a shader (`CyclerRingsView`): the band is worked out in every pixel from the track's radius, how far it reaches and a
+  rotation. So it is sharp at any zoom, and nothing is made or laid out as it grows, turns or is zoomed. `CyclerRingLight` is how they look
+  from frame to frame: what is drawn follows what is built by about a second, so bursts of ore lay tile steadily.
+- **In Debug.** `-SBStage 6`, `-SBRings "1,0.4"`, `-SBArrive Dune` and `-SBAimAt Dune`, `-SBOpen a.sav`: see `CyclerDemo`.
+
 ## Not in scope
 
 The outer system (cycler-evolution.md part 3) is not built on the web. The numbers marked "not
