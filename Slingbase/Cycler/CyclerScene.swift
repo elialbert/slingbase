@@ -150,7 +150,10 @@ final class CyclerScene: SKScene, CyclerHands {
     override func didChangeSize(_ oldSize: CGSize) {
         super.didChangeSize(oldSize)
         // (SpriteKit also calls this from `init`, before there is anything to lay out)
-        if size != oldSize, fingers.hands != nil { layout() }
+        guard size != oldSize, fingers.hands != nil else { return }
+        // Where a finger came down is a place on the old screen: it does nothing on this one.
+        interrupt()
+        layout()
     }
 
     private func project() {
