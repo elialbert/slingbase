@@ -82,6 +82,10 @@ final class CyclerProbes {
             guard let place = f.game.place(probe.id), let body = f.game.session.world.body(probe.id) else { continue }
             let at = f.view.screen(place)
             guard f.shows(at, margin: 80) else { continue }
+            if let seed = probe.seed {
+                drawSeed(probe, seed, at, f.spot.light(on: probe.id), f.time, glows, marks)
+                continue
+            }
             let big = probe.heavy ? 1.45 : 1, load = probe.cargo / probe.hold(c), lit = f.spot.light(on: probe.id)
             drawThreads(probe, place, at, lit, rocks, f, glows, lines)
             glows.glow(.accent(of: probe), at, 13 * big, 0.55 * lit)
@@ -94,6 +98,15 @@ final class CyclerProbes {
             // Nose to where it is going.
             marks.mark(.dart(probe), at, angle: atan2(body.velocity.y, body.velocity.x), lit)
         }
+    }
+
+    /// A seed: a folded diamond, turning slowly, with a slow pulse. It takes nothing on the way.
+    private func drawSeed(_ probe: Probe, _ kind: SeedKind, _ at: Vec2, _ lit: Double, _ time: Double, _ glows: GlowPool, _ marks: MarkPool) {
+        let n = Double(probe.id.rawValue), spin = time * 0.9 + n, size = (8.5 + 0.8 * sin(time * 3 + n)) / CyclerTextures.diamondRadius
+        glows.glow(.accent(of: probe), at, 20, (0.6 + 0.15 * sin(time * 3 + n)) * lit)
+        glows.glow(.white, at, 7, 0.9 * lit)
+        marks.mark(.seed(kind), at, angle: -spin, size: size, lit)
+        marks.mark(.diamond, at, angle: spin, size: size * 0.45, color: threadColors[Glow.accent(of: probe).rawValue], lit)
     }
 
     /// A tapering ribbon, brightest at its head and where the probe was fast.
@@ -122,7 +135,7 @@ final class CyclerProbes {
         pool.end()
     }
 
-    /// Threads of light from a probe to every rock and mote it is skimming, and to Tide while it hands over.
+    /// Threads of light from a probe to every rock and mote it is skimming, and to Tide or a relay while it hands over.
     private func drawThreads(_ probe: Probe, _ place: Vec2, _ at: Vec2, _ lit: Double, _ rocks: [Vec2], _ f: CyclerFrame, _ glows: GlowPool, _ lines: LinePool) {
         let s = f.game.state, c = s.config, dt = Cycler.engine.dt
         guard probe.seed == nil else { return }
@@ -144,9 +157,19 @@ final class CyclerProbes {
             }
         }
         // Handing over: a thicker gold thread, running the other way.
+        guard probe.cargo > 0 else { return }
         let tide = Cycler.planets[0].position(atStep: f.now)
-        if probe.cargo > 0, (tide - place).length < s.aura, (f.now - Double(probe.born)) * dt > Cycler.launchGrace {
-            thread(from: at, to: f.view.screen(tide), .gold, lit, phase: Double(probe.id.rawValue), weight: 1.8, f.time, glows, lines)
+        var haven: Vec2?
+        if (tide - place).length < s.aura {
+            if (f.now - Double(probe.born)) * dt > Cycler.launchGrace { haven = tide }
+        } else {
+            for station in s.stations where station.kind == .relay {
+                let relay = station.orbit.position(atStep: f.now, dt: dt)
+                if (relay - place).length < c.relayRadius { haven = relay }
+            }
+        }
+        if let haven {
+            thread(from: at, to: f.view.screen(haven), .gold, lit, phase: Double(probe.id.rawValue), weight: 1.8, f.time, glows, lines)
         }
     }
 

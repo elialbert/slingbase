@@ -33,10 +33,10 @@ final class CyclerReticle {
     var isShowing: Bool { !node.isHidden }
 
     func draw(_ f: CyclerFrame) {
-        let game = f.game, aimed = game.aim?.probe, picked = game.picked
+        let game = f.game, aimed = game.aim?.probe, picked = game.picked.flatMap { $0.probe == nil ? nil : $0 }
         // It fades as the pick is about to lapse.
         let fade = aimed != nil ? 1 : picked.map { max(0, min(1, ($0.until - f.time) / 1.2)) } ?? 0
-        guard fade > 0.004, let id = aimed ?? picked?.id, let probe = game.state.probe(id), let place = game.place(id),
+        guard fade > 0.004, let id = aimed ?? picked?.probe, let probe = game.state.probe(id), let place = game.place(id),
               let body = game.session.world.body(id) else {
             if !node.isHidden { node.isHidden = true }
             return
@@ -46,11 +46,11 @@ final class CyclerReticle {
         let at = f.view.screen(place), config = game.state.config, hue = hues[Glow.accent(of: probe).rawValue], R = Self.radius
         rings.begin()
         // Just picked: a ring from outside the thumb closes onto it.
-        if let picked, picked.id == id, f.time - picked.since < 0.4 {
+        if let picked, picked.probe == id, f.time - picked.since < 0.4 {
             let left = 1 - (f.time - picked.since) / 0.4
             rings.ring(at, R + (66 - R) * left * left * left, width: 2.5, hue, 0.95 * left)
         }
-        rings.ring(at, max(R + 6, probe.reach(config) * f.view.scale), width: 1, hue, 0.16)
+        rings.ring(at, max(R + 6, probe.seed == nil ? probe.reach(config) * f.view.scale : 0), width: 1, hue, 0.16)
         rings.ring(at, Self.gauge, width: 2.4, .white, 0.14)
         rings.end()
         arcs.tint(hue)

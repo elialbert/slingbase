@@ -96,7 +96,7 @@ public enum Cycler {
     public static let heavyReach = 1.5
     /// One slot in this many can fly a heavy probe, from `heavyStage` on.
     static let heavyShare = 4
-    static let heavyStage = 3
+    public static let heavyStage = 3
 
     // MARK: Slingshots
 

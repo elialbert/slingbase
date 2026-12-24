@@ -4,7 +4,7 @@ import SpriteKit
 import UIKit
 
 /// What VoiceOver finds in cycler: the pill's buttons while it is up, each
-/// probe, Tide, and the scene behind them. (Of two under a finger, the first
+/// probe and station, Tide, and the scene behind them. (Of two under a finger, the first
 /// in the list is found.) The list is made again only when what is in it changes,
 /// and an element stays the same one for as long as its probe is there.
 @MainActor
@@ -12,24 +12,30 @@ final class CyclerVoice {
     private weak var scene: CyclerScene?
     private weak var view: SKView?
     private let tide: LiveElement, whole: LiveElement
-    private let buttons: [LiveElement]
+    /// Every button there has been on the pill,
+    private var buttons: [CyclerPill.Button: LiveElement] = [:]
+    /// and those on it now, for `picked`.
+    private var listed: [CyclerPill.Button] = []
     private var probes: [(id: BodyID, element: LiveElement)] = []
-    private var isPicked = false, isListed = false
+    private var stations: [(id: StationID, element: LiveElement)] = []
+    private var picked: CyclerThing?, isListed = false
 
     init(_ scene: CyclerScene, in view: SKView) {
         self.scene = scene
         self.view = view
         tide = LiveElement(in: view)
         whole = LiveElement(in: view)
-        buttons = CyclerPill.Button.allCases.map { _ in LiveElement(in: view) }
 
         tide.accessibilityLabel = "Tide"
-        tide.accessibilityHint = "Home. Double-tap and hold, then pull back and let go to fling a probe the other way."
-        tide.accessibilityTraits = .button
+        tide.accessibilityHint = "Home. Picks it, to see and choose what it flings. Then double-tap and hold, pull back and let go to fling that the other way."
+        tide.traits = { [weak scene] in scene?.game.picked?.thing == .tide ? [.button, .selected] : .button }
         tide.value = { [weak scene] in
-            guard let state = scene?.game.state else { return nil }
-            return "\(state.slotsReady) of \(state.slots) probes ready"
+            guard let game = scene?.game else { return nil }
+            let ready = "\(game.state.slotsReady) of \(game.state.slots) probes ready"
+            // (as on screen: a number only while its pill is up)
+            return game.picked?.thing == .tide ? ready + ", taking in \(Int(game.state.flow.rate.rounded())) a minute" : ready
         }
+        tide.activate = { [weak scene] in scene?.game.pick(.tide) }
         tide.frame = { [weak self] in self?.box(round: self?.scene?.screenPoint(of: Cycler.tide), CyclerTouch.on * 0.7) ?? .null }
 
         whole.accessibilityLabel = "Cycler"
@@ -40,65 +46,132 @@ final class CyclerVoice {
             return n == 0 ? "No probes flying" : n == 1 ? "1 probe flying" : "\(n) probes flying"
         }
         whole.frame = { [weak view] in view?.bounds ?? .null }
-
-        for (button, element) in zip(CyclerPill.Button.allCases, buttons) {
-            element.accessibilityTraits = .button
-            element.frame = { [weak self] in self?.box(round: self?.scene?.pill.place(of: button), 26) ?? .null }
-            switch button {
-            case .letGo:
-                element.accessibilityLabel = "Let go"
-                element.accessibilityHint = "Stops steering the probe. It flies on."
-                element.activate = { [weak scene] in scene?.game.unpick() }
-            case .retire:
-                element.accessibilityLabel = "Retire"
-                element.accessibilityHint = "Gives the probe up for good, so that Tide can fling another. By touch, hold the button."
-                element.activate = { [weak scene] in
-                    guard let game = scene?.game, let id = game.picked?.id else { return }
-                    game.retire(id)
-                }
-            }
-        }
     }
 
-    /// VoiceOver is on the probe in hand or its pill: the pick doesn't lapse under it.
+    /// VoiceOver is on what is in hand or its pill: the pick doesn't lapse under it.
     var isOnPick: Bool {
-        guard isPicked, UIAccessibility.isVoiceOverRunning else { return false }
-        return buttons.contains { $0.accessibilityElementIsFocused() }
-            || probes.contains { $0.id == scene?.game.picked?.id && $0.element.accessibilityElementIsFocused() }
+        guard let picked, UIAccessibility.isVoiceOverRunning else { return false }
+        func isOn(_ element: LiveElement) -> Bool { element.accessibilityElementIsFocused() }
+        return listed.contains { buttons[$0].map(isOn) == true } || probes.contains { .probe($0.id) == picked && isOn($0.element) }
+            || stations.contains { .station($0.id) == picked && isOn($0.element) } || (picked == .tide && isOn(tide))
     }
 
     /// Called every frame.
     func update() {
         guard let scene, let view else { return }
-        let flying = scene.game.state.probes, picked = scene.game.picked != nil
-        guard !isListed || picked != isPicked || !flying.elementsEqual(probes, by: { $0.id == $1.id }) else { return }
+        let state = scene.game.state, thing = scene.game.picked?.thing, now = thing.map { CyclerPill.buttons(for: $0, in: state) } ?? []
+        guard !isListed || thing != picked || now != listed || !state.probes.elementsEqual(probes, by: { $0.id == $1.id })
+            || !state.stations.elementsEqual(stations, by: { $0.id == $1.id }) else { return }
         isListed = true
-        isPicked = picked
-        probes = flying.map { probe in (probe.id, probes.first { $0.id == probe.id }?.element ?? element(for: probe, in: view)) }
+        picked = thing
+        listed = now
+        probes = state.probes.map { probe in (probe.id, probes.first { $0.id == probe.id }?.element ?? element(for: probe, in: view)) }
+        stations = state.stations.map { station in
+            // (a slot can be another station's later)
+            let old = stations.first { $0.id == station.id }?.element, name = Self.name(station, among: state.stations)
+            return (station.id, old?.accessibilityLabel == name ? old! : element(for: station, name, in: view))
+        }
         // On the scene and not only the view: SpriteKit asks the scene, and left
         // to itself offers every sprite of every pool.
-        let elements = (picked ? buttons : []) + probes.map(\.element) + [tide, whole]
+        let elements = now.map { button(for: $0, in: view) } + probes.map(\.element) + stations.map(\.element) + [tide, whole]
         scene.accessibilityElements = elements
         view.accessibilityElements = elements
         UIAccessibility.post(notification: .layoutChanged, argument: nil)
     }
 
+    /// The element of one of the pill's buttons, saying what it does to what is in hand.
+    private func button(for button: CyclerPill.Button, in view: SKView) -> LiveElement {
+        let element = buttons[button] ?? LiveElement(in: view)
+        buttons[button] = element
+        // (what is held by touch acts at once here)
+        element.activate = { [weak scene] in scene?.act(button) }
+        element.frame = { [weak self] in self?.box(round: self?.scene?.pill.place(of: button), 24) ?? .null }
+        element.accessibilityTraits = .button
+        let isSeed = listed.contains(.unfold)
+        switch button {
+        case .letGo:
+            element.accessibilityLabel = "Let go"
+            element.accessibilityHint = picked?.probe == nil ? "Puts this away." : "Stops steering the \(isSeed ? "seed" : "probe"). It flies on."
+        case .retire:
+            element.accessibilityLabel = isSeed ? "Call home" : "Retire"
+            element.accessibilityHint = (isSeed ? "Calls the seed back to Tide, to be flung again." : "Gives the probe up for good, so that Tide can fling another.")
+                + " By touch, hold the button."
+        case .unfold:
+            element.accessibilityLabel = "Unfold"
+            element.accessibilityHint = "Hold to unfold the seed into a station"
+            element.value = { [weak scene] in
+                guard let game = scene?.game, let id = game.picked?.probe else { return nil }
+                guard let track = game.track(for: id) else { return "Can't settle here" }
+                guard let snap = track.snap, let planet = Cycler.planets.first(where: { $0.id == snap.planet }) else { return "Can settle here" }
+                return "Settles \(snap.side == .ahead ? "ahead of" : "behind") \(planet.name)"
+            }
+        case .foldUp:
+            element.accessibilityLabel = "Fold up"
+            element.accessibilityHint = "Hold to fold the station up. Its seed comes back to Tide."
+        case .dart:
+            element.accessibilityLabel = "Probe"
+            element.accessibilityHint = "Tide flings a probe next. Again, when a heavy one is due: heavy or light."
+            element.value = { [weak scene] in
+                guard let game = scene?.game else { return nil }
+                return (game.load == .heavy ? "Heavy, " : "Light, ") + "\(max(0, game.probesReady)) ready"
+            }
+            element.traits = { [weak scene] in scene?.game.chosen == nil ? [.button, .selected] : .button }
+        case let .seed(kind):
+            element.accessibilityLabel = kind == .gate ? "Gate seed" : "Relay seed"
+            element.accessibilityHint = kind == .gate ? "Tide flings it next. Unfolded, it is a gate that pushes whatever goes through it."
+                : "Tide flings it next. Unfolded, it is a station that takes ore and recharges probes, far from home."
+            element.value = { [weak scene] in scene.map { "\(max(0, $0.game.seedsReady(kind))) at home" } }
+            element.traits = { [weak scene] in scene?.game.chosen == kind ? [.button, .selected] : .button }
+        }
+        return element
+    }
+
+    private static func name(_ station: Station, among all: [Station]) -> String {
+        let alike = all.filter { $0.kind == station.kind }, name = station.kind == .gate ? "Sling gate" : "Relay station"
+        guard alike.count > 1, let k = alike.firstIndex(where: { $0.id == station.id }) else { return name }
+        return "\(name) \(k + 1)"
+    }
+
+    private func element(for station: Station, _ name: String, in view: SKView) -> LiveElement {
+        let id = station.id, element = LiveElement(in: view)
+        element.accessibilityLabel = name
+        element.accessibilityHint = station.kind == .gate ? "Picks it. Then double-tap and hold, and pull back, to turn it to push the other way."
+            : "Picks it. Probes that pass it hand over their ore and recharge."
+        element.traits = { [weak scene] in scene?.game.picked?.thing == .station(id) ? [.button, .selected] : .button }
+        element.value = { [weak scene] in scene?.game.state.station(id).map(Self.describe) }
+        element.frame = { [weak self] in self?.box(round: self?.scene?.screenPoint(of: id), 24) ?? .null }
+        element.activate = { [weak scene] in scene?.game.pick(.station(id)) }
+        return element
+    }
+
+    static func describe(_ station: Station) -> String {
+        guard station.kind == .gate else { return "\(Int(station.relayed.rounded())) sent home" }
+        // (counterclockwise from ahead; most orbits go that way round, so left is in)
+        let quarter = Int((station.turn / (.pi / 2)).rounded()), inward = station.orbit.meanMotion < 0 ? "out" : "in", outward = station.orbit.meanMotion < 0 ? "in" : "out"
+        return "Pushes " + ["ahead", inward, "back", outward][((quarter % 4) + 4) % 4]
+    }
+
     private func element(for probe: Probe, in view: SKView) -> LiveElement {
         let id = probe.id, element = LiveElement(in: view)
-        element.accessibilityLabel = (probe.heavy ? "Heavy probe " : "Probe ") + String(id.rawValue - Cycler.firstProbe + 1)
+        element.accessibilityLabel = switch probe.seed {
+        case .gate: "Gate seed in flight"
+        case .relay: "Relay seed in flight"
+        case nil: (probe.heavy ? "Heavy probe " : "Probe ") + String(id.rawValue - Cycler.firstProbe + 1)
+        }
         element.accessibilityHint = "Picks it. Then double-tap and hold, and pull back, to bend its orbit the other way."
-        element.traits = { [weak scene] in scene?.game.picked?.id == id ? [.button, .selected] : .button }
+        element.traits = { [weak scene] in scene?.game.picked?.probe == id ? [.button, .selected] : .button }
         element.value = { [weak scene] in
             guard let state = scene?.game.state, let probe = state.probe(id) else { return nil }
             return Self.describe(probe, state.config)
         }
         element.frame = { [weak self] in self?.box(round: self?.scene?.screenPoint(of: id), 24) ?? .null }
-        element.activate = { [weak scene] in scene?.game.pick(id) }
+        element.activate = { [weak scene] in scene?.game.pick(.probe(id)) }
         return element
     }
 
     static func describe(_ probe: Probe, _ config: CyclerConfig) -> String {
         func percent(_ part: Double) -> String { "\(Int((100 * max(0, min(1, part))).rounded())) percent" }
+        guard probe.seed == nil else { return "fuel \(percent(probe.fuel / probe.tank(config)))" }
         var words = ["hold \(percent(probe.cargo / probe.hold(config)))", "fuel \(percent(probe.fuel / probe.tank(config)))",
                      "\(Int(probe.brought.rounded())) brought home"]
         if probe.isAttuned(config) { words.append("attuned") }

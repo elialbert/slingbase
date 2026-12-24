@@ -48,8 +48,8 @@ final class WakeLog {
     }
 }
 
-/// A game of cycler as the app runs it: the session, its clock, the launch or
-/// nudge being aimed, the probe in hand, and the roads worked out ahead. No drawing and no SpriteKit;
+/// A game of cycler as the app runs it: the session, its clock, what is being
+/// aimed, what is in hand, what Tide flings next, and the roads worked out ahead. No drawing and no SpriteKit;
 /// `CyclerScene` hands it frames and fingers, and draws what it holds.
 ///
 /// It touches the session in two ways only: whole steps, and logged actions.
@@ -60,10 +60,15 @@ final class CyclerGame {
     /// Real seconds played (a gap counts as one short frame).
     private(set) var time = 0.0
 
-    /// The finger pulling back from Tide or on a probe, if one is.
+    /// The finger pulling back from Tide, on a probe or on a gate, if one is.
     private(set) var aim: CyclerAim?
-    /// The probe in hand. It is always there: one that is lost is let go of.
+    /// What is in hand. It is always there: a probe that is lost is let go of.
     private(set) var picked: CyclerPick?
+    /// The seed chosen to be flung next, until it is or another choice is made. Nil: a probe.
+    /// Only the player chooses.
+    private(set) var chosen: SeedKind?
+    /// A light probe is wanted where a heavy one is due.
+    private(set) var prefersLight = false
     /// The road of the probe in hand, or for a while, until `until`, of one last thrown.
     private(set) var look: (road: CyclerRoad, until: Double)?
     /// How long that is, s: straight from the aim, or worked out after it left.
@@ -113,6 +118,16 @@ final class CyclerGame {
         return Interpolation.lerp(old.place, body.position, clock.part)
     }
 
+    func place(_ id: StationID) -> Vec2? { state.station(id)?.orbit.position(atStep: now, dt: dt) }
+
+    private func isThere(_ thing: CyclerThing) -> Bool {
+        switch thing {
+        case .tide: true
+        case let .probe(id): session.world.body(id) != nil && state.probe(id) != nil
+        case let .station(id): state.station(id) != nil
+        }
+    }
+
     func wake(of id: BodyID) -> WakeLog? { wakes.first { $0.owner == id } }
 
     // MARK: Frames
@@ -124,11 +139,12 @@ final class CyclerGame {
     func frame(seconds: Double) -> Double {
         let real = seconds.isFinite ? min(max(seconds, 0), SimClock.maxFrameSeconds) : 0
         time += real
-        // A pick doesn't outstay its use; a hand on something keeps it.
-        if aim != nil { keepPick() } else if let picked, time > picked.until { unpick() }
+        // A pick doesn't outstay its use; a hand on something keeps it, and a seed stays until it is let go of.
+        if aim != nil || isSeedInHand { keepPick() } else if let picked, time > picked.until { unpick() }
         let ran = clock.advance(seconds: real, toward: rate, dt: dt)
         for _ in 0..<ran.steps { stepOnce() }
         for event in session.takeEvents() { heard(event) }
+        checkChoice()
         lookAhead()
         return ran.gameSeconds
     }
@@ -139,7 +155,7 @@ final class CyclerGame {
         return switch aim?.target {
         case nil: config.speed
         case .tide: config.aimTimeScale
-        case .probe: config.nudgeTimeScale
+        case .probe, .station: config.nudgeTimeScale
         }
     }
 
@@ -168,34 +184,58 @@ final class CyclerGame {
 
     private func heard(_ event: CyclerEvent) {
         switch event {
-        case let .launch(id, _) where id == lookFor:
-            lookFor = nil
-            askForLook(at: id)
-        case let .lost(id, _, _, _), let .deploy(id, _, _, _, _):
-            // There is nothing left to pull on.
-            if aim?.probe == id { cancelPull() }
-            if picked?.id == id { unpick() }
+        case let .launch(id, load):
+            if id == lookFor {
+                lookFor = nil
+                askForLook(at: id)
+            }
+            // A seed is in hand from the moment it leaves: its pill is how it is unfolded.
+            if case .seed = load, aim == nil { pick(.probe(id)) }
+        case let .lost(id, _, _, _):
+            drop(.probe(id))
+        case let .deploy(id, station, seed, _, _):
+            // The station is in hand next: a gate wants turning, and either may want folding up again.
+            let isNext = picked == nil || picked?.probe == id
+            drop(.probe(id))
+            if isNext, aim == nil { pick(.station(station)) }
+            if seed == .gate { gatesChanged() }
+        case let .reclaim(station, seed, _):
+            drop(.station(station))
+            if seed == .gate { gatesChanged() }
         default: break
         }
         onEvent?(event)
     }
 
+    /// It is gone: there is nothing left to pull on.
+    private func drop(_ thing: CyclerThing) {
+        if aim?.target == thing { cancelPull() }
+        if picked?.thing == thing { unpick() }
+    }
+
+    /// A gate has come, gone or been turned: roads worked out before that may not be what will be flown.
+    private func gatesChanged() {
+        look = nil
+        lookRunner.cancel()
+        if let id = picked?.probe { askForLook(at: id) }
+    }
+
     // MARK: Picking
 
-    /// From now on a pull anywhere is for this one, and its road stays up.
-    func pick(_ id: BodyID) {
-        guard session.world.body(id) != nil, state.probe(id) != nil else { return }
-        picked = CyclerPick(id: id, since: time, until: time + CyclerTouch.pickSeconds)
-        if look?.road.probe != id { look = nil }
+    /// From now on a pull anywhere is for this one, and if it is a probe its road stays up.
+    func pick(_ thing: CyclerThing, for seconds: Double = CyclerTouch.pickSeconds) {
+        guard isThere(thing) else { return }
+        picked = CyclerPick(thing: thing, since: time, until: time + seconds)
+        if look?.road.probe != thing.probe { look = nil }
         lookFor = nil
         lookRunner.cancel()
-        askForLook(at: id)
+        if let id = thing.probe { askForLook(at: id) }
     }
 
     func unpick() {
-        guard let id = picked?.id else { return }
-        picked = nil
-        if look?.road.probe == id { look?.until = time + Self.letGoLookSeconds }
+        guard let picked else { return }
+        self.picked = nil
+        if let id = picked.probe, look?.road.probe == id { look?.until = time + Self.letGoLookSeconds }
         lookFor = nil
         lookRunner.cancel()
     }
@@ -207,9 +247,9 @@ final class CyclerGame {
     }
 
     /// A finger turned out to mean something else: what was picked before it came is picked again.
-    func restorePick(_ id: BodyID?) {
-        guard id != picked?.id else { return }
-        if let id, state.probe(id) != nil { pick(id) } else { unpick() }
+    func restorePick(_ thing: CyclerThing?) {
+        guard thing != picked?.thing else { return }
+        if let thing, isThere(thing) { pick(thing) } else { unpick() }
     }
 
     /// Lets it go for good; its slot lights again after a while.
@@ -221,6 +261,117 @@ final class CyclerGame {
             guard let self, session.world.body(id) != nil else { return }
             look = (road, time + Self.lateLookSeconds)
         }
+    }
+
+    // MARK: Building
+
+    /// The probe in hand is a seed.
+    var isSeedInHand: Bool { picked?.probe.flatMap(state.probe)?.seed != nil }
+
+    /// The track a seed in flight would settle on if it were unfolded now, and
+    /// the L-point that would take it. Nil where it can't settle.
+    func track(for id: BodyID) -> (orbit: Orbit, snap: LagrangePoint?)? {
+        guard state.probe(id)?.seed != nil, let body = session.world.body(id), body.crash == nil else { return nil }
+        return deployOrbit(position: body.position, velocity: body.velocity, atStep: session.step, config: state.config, dt: dt)
+    }
+
+    /// Unfolds a seed where it is. False, and nothing is done, where it can't settle.
+    func unfold(_ id: BodyID) -> Bool {
+        guard track(for: id) != nil else { return false }
+        return (try? session.commit(.deploy(id))) != nil
+    }
+
+    /// Folds a station up; its seed comes home.
+    func foldUp(_ id: StationID) { try? session.commit(.reclaim(id)) }
+
+    /// A finger at `point` that will turn a gate; `onIt`: it came down on it.
+    func beginTurn(of id: StationID, at point: Vec2, onIt: Bool) {
+        guard state.station(id)?.kind == .gate else { return }
+        aims += 1
+        aim = CyclerAim(serial: aims, target: .station(id), isOnTarget: onIt, start: point, finger: point)
+    }
+
+    /// Only which way matters, as the gate itself is going: it leans to ahead, out, back and in.
+    private func turn(_ a: inout CyclerAim, _ id: StationID) {
+        a.power = Pull.strength(a.pull.length, full: CyclerTouch.fullTurn, power: 1)
+        guard a.power > 0, let gate = state.station(id) else {
+            a.turn = nil
+            a.locked = false
+            return
+        }
+        let way = state.config.slingshotDrag ? -1.0 : 1.0, ahead = gate.orbit.heading(atStep: Double(session.step), dt: dt)
+        let d = Pull.detent(atan2(a.pull.y * way, a.pull.x * way), ahead: ahead, ways: 4, degrees: CyclerTouch.turnDetentDegrees)
+        a.locked = d.locked
+        a.turn = (d.angle - ahead).remainder(dividingBy: 2 * .pi)
+    }
+
+    /// Lets go of a gate being turned.
+    private func endTurn(_ a: CyclerAim, _ id: StationID) -> CyclerAction? {
+        guard let turn = a.turn, state.station(id) != nil else { return nil }
+        let action = CyclerAction.aimGate(id, turn: turn)
+        guard (try? session.commit(action)) != nil else { return nil }
+        gatesChanged()
+        if picked?.thing == a.target { picked?.until = time + CyclerTouch.afterNudge }
+        return action
+    }
+
+    // MARK: What Tide flings
+
+    /// Launches let go of that haven't left yet, of the kind asked about. (One
+    /// that doesn't say what it flings may be a heavy probe.)
+    private func leaving(_ isOne: (Load) -> Bool) -> Int {
+        var n = 0
+        for entry in session.log.reversed() {
+            guard entry.step >= session.step else { break }
+            if case let .launch(launch) = entry.action, isOne(launch.load ?? .heavy) { n += 1 }
+        }
+        return n
+    }
+
+    /// How many probes are at Tide, less those already on their way out.
+    var probesReady: Int { state.slotsReady - leaving { if case .seed = $0 { false } else { true } } }
+    /// And how many seeds of a kind.
+    func seedsReady(_ kind: SeedKind) -> Int { state.seedsReady(kind) - leaving { $0 == .seed(kind) } }
+    /// Can the next probe be a heavy one? (One on its way out may have been the one that was due.)
+    var isHeavyDue: Bool { state.nextIsHeavy && leaving { $0 == .heavy } == 0 }
+
+    /// What Tide flings next: the seed that was chosen, else a heavy probe when one is due and wanted, else a light one.
+    var load: Load {
+        if let chosen { return .seed(chosen) }
+        return isHeavyDue && !prefersLight ? .heavy : .light
+    }
+
+    private func has(_ load: Load) -> Bool {
+        switch load {
+        case .light: probesReady > 0
+        case .heavy: probesReady > 0 && isHeavyDue
+        case let .seed(kind): seedsReady(kind) > 0
+        }
+    }
+
+    /// Whether Tide has it for a finger to throw.
+    var canLaunch: Bool { has(load) }
+
+    /// A tap on one of Tide's chips: a seed (tapped again: a probe after all),
+    /// or nil for the dart (tapped again: heavy or light). False, and nothing
+    /// changes, if there is none at home.
+    func choose(_ kind: SeedKind?) -> Bool {
+        if let kind {
+            guard chosen == kind || seedsReady(kind) > 0 else { return false }
+            chosen = chosen == kind ? nil : kind
+        } else if chosen != nil {
+            chosen = nil
+        } else if state.nextIsHeavy {
+            prefersLight.toggle()
+        }
+        if picked?.thing == .tide { picked?.until = time + CyclerTouch.pickSeconds }
+        return true
+    }
+
+    /// What Tide flings next is something it has.
+    private func checkChoice() {
+        if prefersLight, !state.nextIsHeavy { prefersLight = false }
+        if let chosen, aim == nil, seedsReady(chosen) <= 0 { self.chosen = nil }
     }
 
     // MARK: Nudging
@@ -248,16 +399,6 @@ final class CyclerGame {
 
     // MARK: Launching
 
-    /// Launches let go of that haven't left yet: each has a slot already.
-    private var leaving: Int {
-        var n = 0
-        for entry in session.log.reversed() {
-            guard entry.step >= session.step else { break }
-            if case .launch = entry.action { n += 1 }
-        }
-        return n
-    }
-
     /// Which probe a launch asked for now, to leave at `step`, will be. They are
     /// numbered as they leave, not as they were asked for: one waiting for a
     /// later step comes after it.
@@ -270,28 +411,22 @@ final class CyclerGame {
         return BodyID(n)
     }
 
-    /// Whether Tide has a probe for a finger to throw.
-    var canLaunch: Bool { state.slotsReady > leaving }
-
-    /// What it would be. A heavy one already on its way out may have been the
-    /// one that was due, so behind it goes a light one: that is never refused.
-    private var load: Load { leaving == 0 ? state.defaultLoad : .light }
-
-    /// A finger on Tide, at `point`. False, and nothing happens, with no slot ready.
-    func beginPull(at point: Vec2) -> Bool {
-        guard canLaunch else { return false }
+    /// A finger at `point` that will launch what Tide flings next; `onIt`: it came down on Tide.
+    /// Nothing happens if Tide hasn't got it.
+    func beginPull(at point: Vec2, onIt: Bool) {
+        guard canLaunch else { return }
         aims += 1
-        aim = CyclerAim(serial: aims, target: .tide, isOnTarget: true, start: point, finger: point)
-        return true
+        aim = CyclerAim(serial: aims, target: .tide, isOnTarget: onIt, start: point, finger: point)
     }
 
     // MARK: The pull
 
     /// What the finger pulls moves this way, and this much of a push is all there is.
-    private func handle(_ target: CyclerAim.Target) -> (velocity: Vec2, most: Double)? {
+    private func handle(_ target: CyclerThing) -> (velocity: Vec2, most: Double)? {
         switch target {
         case .tide: session.world.body(Cycler.tide).map { ($0.velocity, state.config.maxLaunchDv) }
         case let .probe(id): session.world.body(id).map { ($0.velocity, mostNudge(id)) }
+        case .station: nil
         }
     }
 
@@ -299,6 +434,7 @@ final class CyclerGame {
         guard var a = aim else { return }
         defer { aim = a }
         a.finger = point
+        if let id = a.station { return turn(&a, id) }
         a.power = Pull.strength(a.pull.length, full: a.target == .tide ? CyclerTouch.fullPull : CyclerTouch.fullNudge)
         guard a.power > 0, let (velocity, most) = handle(a.target), most >= Self.leastPush else {
             a.want = nil
@@ -330,15 +466,17 @@ final class CyclerGame {
                                          step: step, id: probeID(leavingAt: step)))
         case let .probe(id):
             return .nudge(Nudge(probe: id, deltaV: want.direction * want.dv, startStep: step))
+        case .station: return nil
         }
     }
 
-    /// Lets go: throws or pushes, unless the finger is back where the pull
+    /// Lets go: throws, pushes or turns, unless the finger is back where the pull
     /// began. Gives what was done.
     @discardableResult
     func endPull() -> CyclerAction? {
         guard let a = aim else { return nil }
         cancelPull()
+        if let id = a.station { return endTurn(a, id) }
         // What was on screen is what flies, to the bit, as long as its moment hasn't passed.
         guard var doing = plan(a, forStep: session.step) else { return nil }
         var road: CyclerRoad?
@@ -349,7 +487,7 @@ final class CyclerGame {
         let action: CyclerAction, step: Int, id: BodyID
         switch doing {
         case let .launch(p):
-            guard canLaunch else { return nil }
+            guard has(p.launch.load ?? load) else { return nil }
             (action, step, id) = (.launch(p.launch), p.step, p.id)
         case let .nudge(n):
             // (its fuel is set aside at once: it says itself when it burns)
@@ -358,6 +496,8 @@ final class CyclerGame {
         case .probe: return nil
         }
         guard (try? session.commit(action, atStep: step)) != nil else { return nil }
+        // A seed is flung once: the next thing from Tide is a probe again.
+        if case let .launch(launch) = action, case .seed = launch.load { chosen = nil }
         // A road asked for before this doesn't have it in it.
         lookRunner.cancel()
         lookFor = nil
@@ -369,7 +509,7 @@ final class CyclerGame {
             if a.target == .tide { lookFor = id } else { askForLook(at: id) }
         }
         // Done with it, unless another push follows soon.
-        if a.probe != nil, picked?.id == a.probe { picked?.until = time + CyclerTouch.afterNudge }
+        if picked?.thing == a.target { picked?.until = time + CyclerTouch.afterNudge }
         return action
     }
 
@@ -386,11 +526,11 @@ final class CyclerGame {
     private func lookAhead() {
         if let look {
             let id = look.road.probe, gone = id < state.nextID && session.world.body(id) == nil
-            if (time > look.until && id != picked?.id) || gone { self.look = nil }
+            if (time > look.until && id != picked?.probe) || gone { self.look = nil }
         }
-        if let picked, aim?.want == nil {
-            let wait = look?.road.probe == picked.id ? Self.lookEvery : Self.lookAgain
-            if Double(session.step - lookAsked) * dt > wait { askForLook(at: picked.id) }
+        if let id = picked?.probe, aim?.want == nil {
+            let wait = look?.road.probe == id ? Self.lookEvery : Self.lookAgain
+            if Double(session.step - lookAsked) * dt > wait { askForLook(at: id) }
         }
         guard let a = aim else { return }
         guard a.want != nil else {

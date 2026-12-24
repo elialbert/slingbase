@@ -27,8 +27,14 @@ enum CyclerTouch {
     /// A pick lasts this long with nothing done with it, and this long after a nudge, real s.
     static let pickSeconds = 12.0
     static let afterNudge = 4.0
-    /// The retire button has to be held this long, s.
-    static let retireHold = 0.55
+    /// The retire and fold-up buttons have to be held this long, s; unfold a
+    /// little less (it is what the seed is for).
+    static let retireHold = 0.55, unfoldHold = 0.4
+    /// Turning a gate: a pull this long is all the way, and the four ways it
+    /// leans to (ahead, out, back, in) are this wide either side.
+    static let fullTurn = 44.0, turnDetentDegrees = 9.0
+    /// Tide stays in hand this long after something new to fling arrives, so its pill is seen, s.
+    static let newSeedSeconds = 7.0
     /// Slipping further than this turns a touch into a drag of the camera.
     static let panSlip = 8.0
     /// A tap: how far it may slip, and how long it may stay, s.
@@ -42,10 +48,10 @@ enum CyclerTouch {
 /// Thumb to direction and size (web/src/app/toyaim.ts).
 enum Pull {
     /// How hard a pull of `points` is, 0...1: nothing inside the dead zone.
-    static func strength(_ points: Double, full: Double = CyclerTouch.fullPull) -> Double {
+    static func strength(_ points: Double, full: Double = CyclerTouch.fullPull, power: Double = CyclerTouch.power) -> Double {
         guard points > CyclerTouch.deadZone else { return 0 }
         let part = (points - CyclerTouch.deadZone) / (full - CyclerTouch.deadZone)
-        return pow(min(1, part), CyclerTouch.power)
+        return pow(min(1, part), power)
     }
 
     /// How much of a pull that can push up to `most` (0...1, as `strength`)
@@ -63,12 +69,27 @@ enum Pull {
         return (reference + d * k * k, k < 0.75)
     }
 
-    /// The same, onto the nearer of dead ahead and dead astern.
-    static func detent(_ angle: Double, ahead: Double) -> (angle: Double, locked: Bool) {
-        let width = CyclerTouch.detentDegrees * .pi / 180
-        let a = lean(angle, onto: ahead, width: width)
-        return a.locked || a.angle != angle ? a : lean(angle, onto: ahead + .pi, width: width)
+    /// The same, onto the nearest of `ways` evenly spaced from dead ahead: for a push, ahead and astern.
+    static func detent(_ angle: Double, ahead: Double, ways: Int = 2, degrees: Double = CyclerTouch.detentDegrees) -> (angle: Double, locked: Bool) {
+        for k in 0..<ways {
+            let a = lean(angle, onto: ahead + Double(k) * 2 * .pi / Double(ways), width: degrees * .pi / 180)
+            if a.locked || a.angle != angle { return a }
+        }
+        return (angle, false)
     }
+}
+
+/// Something a finger can pick, and most of them a pull can act on.
+enum CyclerThing: Hashable, Sendable {
+    /// Home: a pull launches what it flings next.
+    case tide
+    /// A probe, or a seed in flight: a pull bends its orbit.
+    case probe(BodyID)
+    /// A pull turns a gate; a relay is only picked.
+    case station(StationID)
+
+    var probe: BodyID? { if case let .probe(id) = self { id } else { nil } }
+    var station: StationID? { if case let .station(id) = self { id } else { nil } }
 }
 
 /// A launch as planned: it leaves at `step`, as probe `id`.
@@ -78,11 +99,8 @@ struct PlannedLaunch: Equatable, Sendable {
     var id: BodyID
 }
 
-/// A finger pulling back from Tide, or bending the orbit of a probe. Points are scene points (y up).
+/// A finger pulling back from Tide, bending the orbit of a probe or turning a gate. Points are scene points (y up).
 struct CyclerAim {
-    enum Target: Equatable {
-        case tide, probe(BodyID)
-    }
     /// The push as it stands.
     struct Push: Equatable {
         /// Unit vector.
@@ -92,7 +110,7 @@ struct CyclerAim {
 
     /// Tells one pull from the next, so a late answer for the last isn't shown on this one.
     let serial: Int
-    let target: Target
+    let target: CyclerThing
     /// The finger came down on what it pulls, and isn't steering it from somewhere else.
     let isOnTarget: Bool
     let start: Vec2
@@ -105,6 +123,9 @@ struct CyclerAim {
     var gentle = 0.0
     /// What letting go now would do; nil in the dead zone.
     var want: Push?
+    /// Turning a gate: the way letting go now would have it push, radians round
+    /// from the way it is going; nil in the dead zone.
+    var turn: Double?
     /// The throw or nudge last asked about,
     var asked: CyclerRoad.Question?
     /// the newest road that has come back, not drawn yet,
@@ -114,14 +135,17 @@ struct CyclerAim {
     var shown: CyclerRoad?
 
     var pull: Vec2 { finger - start }
-    /// The probe it bends; nil for a launch.
-    var probe: BodyID? { if case let .probe(id) = target { id } else { nil } }
+    /// The probe it bends, or the gate it turns.
+    var probe: BodyID? { target.probe }
+    var station: StationID? { target.station }
 }
 
-/// The probe in hand: a pull anywhere is for it, for as long as this lasts.
+/// What is in hand: a pull anywhere is for it, for as long as this lasts.
 struct CyclerPick: Equatable {
-    let id: BodyID
+    let thing: CyclerThing
     /// When it was picked and when it lapses, as `CyclerGame.time`.
     let since: Double
     var until: Double
+
+    var probe: BodyID? { thing.probe }
 }

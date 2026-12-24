@@ -4,8 +4,9 @@ import SpriteKit
 
 /// One road ahead: a ribbon that fades with every lap, with light running down
 /// it at the pace the probe will; gold where it will skim, violet where that is
-/// a comet's dust, cyan round a slingshot, a bead and a ghost of Tide at every
-/// pass home, a red burst if it ends in a crash.
+/// a comet's dust, cyan round a slingshot, a bead and a ghost of Tide (or the
+/// relay) at every pass home, each gate it threads as it will be then, a red
+/// burst if it ends in a crash.
 ///
 /// What doesn't move with time (the ribbon, its gold) is laid out only when the
 /// road, the view, its fade or the first sample ahead changes.
@@ -17,6 +18,8 @@ final class CyclerRoadView {
     private let still: GlowPool, live: GlowPool
     private let marks: MarkPool
     private let rings: RingPool
+    /// The way each gate pushes.
+    private let axes: LinePool
     private let ghosts: [SKSpriteNode]
     private struct Key {
         let serial: Int, from: Int, alpha: Double, aiming: Bool, stage: Int
@@ -26,15 +29,17 @@ final class CyclerRoadView {
 
     private static let blue = SKColor.rgb(120, 170, 255), cyan = SKColor.rgb(60, 240, 255)
     private static let auraColor = SKColor.rgb(120, 200, 255), beadColor = SKColor.rgb(216, 251, 255)
+    private static let relayColor = SKColor.rgb(255, 200, 96), gateColor = SKColor.rgb(159, 246, 255)
 
     init(_ textures: CyclerTextures, tide: SKTexture, z: Double) {
         ribbon = LinePool(900, textures, z: z)
         still = GlowPool(420, textures, z: z + 0.1)
-        live = GlowPool(64, textures, z: z + 0.1)
-        rings = RingPool(30, textures, z: z + 0.2)
-        marks = MarkPool(12, textures, z: z + 0.4)
+        live = GlowPool(110, textures, z: z + 0.1)
+        rings = RingPool(70, textures, z: z + 0.2)
+        marks = MarkPool(24, textures, z: z + 0.4)
+        axes = LinePool(12, textures, z: z + 0.2)
         ghosts = (0..<5).map { _ in SKSpriteNode(texture: tide) }
-        for pool in [ribbon, still, live, rings, marks] as [SpritePool] { node.addChild(pool.node) }
+        for pool in [ribbon, still, live, rings, marks, axes] as [SpritePool] { node.addChild(pool.node) }
         for ghost in ghosts {
             ghost.zPosition = z + 0.3
             ghost.isHidden = true
@@ -75,22 +80,33 @@ final class CyclerRoadView {
             if i > from + 2 { live.glow(.sky, point(i - 2), 6, 0.35 * a) }
         }
 
-        // Passes home: the more of these, the better the loop closes on itself. Behind each, where Tide will be then.
+        // Passes home: the more of these, the better the loop closes on itself. Behind each, where Tide or the relay will be then.
         let pulse = 0.5 + 0.5 * sin(time * 5)
         marks.begin()
         rings.begin()
-        var lap = 0
-        for pass in read.returns where pass.sample >= from && pass.place == .tide {
-            let i = pass.sample, at = point(i), a = alpha * max(0.55, fade(i))
-            if lap < ghosts.count {
-                let place = Cycler.planets[0].position(atStep: Double(steps[i])), tide = f.view.screen(place, atStep: Double(steps[i]))
+        var lap = 0, seen = 0
+        for pass in read.returns where pass.sample >= from {
+            let i = pass.sample, step = Double(steps[i]), at = point(i), a = alpha * max(0.55, fade(i))
+            var relay: Station?
+            if case let .relay(id) = pass.place {
+                // (folded up since the road was worked out)
+                guard let station = f.game.state.station(id) else { continue }
+                relay = station
+            }
+            if lap < ghosts.count, let relay {
+                let place = f.view.screen(relay.orbit.position(atStep: step, dt: Cycler.engine.dt), atStep: step)
+                rings.ring(place, f.game.state.config.relayRadius * scale, width: 1, Self.relayColor, 0.34 * a)
+                live.glow(.gold, place, 9, 0.7 * a)
+            } else if lap < ghosts.count {
+                let place = Cycler.planets[0].position(atStep: step), tide = f.view.screen(place, atStep: step)
                 rings.ring(tide, f.game.state.aura * scale, width: 1, Self.auraColor, 0.34 * a)
-                let ghost = ghosts[lap], side = max(3.5, Cycler.planets[0].drawnRadius * scale) * CyclerTextures.ballSpread
+                let ghost = ghosts[seen], side = max(3.5, Cycler.planets[0].drawnRadius * scale) * CyclerTextures.ballSpread
                 ghost.isHidden = false
                 ghost.position = CGPoint(tide)
                 ghost.size = CGSize(width: side, height: side)
                 ghost.zRotation = atan2(-place.y, -place.x)
                 ghost.alpha = 0.5 * a
+                seen += 1
             }
             live.glow(.cyan, at, 20 + 5 * pulse, 0.8 * a)
             live.glow(.gold, at, 11, 0.9 * a)
@@ -99,7 +115,20 @@ final class CyclerRoadView {
             for q in 0..<min(3, lap) { rings.ring(at, 12 + 4 * Double(q), width: 1, Self.beadColor, 0.5 * a) }
             lap += 1
         }
-        for k in min(lap, ghosts.count)..<ghosts.count where !ghosts[k].isHidden { ghosts[k].isHidden = true }
+        for k in seen..<ghosts.count where !ghosts[k].isHidden { ghosts[k].isHidden = true }
+        // Gates it threads: the gate as it will be then, and a spark where the road bends.
+        axes.begin()
+        for pass in read.gates where pass.sample >= from {
+            guard let gate = f.game.state.station(pass.place) else { continue }
+            let i = pass.sample, step = Double(steps[i]), a = alpha * max(0.55, fade(i)), R = f.game.state.config.gateRadius * scale
+            let at = f.view.screen(gate.orbit.position(atStep: step, dt: Cycler.engine.dt), atStep: step)
+            let axis = gateAxis(gate, atStep: steps[i], dt: Cycler.engine.dt), way = Vec2(cos(axis), sin(axis))
+            live.glow(.cyan, at, R * 1.4, 0.4 * a)
+            rings.ring(at, R, width: 1.4, Self.gateColor, 0.8 * a)
+            axes.line(at - way * (R * 0.5), at + way * (R * 1.5), 1.4, Self.gateColor, 0.8 * a)
+            live.glow(.white, point(i), 9 + 3 * pulse, 0.9 * a)
+        }
+        axes.end()
         if road.crashes, let end = road.path.end {
             let at = f.view.screen(end.position, atStep: Double(end.step))
             live.glow(.crimson, at, 24 + 5 * pulse, alpha)
@@ -166,8 +195,8 @@ final class CyclerRoadView {
 }
 
 /// The pull: a dotted band the way the finger went, from what it pulls or, when
-/// it is steering from somewhere else, from a ring where it began; and at Tide
-/// or the probe an arrow the way the push goes.
+/// it is steering from somewhere else, from a ring where it began; and at Tide,
+/// the probe or the gate an arrow the way the push goes.
 @MainActor
 final class CyclerAimView {
     let node = SKNode()
@@ -200,23 +229,31 @@ final class CyclerAimView {
         case let .probe(id):
             guard let at = f.game.place(id) else { return }
             (place, clear) = (at, 29)
+        case let .station(id):
+            guard let at = f.game.place(id) else { return }
+            (place, clear) = (at, f.game.state.config.gateRadius * f.view.scale + 8)
         }
         let at = f.view.screen(place), from = aim.isOnTarget ? at : aim.start
         if !aim.isOnTarget {
             began.ring(from, 11, width: 1.5, start, 0.55)
             dots.mark(.disc, from, size: 4.0 / 28, color: start, 0.55)
         }
-        guard let want = aim.want else { return }
-        let color = colors[Int((aim.power * 32).rounded())]
+        // Turning a gate, only the way matters: the arrow is always as long, and cool.
+        let way: Vec2, hard: Double, isTurn: Bool
+        if let gate = aim.station.flatMap(f.game.state.station), let turn = aim.turn {
+            let axis = gate.orbit.heading(atStep: f.now, dt: Cycler.engine.dt) + turn
+            (way, hard, isTurn) = (Vec2(cos(axis), sin(axis)), 0, true)
+        } else if let want = aim.want { (way, hard, isTurn) = (want.direction, aim.power, false) } else { return }
+        let color = colors[Int((hard * 32).rounded())]
         let long = aim.pull.length, gap = max(9, long / 40), width = 2 + 2.5 * aim.power
         for i in 0..<Int(long / gap) {
             dots.mark(.disc, from + aim.pull * (Double(i) * gap / long), size: width / 28, color: color, aim.locked ? 0.95 : 0.6)
         }
         // Longer the harder, white when dead ahead or dead astern, gold-white
         // while it is a light touch: up to a notch across it.
-        func reach(_ power: Double) -> Double { clear + 16 + 44 * power }
+        func reach(_ power: Double) -> Double { clear + (isTurn ? 34 : 16 + 44 * power) }
         let isSoft = aim.gentle > 0 && aim.power <= aim.gentle, tip = reach(aim.power), head = 8 + 3 * aim.power
-        let solid = aim.locked ? SKColor.white : isSoft ? soft : color, way = want.direction
+        let solid = aim.locked ? SKColor.white : isSoft ? soft : color
         dots.mark(.head, at + way * (tip - head / 2), angle: atan2(way.y, way.x), size: head / 28, color: solid, 1)
         shaft.line(at + way * clear, at + way * (tip - head * 0.6), 2.6, solid, 1)
         if aim.gentle > 0 {

@@ -14,6 +14,9 @@ import UIKit
 /// A finger on Tide pulls back to launch (`CyclerGame`). One on a probe picks it,
 /// and a pull bends its orbit; while one is picked, so does a pull from empty
 /// space, and the pill at the bottom is up for it. A pick lapses by itself.
+/// Building is the same hand: a tap on Tide picks it, and its pill holds what
+/// can be flung; a seed in flight is a probe that stays picked, and its pill
+/// unfolds it; a station is picked by a tap, and while a gate is, a pull turns it.
 /// With nothing picked one finger pans; two always zoom. A double tap follows a
 /// planet or a probe, and on empty space goes back to the star.
 @MainActor
@@ -40,9 +43,10 @@ final class CyclerScene: SKScene, CyclerHands {
     /// What the finger that is down began as: on the pill; having picked, so
     /// that its lift isn't a tap on something else; what was picked before it,
     /// for a pinch to give back; what a tap would pick, as things were when it landed.
-    private var touch = (onPill: false, hasPicked: false, before: BodyID?.none, near: BodyID?.none)
+    private var touch = (onPill: false, hasPicked: false, before: CyclerThing?.none, near: CyclerThing?.none)
 
     private(set) var flashes = CyclerFlashes()
+    private(set) var flow = CyclerFlowLight()
     private(set) var sparks = CyclerSparks()
     /// The step each probe last handed ore over at: one ripple a pass, however long the stream.
     private var lastDelivery: [BodyID: Int] = [:]
@@ -60,6 +64,8 @@ final class CyclerScene: SKScene, CyclerHands {
     private let slingers: CyclerSlingers
     private let tide: CyclerTide
     private let probes: CyclerProbes
+    private let stations: CyclerStations
+    private let buildView: CyclerBuildView
     private let look: CyclerRoadView, ahead: CyclerRoadView
     private let aimView: CyclerAimView
     private let reticle: CyclerReticle
@@ -79,12 +85,15 @@ final class CyclerScene: SKScene, CyclerHands {
         frontLights = GlowPool(460, textures, z: 14)
         sparkLights = GlowPool(CyclerSparks.capacity, textures, z: 16)
         threads = LinePool(420, textures, z: 13)
-        darts = MarkPool(game.wakes.count, textures, z: 15)
+        // (a seed is two)
+        darts = MarkPool(2 * game.wakes.count, textures, z: 15)
         worldPools = [backLights, rockLights, frontLights, threads, darts]
         rings = RingPool(CyclerSparks.ringCapacity, textures, z: 16)
         rocks = CyclerRocks(textures, z: 8)
         slingers = CyclerSlingers(z: 10, zoneZ: 5.6)
-        tide = CyclerTide(z: 11)
+        tide = CyclerTide(textures, z: 11)
+        buildView = CyclerBuildView(textures, z: 5.7)
+        stations = CyclerStations(textures, z: 5.8)
         probes = CyclerProbes(textures, wakes: game.wakes.count, z: 12)
         look = CyclerRoadView(textures, tide: tide.ballTexture, z: 6)
         ahead = CyclerRoadView(textures, tide: tide.ballTexture, z: 7)
@@ -96,7 +105,7 @@ final class CyclerScene: SKScene, CyclerHands {
         anchorPoint = CGPoint(x: 0.5, y: 0.5)
         backgroundColor = .rgb(5, 7, 18)
         for node in [backdrop.node, backLights.node, rockLights.node, frontLights.node, sparkLights.node, threads.node, darts.node, rings.node,
-                     rocks.node, slingers.node, tide.node, probes.node, look.node, ahead.node, aimView.node, reticle.node, pillView.node] { addChild(node) }
+                     rocks.node, slingers.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node, aimView.node, reticle.node, pillView.node] { addChild(node) }
         fingers.hands = self
         game.onEvent = { [weak self] in self?.happened($0) }
         layout()
@@ -169,18 +178,26 @@ final class CyclerScene: SKScene, CyclerHands {
         return (at + back * t - point).length
     }
 
-    /// The probe nearest a finger at `point`, if any is within `reach`.
-    private func under(_ point: Vec2, within reach: Double) -> (id: BodyID, away: Double)? {
-        var best: (id: BodyID, away: Double)?
+    /// Where a station is on screen, scene points. Nil once it is gone.
+    func screenPoint(of id: StationID) -> Vec2? { game.place(id).map(projection.screen) }
+
+    /// The probe or station nearest a finger at `point`, if any is within `reach`.
+    private func under(_ point: Vec2, within reach: Double) -> (thing: CyclerThing, away: Double)? {
+        var best: (thing: CyclerThing, away: Double)?
         for probe in game.state.probes {
             let d = miss(probe.id, point)
-            if d < best?.away ?? reach { best = (probe.id, d) }
+            if d < best?.away ?? reach { best = (.probe(probe.id), d) }
+        }
+        for station in game.state.stations {
+            guard let at = screenPoint(of: station.id) else { continue }
+            let d = (at - point).length
+            if d < best?.away ?? reach { best = (.station(station.id), d) }
         }
         return best
     }
 
     func grab(at point: Vec2) -> Bool {
-        let picked = game.picked?.id
+        let picked = game.picked?.thing
         touch = (onPill: false, hasPicked: false, before: picked, near: nil)
         // The pill is on top of everything.
         if pill.touch(point, picked: picked, time: game.time) {
@@ -189,36 +206,56 @@ final class CyclerScene: SKScene, CyclerHands {
         }
         let home = screenPoint(of: Cycler.tide).map { (point - $0).length } ?? .infinity
         let near = under(point, within: CyclerTouch.far)
-        if home >= CyclerTouch.home || home >= near?.away ?? .infinity { touch.near = near?.id }
+        // (Tide too, whether or not it has anything to fling: its pill is where to see and choose)
+        touch.near = home < CyclerTouch.home && home < near?.away ?? .infinity ? .tide : near?.thing
 
         // (nearest wins, whether or not Tide has a probe: a pull on it never bends one that is just leaving)
-        let probe = under(point, within: CyclerTouch.on), isHome = home < CyclerTouch.on && home < probe?.away ?? .infinity
-        let hit = isHome ? nil : probe?.id
-        if isHome, game.beginPull(at: point) {
-            // A hand on Tide is for a new probe: whatever was picked is let go of.
-            game.unpick()
-            return true
-        }
-        guard let id = hit ?? picked else {
-            // Nothing a pull could act on: the finger is the camera's. If it is
-            // for a probe Tide hasn't got, Tide's pips shake.
-            if isHome { flashes.empty = 1 }
-            return false
-        }
+        let other = under(point, within: CyclerTouch.on), isHome = home < CyclerTouch.on && home < other?.away ?? .infinity
+        let isReady = game.canLaunch, hit = isHome ? (isReady ? .tide : nil) : other?.thing
         // Picked as the finger lands, not as it lifts: however long or shaky the tap, it has worked.
-        if id != picked {
-            game.pick(id)
+        // (Not Tide: a hand on it is for a launch, and only a tap picks it.)
+        if let hit, hit != .tide, hit != picked {
+            game.pick(hit)
             touch.hasPicked = true
         }
-        game.beginNudge(of: id, at: point, onIt: hit != nil)
-        return true
+        switch hit ?? picked {
+        case .tide where isReady:
+            game.beginPull(at: point, onIt: hit != nil)
+            // Whatever else was picked is let go of.
+            if picked != .tide { game.unpick() }
+            return true
+        case let .probe(id):
+            game.beginNudge(of: id, at: point, onIt: hit != nil)
+            return true
+        case let .station(id) where game.state.station(id)?.kind == .gate:
+            game.beginTurn(of: id, at: point, onIt: hit != nil)
+            return true
+        default:
+            // Nothing a pull could act on (a relay is only tapped): the finger
+            // is the camera's. If it is for a probe Tide hasn't got, Tide's pips shake.
+            if isHome, !isReady { flashes.empty = 1 }
+            return touch.hasPicked
+        }
+    }
+
+    /// What a button of the pill does, tapped, held for long enough, or through VoiceOver.
+    func act(_ button: CyclerPill.Button) {
+        let thing = game.picked?.thing
+        switch button {
+        case .letGo: game.unpick()
+        case .retire: if let id = thing?.probe { game.retire(id) }
+        case .unfold: if let id = thing?.probe, !game.unfold(id) { pill.refuse(button) }
+        case .foldUp: if let id = thing?.station { game.foldUp(id) }
+        case .dart: _ = game.choose(nil)
+        case let .seed(kind): if !game.choose(kind) { pill.refuse(button) }
+        }
     }
 
     func drag(to point: Vec2) { if touch.onPill { pill.slide(to: point) } else { game.movePull(to: point) } }
 
     func lift() {
         if touch.onPill {
-            if pill.lift() == .letGo { game.unpick() }
+            if let button = pill.lift() { act(button) }
             return
         }
         guard case let .nudge(nudge) = game.endPull(), let body = game.session.world.body(nudge.probe) else { return }
@@ -235,7 +272,7 @@ final class CyclerScene: SKScene, CyclerHands {
     func tap(at point: Vec2) -> Bool {
         guard !touch.onPill else { return false }
         if !touch.hasPicked {
-            if let near = touch.near { if near != game.picked?.id { game.pick(near) } } else { game.unpick() }
+            if let near = touch.near { if near != game.picked?.thing { game.pick(near) } } else { game.unpick() }
         }
         return true
     }
@@ -253,7 +290,10 @@ final class CyclerScene: SKScene, CyclerHands {
 
     func doubleTap(at point: Vec2) {
         guard !touch.onPill else { return }
-        var hit = under(point, within: CyclerTouch.on)?.id
+        let thing = under(point, within: CyclerTouch.on)?.thing
+        // (a station isn't followed; nor is a double tap on one for the star)
+        guard thing?.station == nil else { return }
+        var hit = thing?.probe
         if hit == nil {
             var reach = CyclerTouch.planet
             for planet in Cycler.planets {
@@ -300,8 +340,11 @@ final class CyclerScene: SKScene, CyclerHands {
         case let .rock(k): game.state.rocks[k].track.position(atStep: game.now, dt: game.dt)
         case let .mote(j): Comet.present(at: game.now * game.dt, config: game.state.config)?
                 .position(at: game.now * game.dt - Double(j) * Cycler.cometLag)
+        case let .station(id): game.place(id)
         }
     }
+
+    private static func hue(_ seed: SeedKind) -> Glow { seed == .gate ? .cyan : .gold }
 
     private static func scatter(_ size: Double) -> Vec2 { Vec2(.random(in: -size...size), .random(in: -size...size)) }
 
@@ -331,14 +374,17 @@ final class CyclerScene: SKScene, CyclerHands {
             }
 
         case let .deliver(id, _, _, haven):
-            // (relay stations arrive with 0021)
-            guard haven == .tide, let body = world.body(id) else { return }
+            guard let body = world.body(id) else { return }
+            var to = home, place = tide, reach = state.config.deliveryRadius
+            if case let .relay(relay) = haven {
+                (to, place, reach) = (.station(relay), game.place(relay) ?? body.position, state.config.relayRadius)
+                flashes.beam[relay.slot] = max(1, flashes.beam[relay.slot])
+            } else { flashes.home = 1 }
             for _ in 0..<5 {
-                sparks.draw(body.position, body.velocity, into: home, life: .random(in: 0.45...0.7), size: .random(in: 6...9), .gold, bow: .random(in: 0.25...0.6))
+                sparks.draw(body.position, body.velocity, into: to, life: .random(in: 0.45...0.7), size: .random(in: 6...9), .gold, bow: .random(in: 0.25...0.6))
             }
-            flashes.home = 1
             if (lastDelivery[id] ?? .min / 2) < world.step - 360 {
-                sparks.ring(tide, from: 10, to: state.config.deliveryRadius * 1.15, life: 1.1, .gold, on: home)
+                sparks.ring(place, from: 10, to: reach * 1.15, life: 1.1, .gold, on: to)
             }
             lastDelivery[id] = world.step
 
@@ -353,15 +399,22 @@ final class CyclerScene: SKScene, CyclerHands {
         case let .launch(id, load):
             guard let body = world.body(id), let from = world.body(Cycler.tide) else { return }
             let push = body.velocity - from.velocity, speed = push.length, big = load != .light
+            let hue = if case let .seed(kind) = load { Self.hue(kind) } else { big ? Glow.gold : .amber }
             sparks.jet(big ? 40 : 24, body.position, from.velocity, along: push * -1, speed: 30 + 2 * speed, spread: 0.5, life: 0.8,
-                       size: big ? 9 : 7, big ? .gold : .amber)
-            sparks.ring(body.position, from: 2, to: big ? 34 : 22, life: 0.6, big ? .gold : .white, on: home)
+                       size: big ? 9 : 7, hue)
+            sparks.ring(body.position, from: 2, to: big ? 34 : 22, life: 0.6, big ? hue : .white, on: home)
 
-        case .stage:
+        case let .stage(stage):
             flashes.stage = 1
             for i in 0..<4 {
                 let n = Double(i)
                 sparks.ring(tide, from: 10 + 10 * n, to: 120 + 60 * n, life: 1.6 + 0.4 * n, i % 2 == 0 ? .white : .gold, on: home)
+            }
+            // A seed, or heavy probes: Tide comes to hand with its pill up, the
+            // new thing on it pulsing. Nothing is chosen for the player.
+            if stage == Cycler.heavyStage || SeedKind.allCases.contains(where: { Cycler.seedStages($0).contains(stage) }) {
+                flashes.chip = 1
+                if game.aim == nil, pill.press == nil, !game.isSeedInHand { game.pick(.tide, for: CyclerTouch.newSeedSeconds) }
             }
 
         case .slot:
@@ -394,8 +447,45 @@ final class CyclerScene: SKScene, CyclerHands {
             sparks.ring(body.position, from: 26, to: 6, life: 0.5, .white, on: .body(id))
 
         case .comet: break
-        // Seeds and stations are 0021.
-        case .deploy, .reclaim, .gate, .seedReady: break
+
+        // MARK: Building
+        case let .deploy(id, station, seed, _, position):
+            lastDelivery[id] = nil
+            letGo(of: id)
+            guard let at = game.place(station) else { return }
+            // It blooms where it settles (a step from the seed, or the L-point it was drawn onto), and what is left of the seed runs to it.
+            let hue = Self.hue(seed), reach = seed == .gate ? state.config.gateRadius : state.config.relayRadius, on = SparkTarget.station(station)
+            for i in 0..<4 {
+                let n = Double(i)
+                sparks.ring(at, from: 3 + 5 * n, to: reach * (0.9 + 0.55 * n), life: 1.1 + 0.35 * n, i % 2 == 0 ? hue : .white, on: on)
+            }
+            sparks.jet(46, at, .zero, along: Vec2(1, 0), speed: 34, spread: .pi, life: 1.4, size: 7, hue)
+            for i in 0..<14 {
+                sparks.draw(position + Self.scatter(5), .zero, into: on, life: .random(in: 0.5...0.9), size: 6, i % 2 == 0 ? hue : .white, bow: .random(in: -0.45...0.45))
+            }
+            flashes.born[station.slot] = 1
+            flashes.beam[station.slot] = seed == .relay ? 1.4 : 0
+            flashes.gate[station.slot] = seed == .gate ? 1 : 0
+
+        case let .reclaim(_, seed, position):
+            let hue = Self.hue(seed)
+            sparks.ring(position, from: (seed == .gate ? state.config.gateRadius : state.config.relayRadius) * 1.1, to: 4, life: 0.7, hue)
+            for i in 0..<16 {
+                sparks.draw(position + Self.scatter(8), .zero, into: home, life: .random(in: 0.9...1.7), size: 6, i % 2 == 0 ? hue : .white, bow: .random(in: -0.4...0.4))
+            }
+
+        case let .gate(id, station):
+            guard let body = world.body(id), let gate = state.station(station), let at = game.place(station) else { return }
+            let axis = gateAxis(gate, atStep: world.step, dt: game.dt), way = Vec2(cos(axis), sin(axis)), reach = state.config.gateRadius
+            sparks.ring(at, from: reach, to: reach * 2.4, life: 0.55, .cyan, on: .station(station))
+            sparks.ring(at, from: 3, to: reach * 1.3, life: 0.4, .white, on: .station(station))
+            sparks.jet(26, body.position, body.velocity, along: way * -1, speed: 46, spread: 0.35, life: 0.7, size: 7, .cyan)
+            sparks.jet(10, body.position, body.velocity, along: way, speed: 60, spread: 0.12, life: 0.5, size: 5, .white)
+            flashes.gate[station.slot] = 1
+
+        case let .seedReady(seed):
+            // Back at Tide: a small arrival.
+            sparks.ring(tide, from: 30, to: 8, life: 0.7, Self.hue(seed), on: home)
         }
     }
 
@@ -418,12 +508,14 @@ final class CyclerScene: SKScene, CyclerHands {
         let real = min(max(gap, 0), SimClock.maxFrameSeconds)
         // (every frame: the safe area can change after the size has)
         pill.layout(size, safeBottom: Double(view?.window?.safeAreaInsets.bottom ?? 0))
-        // The retire button, held long enough. (A finger on the pill keeps the pick, as one aiming does.)
+        // (A finger on the pill keeps the pick, as one aiming does.)
         if pill.press != nil || voice?.isOnPick == true { game.keepPick() }
         let played = game.frame(seconds: gap)
-        let picked = game.picked?.id
-        if pill.frame(real, time: game.time, picked: game.aim == nil ? picked : nil) == .retire, let picked { game.retire(picked) }
-        spot.frame(real, on: game.aim?.probe ?? picked)
+        let picked = game.picked?.thing, handle = game.aim == nil ? picked : nil
+        // A button held long enough.
+        if let button = pill.frame(real, time: game.time, picked: handle, buttons: handle.map { CyclerPill.buttons(for: $0, in: game.state) } ?? []) { act(button) }
+        spot.frame(real, on: game.aim?.probe ?? picked?.probe)
+        flow.frame(real, toward: game.state.flow.rate)
         voice?.update()
         flashes.fade(real)
         glitter(played)
@@ -440,12 +532,15 @@ final class CyclerScene: SKScene, CyclerHands {
     }
 
     private func draw(played: Double) {
-        let f = CyclerFrame(game: game, view: projection, size: size, now: game.now, time: game.time, spot: spot)
+        let f = CyclerFrame(game: game, view: projection, size: size, now: game.now, time: game.time, spot: spot, flashes: flashes, flow: flow,
+                            build: CyclerBuild(game))
         for pool in worldPools { pool.begin() }
         backdrop.draw(f, glows: backLights)
-        slingers.draw(f, flashes: flashes, glows: backLights)
+        slingers.draw(f, glows: backLights)
+        buildView.draw(f)
+        stations.draw(f)
         rocks.draw(f, glows: rockLights)
-        tide.draw(f, flashes: flashes, under: rockLights, over: frontLights)
+        tide.draw(f, under: rockLights, over: frontLights)
         CyclerCometLook.draw(f, glows: frontLights, lines: threads)
         probes.draw(f, rocks: rocks.places, glows: frontLights, lines: threads, marks: darts)
         for pool in worldPools { pool.end() }
@@ -454,7 +549,7 @@ final class CyclerScene: SKScene, CyclerHands {
         // That of the probe in hand stays; the one under the thumb takes its place.
         let aiming = game.aim?.want != nil
         if let shown = game.look, !aiming || game.aim?.probe != shown.road.probe {
-            let left = if let picked = game.picked, picked.id == shown.road.probe { (picked.until - game.time) / 1.2 + 0.4 } else { (shown.until - game.time) / 1.5 }
+            let left = if let picked = game.picked, picked.probe == shown.road.probe { (picked.until - game.time) / 1.2 + 0.4 } else { (shown.until - game.time) / 1.5 }
             look.draw(shown.road, alpha: min(1, max(0, left)) * (aiming ? 0.35 : 0.85), aiming: false, f)
         } else { look.hide() }
         if let road = game.aim?.shown { ahead.draw(road, alpha: 1, aiming: true, f) } else { ahead.hide() }
@@ -471,6 +566,7 @@ final class CyclerScene: SKScene, CyclerHands {
             case let .body(id): game.place(id)
             case let .rock(k): rocks.places[k]
             case let .mote(j): Comet.present(at: now * game.dt, config: game.state.config)?.position(at: now * game.dt - Double(j) * Cycler.cometLag)
+            case let .station(id): game.place(id)
             }
         }
         rings.end()
@@ -480,6 +576,8 @@ final class CyclerScene: SKScene, CyclerHands {
     #if DEBUG
     /// Tests: pieces of ribbon in the road under the thumb, and in the one last thrown.
     var roadPiecesForTesting: (ahead: Int, look: Int) { (ahead.pieces, look.pieces) }
+    /// Tests: whether the L-points show, and in how many dashes the track a seed would settle on.
+    var buildForTesting: (isShowing: Bool, dashes: Int) { (buildView.isShowing, buildView.dashCount) }
     var isReticleShowingForTesting: Bool { reticle.isShowing }
     var fingersForTesting: CyclerFingers { fingers }
     var projectionStorageForTesting: UnsafeRawPointer? { projection.storageForTesting }

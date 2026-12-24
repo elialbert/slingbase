@@ -82,6 +82,11 @@ struct CyclerFrame {
     let time: Double
     /// The probe in hand stands in the light.
     let spot: CyclerSpot
+    let flashes: CyclerFlashes
+    /// What Tide is taking in, as its light shows it.
+    let flow: CyclerFlowLight
+    /// A seed in hand or about to be flung.
+    let build: CyclerBuild?
 
     /// Is it on screen, or within `margin` points of it?
     func shows(_ p: Vec2, margin: Double = 20) -> Bool {

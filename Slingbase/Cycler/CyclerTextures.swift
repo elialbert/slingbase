@@ -25,10 +25,11 @@ enum Glow: Int, CaseIterable, Sendable {
     /// Makes a new one each time: keep it.
     var color: SKColor { SKColor.rgb(rgb.0, rgb.1, rgb.2) }
 
-    /// Light probes take these in turn, so a loop can be told from another at a glance. Heavy ones are gold.
+    /// Light probes take these in turn, so a loop can be told from another at a glance.
+    /// Heavy ones are gold; a seed is the colour of what it unfolds into.
     static let accents: [Glow] = [.cyan, .mint, .sky, .peri, .rose]
     static func accent(of probe: Probe) -> Glow {
-        probe.heavy || probe.seed != nil ? .gold : accents[probe.id.rawValue % accents.count]
+        probe.seed == .gate ? .cyan : probe.heavy || probe.seed != nil ? .gold : accents[probe.id.rawValue % accents.count]
     }
     /// By the worth of a rock's ore.
     static func grade(_ grade: Double) -> Glow {
@@ -80,11 +81,17 @@ struct CyclerTextures {
         case dartCyan, dartMint, dartSky, dartPeri, dartRose, dartHeavy
         /// An open diamond: a pass home. A crash. A disc and an arrowhead, white, to be tinted.
         case bead, burst, disc, head
+        /// Seeds in flight. An open diamond and a chevron pointing along +x, white, to be tinted.
+        case seedRelay, seedGate, diamond, chevron
 
         static func dart(_ probe: Probe) -> Mark {
             probe.heavy ? .dartHeavy : Mark(rawValue: probe.id.rawValue % Glow.accents.count) ?? .dartCyan
         }
+
+        static func seed(_ kind: SeedKind) -> Mark { kind == .gate ? .seedGate : .seedRelay }
     }
+    /// How far the corners of a diamond mark, a seed's too, are from its middle, and the ends of a chevron from its tip.
+    static let diamondRadius = 9.0, chevronReach = 8.0
 
     struct Ring {
         let texture: SKTexture
@@ -259,6 +266,25 @@ struct CyclerTextures {
             g.setFillColor(SKColor.white.cgColor)
             g.addLines(between: [CGPoint(x: 14, y: 0), CGPoint(x: -14, y: 15.4), CGPoint(x: -14, y: -15.4)])
             g.fillPath()
+        case .seedRelay, .seedGate, .diamond:
+            let r = diamondRadius
+            g.addLines(between: [CGPoint(x: r, y: 0), CGPoint(x: 0, y: r), CGPoint(x: -r, y: 0), CGPoint(x: 0, y: -r)])
+            g.closePath()
+            g.setLineWidth(1.8)
+            guard mark != .diamond else {
+                g.setStrokeColor(SKColor.white.cgColor)
+                return g.strokePath()
+            }
+            let (red, green, blue) = (mark == .seedGate ? Glow.cyan : .gold).rgb
+            g.setFillColor((mark == .seedGate ? SKColor.rgb(233, 253, 255) : .rgb(255, 241, 207)).cgColor)
+            g.setStrokeColor(SKColor.rgb(red, green, blue).cgColor)
+            g.drawPath(using: .fillStroke)
+        case .chevron:
+            let h = chevronReach
+            g.setStrokeColor(SKColor.white.cgColor)
+            g.setLineWidth(2.2)
+            g.addLines(between: [CGPoint(x: -h, y: -h), .zero, CGPoint(x: -h, y: h)])
+            g.strokePath()
         }
     }
 
