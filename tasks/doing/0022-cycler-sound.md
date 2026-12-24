@@ -1,7 +1,7 @@
 ---
 id: 0022
 title: Cycler sound and haptics
-owner:
+owner: claude-sonnet (coordinator t18f)
 depends-on: 0019
 model: sonnet
 branch: task/0022-cycler-sound
