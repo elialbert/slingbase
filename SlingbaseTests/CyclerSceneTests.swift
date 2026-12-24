@@ -330,6 +330,38 @@ struct CyclerSceneTests {
         #expect(p.scene.grab(at: p.tide))
     }
 
+    /// The screen turns under a pull: where it began means nothing any more, so it throws nothing.
+    @Test func turningThePhoneCallsOffAPull() async throws {
+        var p = CyclerPlayer()
+        p.frames(10)
+        try await p.aim(Self.pull)
+        p.scene.size = CGSize(width: 844, height: 390)
+        p.frames(2)
+        #expect(p.game.aim == nil)
+        p.move(Vec2(200, 100))
+        p.frames(2)
+        p.up(Vec2(200, 100))
+        p.frames(30)
+        #expect(p.launches.isEmpty && p.game.aim == nil)
+        // The next one is as good as any.
+        try await p.aim(Self.pull)
+        p.up(try #require(p.game.aim?.finger))
+        #expect(p.launches.count == 1)
+    }
+
+    /// Nor does a button held on the pill go on filling once the pill has moved out from under the finger.
+    @Test func turningThePhoneCallsOffAHeldButton() {
+        var p = CyclerPlayer.flying()
+        let id = p.first
+        p.pick(id)
+        p.down(p.pill(.retire))
+        p.frames(15)
+        #expect(p.scene.pill.held > 0.3)
+        p.scene.size = CGSize(width: 844, height: 390)
+        p.frames(60)
+        #expect(p.game.state.probe(id) != nil && p.picked == id)
+    }
+
     @Test func emptySpacePansAndTwoFingersZoom() {
         var p = CyclerPlayer()
         let from = Vec2(-120, 250), scale = p.scene.frameCamera.camera.scale
