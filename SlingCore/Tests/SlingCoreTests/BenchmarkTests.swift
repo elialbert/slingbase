@@ -26,4 +26,20 @@ struct BenchmarkTests {
         #expect(prediction?.sampleSteps.count == 1001)
         print("benchmark: predict 10k steps, 10 massive + 4 ships: \(elapsed)")
     }
+
+    /// 0017: planets on rails against the same planets integrated. The best of
+    /// several alternating runs, so a busy machine hurts both alike.
+    @Test func railedAgainstIntegratedPlanets() throws {
+        let steps = 5_000
+        let railed = try CyclerFixture.world(ships: 10), integrated = try CyclerFixture.world(ships: 10, onRails: false)
+        let clock = ContinuousClock()
+        var best = (railed: Duration.seconds(1e6), integrated: Duration.seconds(1e6))
+        for _ in 0..<7 {
+            var a = railed, b = integrated
+            best.railed = min(best.railed, try clock.measure { try a.advance(steps: steps) })
+            best.integrated = min(best.integrated, try clock.measure { try b.advance(steps: steps) })
+            #expect(a.step == steps && b.step == steps)
+        }
+        print("benchmark: a step, star + 3 planets + 10 ships: on rails \(best.railed / steps), integrated \(best.integrated / steps)")
+    }
 }

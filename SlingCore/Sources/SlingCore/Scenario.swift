@@ -43,6 +43,14 @@ public enum Scenario {
         return (primary.position + radial * rp, primary.velocity + tangent * speed)
     }
 
+    /// Angular speed (radians per game second, counterclockwise) of a circular
+    /// orbit of `radius` around `primary`, `√(GM/r³)`: the `Rail.angularSpeed`
+    /// of a body that moves as gravity would move it. Unsoftened, and the
+    /// satellite's own mass is ignored.
+    public static func circularAngularSpeed(around primary: Body, radius: Double, config: Config = .standard) -> Double {
+        ((config.gravitationalConstant * primary.mass) / (radius * radius * radius)).squareRoot()
+    }
+
     /// Escape speed (unsoftened) from `primary` at distance `radius`.
     public static func escapeSpeed(from primary: Body, radius: Double, config: Config = .standard) -> Double {
         (2 * config.gravitationalConstant * primary.mass / radius).squareRoot()
@@ -55,9 +63,9 @@ public enum Scenario {
     }
 
     /// μ for the relative orbit. A free primary recoils, so the two-body
-    /// problem uses G·(M + m). A pinned primary never moves, so the satellite
-    /// only feels G·M and its own mass doesn't enter.
+    /// problem uses G·(M + m). A pinned or railed primary has no recoil, so the
+    /// satellite only feels G·M and its own mass doesn't enter.
     static func gravitationalParameter(_ primary: Body, _ satelliteMass: Double, _ config: Config) -> Double {
-        config.gravitationalConstant * (primary.pinned ? primary.mass : primary.mass + satelliteMass)
+        config.gravitationalConstant * (primary.pinned || primary.rail != nil ? primary.mass : primary.mass + satelliteMass)
     }
 }
