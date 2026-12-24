@@ -14,6 +14,10 @@ import Foundation
 /// A value that holds only where it is: use it from any one queue.
 struct CyclerSaveFiles: Sendable {
     let folder: URL
+    /// Before each move of a file, from and to. For tests, which wait in it, or throw.
+    var onMove: (@Sendable (URL, URL) throws -> Void)?
+
+    init(folder: URL) { self.folder = folder }
 
     /// The app's own.
     static let standard = CyclerSaveFiles(folder: URL.applicationSupportDirectory.appending(path: "cycler", directoryHint: .isDirectory))
@@ -49,15 +53,51 @@ struct CyclerSaveFiles: Sendable {
         try move(unfinished, onto: newest)
     }
 
-    /// Makes `save`, a new game, the newest and the previous one too, and the
-    /// newest until now the last game: the only one there is of that. At every
-    /// moment on the way there is a whole game to open, the old one or the new.
-    func startOver(with save: CyclerSave) throws {
-        try writeUnfinished(save)
-        if disk.fileExists(atPath: newest.path) { try keepNewest(as: last, by: nextLast) }
-        try move(unfinished, onto: newest)
+    /// `old`, the game there is, is left for `new`: that is the newest and the previous one
+    /// from now on, and `old` as it was at its very end is the last game, the only one there is of that.
+    ///
+    /// All of it or nothing: if it throws, `old` is the newest still, and the last game
+    /// the one it was. Stopped anywhere on the way there is a whole game to open, the old one or the
+    /// new, and once it is the new one the old one is whole as well (`load` puts it in its place).
+    func startOver(leaving old: CyclerSave, with new: CyclerSave) throws {
+        try finishStartOver(to: old)
+        do {
+            try write(old)
+            try writeUnfinished(new)
+            try copyNewest(to: nextLast)
+            // This is the moment.
+            try move(unfinished, onto: newest)
+        } catch {
+            for draft in [unfinished, nextLast] { try? disk.removeItem(at: draft) }
+            throw error
+        }
+        do { try move(nextLast, onto: last) } catch {
+            // (should this fail too, the old game is whole where it is, and is written again as it goes on)
+            try move(nextLast, onto: newest)
+            throw error
+        }
         // (or, should the new one ever turn out bad, the game that was left would come back in its place)
-        try keepNewest(as: previous, by: nextPrevious)
+        do { try keepNewest(as: previous, by: nextPrevious) } catch {
+            CyclerKeeper.log.error("the previous save is of the game that was left: \(error, privacy: .public)")
+        }
+        flush()
+    }
+
+    /// If starting over was stopped after its moment, with `now` the new game, the one
+    /// that was left still has to become the last. Stopped before, it is a copy of `now`, and no use.
+    private func finishStartOver(to now: CyclerSave) throws {
+        do {
+            guard let left = try open(nextLast) else { return }
+            if left.session.state.system != now.session.state.system { return try move(nextLast, onto: last) }
+        } catch where Self.isBad(error) {}
+        try disk.removeItem(at: nextLast)
+    }
+
+    /// Everything so far is on the disk itself, and not only on its way there.
+    private func flush() {
+        guard let file = try? FileHandle(forReadingFrom: newest) else { return }
+        if fcntl(file.fileDescriptor, F_FULLFSYNC) == -1 { try? file.synchronize() }
+        try? file.close()
     }
 
     /// `save` on the disk, whole, under a name nobody reads.
@@ -82,14 +122,19 @@ struct CyclerSaveFiles: Sendable {
 
     /// A copy of the newest as `place`, made whole as `draft` first.
     private func keepNewest(as place: URL, by draft: URL) throws {
+        try copyNewest(to: draft)
+        try move(draft, onto: place)
+    }
+
+    private func copyNewest(to draft: URL) throws {
         try? disk.removeItem(at: draft)
         try disk.copyItem(at: newest, to: draft)
         try? disk.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: draft.path)
-        try move(draft, onto: place)
     }
 
     /// In one step, whatever was at `to`.
     private func move(_ from: URL, onto to: URL) throws {
+        try onMove?(from, to)
         guard rename(from.path, to.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
@@ -105,7 +150,11 @@ struct CyclerSaveFiles: Sendable {
     func load() throws -> CyclerSave? {
         for file in [newest, previous] {
             do {
-                if let save = try open(file) { return save }
+                guard let save = try open(file) else { continue }
+                do { try finishStartOver(to: save) } catch {
+                    CyclerKeeper.log.error("the game that was left isn't in its place: \(error, privacy: .public)")
+                }
+                return save
             } catch where Self.isBad(error) {
                 CyclerKeeper.log.error("\(file.lastPathComponent, privacy: .public) is no game: \(error, privacy: .public)")
                 try moveAside(file, as: "unreadable")

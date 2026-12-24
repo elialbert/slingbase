@@ -427,6 +427,8 @@ final class CyclerScene: SKScene, CyclerHands {
 
     /// What a button of the pill does, tapped, held for long enough, or through VoiceOver.
     func act(_ button: CyclerPill.Button) {
+        // (this game is over, and saved as it is: VoiceOver could still ask)
+        guard curtain.act != .leaving else { return }
         let thing = game.picked?.thing
         switch button {
         case .letGo: game.unpick()
@@ -447,6 +449,13 @@ final class CyclerScene: SKScene, CyclerHands {
         onStartOver()
     }
 
+    /// The game that was to end doesn't: there was no saving the next one.
+    func goOn() {
+        curtain.comeBack()
+        onHand?(.deny)
+        UIAccessibility.post(notification: .announcement, argument: "Can't start over now. This game goes on")
+    }
+
     /// The light as the hold on that button goes, and the game's clock with it.
     private func dim(_ seconds: Double) {
         let held = pill.held(.startOver), before = holdTicks
@@ -457,6 +466,7 @@ final class CyclerScene: SKScene, CyclerHands {
         isWindingDown = held > 0
         let isDark = curtain.frame(seconds, held: held)
         game.slowing = curtain.act == .leaving ? 1 : held
+        if curtain.act == .leaving { game.unpick() }
         drawCurtain()
         if isDark { onDark?() }
     }
@@ -571,6 +581,7 @@ final class CyclerScene: SKScene, CyclerHands {
     func interrupt() {
         fingers.drop()
         game.interrupt()
+        voice?.interrupt()
     }
 
     // MARK: Events
@@ -833,6 +844,7 @@ final class CyclerScene: SKScene, CyclerHands {
     /// Tests: the box the active camera would hold now.
     var subjectForTesting: CyclerFraming.Box? { subject(game.aim, game.picked?.thing)?.box }
     var fingersForTesting: CyclerFingers { fingers }
+    var voiceForTesting: CyclerVoice? { voice }
     var projectionStorageForTesting: UnsafeRawPointer? { projection.storageForTesting }
     #endif
 }

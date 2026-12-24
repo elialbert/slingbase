@@ -19,8 +19,10 @@ final class CyclerVoice {
     private var probes: [(id: BodyID, element: LiveElement)] = []
     private var stations: [(id: StationID, element: LiveElement)] = []
     private var picked: CyclerThing?, isListed = false
-    /// The game's end has been asked for once, and is waiting to be asked for again, from and until then (`CyclerGame.time`).
-    private var asked: ClosedRange<Double>?
+    /// The game's end has been asked for once, and is waiting to be asked for again, from and until then.
+    private var asked: ClosedRange<ContinuousClock.Instant>?
+    /// The time that goes on whatever the game's does, and while the phone sleeps. Tests have their own.
+    var now: () -> ContinuousClock.Instant = { .now }
 
     init(_ scene: CyclerScene, in view: SKView) {
         self.scene = scene
@@ -143,23 +145,26 @@ final class CyclerVoice {
 
     static let question = "Double-tap again to end this game"
     /// How long the question stands, and how soon it can be answered, s.
-    private static let askedFor = 10.0, atOnce = 0.4
+    private static let askedFor = Duration.seconds(10), atOnce = Duration.seconds(0.4)
 
     private var isAsked: Bool {
-        guard let asked, let time = scene?.game.time else { return false }
-        return time <= asked.upperBound
+        guard let asked else { return false }
+        return now() <= asked.upperBound
     }
+
+    /// The app has left the screen, or the like: what was asked before that is forgotten.
+    func interrupt() { asked = nil }
 
     private func askToStartOver() {
         guard let scene else { return }
         scene.onTouch?()
-        let time = scene.game.time
+        let time = now()
         if isAsked {
             guard let asked, time >= asked.lowerBound else { return }
             self.asked = nil
             scene.act(.startOver)
         } else {
-            asked = time + Self.atOnce...time + Self.askedFor
+            asked = time.advanced(by: Self.atOnce)...time.advanced(by: Self.askedFor)
             scene.game.keepPick()
             scene.onWindDown?()
             UIAccessibility.post(notification: .announcement, argument: Self.question)

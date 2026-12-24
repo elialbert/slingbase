@@ -178,7 +178,8 @@ final class CyclerGame {
         time += real
         // A pick doesn't outstay its use; a hand on something keeps it, and a seed stays until it is let go of.
         if aim != nil || isSeedInHand { keepPick() } else if let picked, time > picked.until { unpick() }
-        let ran = clock.advance(seconds: real, toward: rate, dt: dt)
+        // (at a standstill not a step more, however the rate eases: a game that is over is on disk as it is)
+        let ran = clock.advance(seconds: slowing < 1 ? real : 0, toward: rate, dt: dt)
         for _ in 0..<max(0, ran.steps) { stepOnce() }
         session.trimLog(keeping: Self.logKept)
         for event in session.takeEvents() { heard(event) }

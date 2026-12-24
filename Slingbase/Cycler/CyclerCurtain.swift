@@ -22,6 +22,9 @@ struct CyclerCurtain {
 
     mutating func leave() { act = .leaving }
 
+    /// The game being left isn't, after all: the light comes back from wherever it was.
+    mutating func comeBack() { act = .arriving }
+
     /// `held`: how far the hold has got, 0...1. True once, as the last light goes from a game being left.
     mutating func frame(_ seconds: Double, held: Double) -> Bool {
         switch act {

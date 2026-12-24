@@ -87,16 +87,15 @@ final class CyclerKeeper {
         }
     }
 
-    /// `old` is over, and `new` is the game from now on: on disk at once, with `old` kept beside it as the last one.
-    func startOver(leaving old: CyclerSave, with new: CyclerSave) {
+    /// `old` is over, and `new` is the game from now on. Back once that is so on disk, with
+    /// `old` kept beside it as the last one; if it throws, `old` is the game there still.
+    func startOver(leaving old: CyclerSave, with new: CyclerSave) async throws {
         since = 0
         count += 1
         let assertion = Assertion()
-        queue.async { [files] in
-            // (as it was at the very end; if that can't be written, as it was a few seconds before)
-            do { try files.write(old) } catch { Self.log.error("the end of a game isn't saved: \(error, privacy: .public)") }
-            do { try files.startOver(with: new) } catch { Self.log.error("not started over on disk: \(error, privacy: .public)") }
-            Task { @MainActor in assertion.end() }
+        defer { assertion.end() }
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            queue.async { [files] in done.resume(with: Result { try files.startOver(leaving: old, with: new) }) }
         }
     }
 

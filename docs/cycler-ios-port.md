@@ -227,7 +227,9 @@ is every game from before 0027.
   this and more by other means than the generator's: 2000 seeds optimised (`scripts/ci.sh`), 16 in a debug build.
 - **Starting over.** On Tide's pill, at the far end: held for 1.5 s, while the light and the game's clock go down.
   Under VoiceOver it asks once, and a second activation answers. `CyclerGames` makes the next system during the
-  hold, writes the new game the moment it is done, and changes the scenes in the dark.
+  hold, and changes the scenes in the dark, once the new game is on disk and not before. If it can't be written, the
+  light comes back and the old game goes on. On disk it is all or nothing, and a kill halfway is put right by
+  the next launch (`CyclerSaveFiles.startOver`).
 - **The last game.** The game that was left is kept as `game.sav.last`: one, and the next start-over takes its
   place. There is no way back to it in the app. By hand: put it in the place of `game.sav`.
 - **In Debug.** `-SBSeed 7` starts in the system of that seed.

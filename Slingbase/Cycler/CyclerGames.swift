@@ -59,13 +59,26 @@ final class CyclerGames {
         guard let next else { return }
         Task {
             let fresh = await next.value
-            self.next = nil
-            // From here on this is the game there is, even if the app is gone in the next moment.
+            // (nothing more of the old game is written, or it could come after the new one)
             scene.keeper = nil
-            keeper?.startOver(leaving: scene.save, with: fresh)
+            do { try await keeper?.startOver(leaving: scene.save, with: fresh) } catch {
+                CyclerKeeper.log.error("not started over, since it can't be saved: \(error, privacy: .public)")
+                return callOff()
+            }
+            // From here on this is the game there is, even if the app is gone in the next moment.
+            self.next = nil
             change?.fresh = fresh
             changeScenes()
         }
+    }
+
+    /// The new game isn't on disk, so the old one goes on, on screen as there.
+    private func callOff() {
+        change = nil
+        scene.keeper = keeper
+        // (the app may have left the screen meanwhile, with nobody to save it)
+        keeper?.keep(scene.save)
+        scene.goOn()
     }
 
     /// Once there is nothing to be seen, and something to come.
