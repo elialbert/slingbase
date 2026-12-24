@@ -19,7 +19,17 @@ struct CyclerProjection {
     private(set) var origin = Vec2.zero
     /// The frame moves: a path's shape in it is new every frame.
     private(set) var isMoving = false
+    /// (Don't keep a projection from one frame to the next: with this shared,
+    /// `update` would have to allocate it anew. Keep its `look`.)
     private var parts: [Part] = []
+
+    /// What decides how a path is drawn, but for the parts of a moving frame.
+    struct Look: Equatable {
+        fileprivate var camera = Camera(scale: 1)
+        fileprivate var origin = Vec2.zero
+        fileprivate var isMoving = false
+    }
+    var look: Look { Look(camera: camera, origin: origin, isMoving: isMoving) }
 
     var scale: Double { camera.scale }
     /// The world point in the middle of the screen.
@@ -50,10 +60,13 @@ struct CyclerProjection {
         return camera.worldToScreen(p - o)
     }
 
-    /// Everything drawn from this one would be drawn the same from `other`.
-    func looksLike(_ other: CyclerProjection) -> Bool {
-        !isMoving && !other.isMoving && camera == other.camera && origin == other.origin
-    }
+    /// Everything drawn when it looked like `old` would be drawn the same now.
+    func looksLike(_ old: Look) -> Bool { !isMoving && look == old }
+
+    #if DEBUG
+    /// Tests: where its storage is, to see that it stays there.
+    var storageForTesting: UnsafeRawPointer? { parts.withUnsafeBytes { $0.baseAddress } }
+    #endif
 }
 
 /// What everything that draws is handed each frame.

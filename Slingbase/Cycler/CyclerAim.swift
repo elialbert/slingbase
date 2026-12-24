@@ -75,7 +75,10 @@ struct LaunchAim {
     var want: Launch?
     /// The throw last asked about,
     var asked: PlannedLaunch?
-    /// and the newest road that has come back: what is drawn, and what flies.
+    /// the newest road that has come back, not drawn yet,
+    var ready: CyclerRoad?
+    /// and the one on screen: what flies. It changes only as a frame is about
+    /// to be drawn, never between that and the finger lifting.
     var shown: CyclerRoad?
 
     var pull: Vec2 { finger - start }

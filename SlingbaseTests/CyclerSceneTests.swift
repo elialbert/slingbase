@@ -97,6 +97,90 @@ struct CyclerSceneTests {
         #expect(checked == 300)
     }
 
+    /// A newer road that comes back after the last frame hasn't been seen: the one on screen flies.
+    @Test func aRoadThatComesBackBetweenTheFrameAndTheReleaseIsNotThrown() async throws {
+        var p = CyclerPlayer()
+        try await p.aim(Self.pull)
+        let a = try #require(p.game.aim?.shown), planA = try #require(a.planned)
+        let end = p.tide + Vec2(-30, 90)
+        p.move(end)
+        p.frames(1, every: 0)       // A drawn again, B asked for
+        #expect(p.game.aim?.shown?.serial == a.serial)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while p.game.aim?.ready == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        let b = try #require(p.game.aim?.ready?.planned, "B never came back")
+        #expect(b.launch != planA.launch)
+        #expect(p.game.aim?.shown?.serial == a.serial)
+        p.up(end)
+        #expect(p.launches.map(\.action) == [.launch(planA.launch)] && p.launches.map(\.step) == [planA.step])
+        #expect(p.game.look?.road.serial == a.serial)
+    }
+
+    /// A flick leaves at once, before a launch let go of earlier but planned
+    /// for later: each keeps its own name, and the road shown is the flick's.
+    @Test func aFlickThatOvertakesAPlannedLaunchShowsItsOwnRoad() async throws {
+        var p = CyclerPlayer()
+        try await p.aim(Self.pull)
+        let planned = try #require(p.game.aim?.shown?.planned)
+        p.up(try #require(p.game.aim?.finger))
+        let start = p.tide, flick = Vec2(-30, 90)
+        p.down(start)
+        p.move(start + flick)
+        p.up(start + flick)
+        #expect(p.launches.count == 2)
+        #expect(p.launches[0].step < planned.step && p.launches[1].step == planned.step)
+        guard case let .launch(flicked) = p.launches[0].action else { return #expect(Bool(false), "not a launch") }
+
+        p.frames(30)
+        #expect(p.game.state.probes.count == 2)
+        let game = p.game
+        try await p.wait("no road after the flick") { game.look != nil }
+        let road = try #require(p.game.look?.road), first = p.game.state.probes[0]
+        #expect(first.born == p.launches[0].step)
+        #expect(road.probe == first.id)
+        // It is the flick's path: where that probe goes.
+        var alone = CyclerSession()
+        alone.advance(steps: first.born)
+        try alone.commit(.launch(flicked))
+        let last = try #require(road.path.steps.dropFirst(20).first)
+        alone.advance(steps: last - alone.step)
+        #expect(alone.world.body(first.id)?.position == road.path.positions[20])
+    }
+
+    /// The road of a launch aimed while another waits to leave is named for the probe it will be.
+    @Test func aRoadAimedBehindAWaitingLaunchIsNamedForItsOwnProbe() async throws {
+        var p = CyclerPlayer()
+        try await p.aim(Self.pull)
+        p.up(try #require(p.game.aim?.finger))
+        try await p.aim(Vec2(-30, 90))
+        p.up(try #require(p.game.aim?.finger))
+        #expect(p.launches.count == 2)
+        let named = try #require(p.game.look?.road.probe), step = p.launches[1].step
+        p.frames(60)
+        #expect(p.game.state.probes.first { $0.id == named }?.born == step)
+    }
+
+    /// Following a planet lays every wake and road afresh each frame, in the same storage.
+    @Test func followingAPlanetKeepsTheProjectionsStorage() async throws {
+        var p = CyclerPlayer()
+        try await p.aim(Self.pull)
+        p.up(try #require(p.game.aim?.finger))
+        p.frames(60)
+        let dune = Cycler.planets[1].id, at = try #require(p.scene.screenPoint(of: dune))
+        for _ in 0..<2 {
+            p.down(at)
+            p.up(at)
+        }
+        #expect(p.scene.frameCamera.frame == dune)
+        p.frames(90)
+        #expect(p.scene.roadPiecesForTesting.look > 0)
+        let storage = try #require(p.scene.projectionStorageForTesting)
+        for _ in 0..<30 {
+            p.frames(1)
+            #expect(p.scene.projectionStorageForTesting == storage)
+        }
+    }
+
     /// Whatever was thrown before the road could be worked out still flies, and its road follows.
     @Test func aFlickFasterThanItsRoadStillThrows() async throws {
         var p = CyclerPlayer()

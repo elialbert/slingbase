@@ -169,6 +169,18 @@ final class CyclerGame {
         return n
     }
 
+    /// Which probe a launch asked for now, to leave at `step`, will be. They are
+    /// numbered as they leave, not as they were asked for: one waiting for a
+    /// later step comes after it.
+    private func probeID(leavingAt step: Int) -> BodyID {
+        var n = state.nextID.rawValue
+        for entry in session.log.reversed() {
+            guard entry.step >= session.step else { break }
+            if case .launch = entry.action, entry.step <= step { n += 1 }
+        }
+        return BodyID(n)
+    }
+
     /// Whether Tide has a probe for a finger to throw.
     var canLaunch: Bool { state.slotsReady > leaving }
 
@@ -211,10 +223,9 @@ final class CyclerGame {
         guard let a = aim else { return }
         cancelPull()
         guard let want = a.want, canLaunch else { return }
-        let id = BodyID(state.nextID.rawValue + leaving)
         // What was on screen is what flies, to the bit, as long as its moment hasn't passed.
-        var throwing = PlannedLaunch(launch: want, step: session.step, id: id), road: CyclerRoad?
-        if let shown = a.shown, let planned = shown.planned, planned.step >= session.step, planned.id == id {
+        var throwing = PlannedLaunch(launch: want, step: session.step, id: probeID(leavingAt: session.step)), road: CyclerRoad?
+        if let shown = a.shown, let planned = shown.planned, planned.step >= session.step, planned.id == probeID(leavingAt: planned.step) {
             throwing = planned
             road = shown
         }
@@ -225,7 +236,7 @@ final class CyclerGame {
             lookFor = nil
         } else {
             look = nil
-            lookFor = id
+            lookFor = throwing.id
         }
     }
 
@@ -239,19 +250,24 @@ final class CyclerGame {
         guard let a = aim else { return }
         guard var want = a.want else {
             aim?.asked = nil
+            aim?.ready = nil
             aim?.shown = nil
             aimRunner.cancel()
             return
         }
+        if let ready = a.ready {
+            aim?.shown = ready
+            aim?.ready = nil
+        }
         want.load = load
-        let id = BodyID(state.nextID.rawValue + leaving)
-        if let asked = a.asked, asked.launch == want, asked.id == id, asked.step >= session.step + 3 { return }
-        let plan = PlannedLaunch(launch: want, step: session.step + Cycler.lead, id: id)
+        if let asked = a.asked, asked.launch == want, asked.step >= session.step + 3, asked.id == probeID(leavingAt: asked.step) { return }
+        let step = session.step + Cycler.lead
+        let plan = PlannedLaunch(launch: want, step: step, id: probeID(leavingAt: step))
         aim?.want = want
         aim?.asked = plan
         aimRunner.ask(.launch(plan), of: session) { [weak self] road in
             guard let self, aim?.serial == a.serial, aim?.want != nil else { return }
-            aim?.shown = road
+            aim?.ready = road
         }
     }
 

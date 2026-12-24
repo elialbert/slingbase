@@ -28,13 +28,13 @@ final class CyclerProbes {
     /// One for each of the game's wakes.
     private let wakes: [LinePool]
     /// What each was last drawn from: it is left alone while nothing in it would change.
-    private var drawn: [(version: Int, view: CyclerProjection)]
+    private var drawn: [(version: Int, look: CyclerProjection.Look)]
     private let colors = Glow.allCases.map(WakeColors.init)
     private let threadColors = Glow.allCases.map(\.color)
 
     init(_ textures: CyclerTextures, wakes count: Int, z: Double) {
         wakes = (0..<count).map { _ in LinePool(WakeLog.capacity, textures, z: z) }
-        drawn = Array(repeating: (-1, CyclerProjection()), count: count)
+        drawn = Array(repeating: (-1, CyclerProjection.Look()), count: count)
         wakes.forEach { node.addChild($0.node) }
     }
 
@@ -71,11 +71,11 @@ final class CyclerProbes {
         }
         func point(_ i: Int) -> Vec2 { f.view.screen(log[i].place, atStep: Double(log[i].step)) }
         guard log.count > 0 else { return pool.clear() }
-        if drawn[k].version == log.version, f.view.looksLike(drawn[k].view) {
+        if drawn[k].version == log.version, f.view.looksLike(drawn[k].look) {
             let p = piece(0)
             return pool.moveFirst(head, point(0), p.width, p.color, p.alpha)
         }
-        drawn[k] = (log.version, f.view)
+        drawn[k] = (log.version, f.view.look)
         pool.begin()
         var from = head
         for i in 0..<log.count {

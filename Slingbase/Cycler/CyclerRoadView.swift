@@ -20,7 +20,7 @@ final class CyclerRoadView {
     private let ghosts: [SKSpriteNode]
     private struct Key {
         let serial: Int, from: Int, alpha: Double, aiming: Bool, stage: Int
-        let view: CyclerProjection
+        let look: CyclerProjection.Look
     }
     private var laid: Key?
 
@@ -113,12 +113,12 @@ final class CyclerRoadView {
     private func isLaid(_ road: CyclerRoad, _ from: Int, _ alpha: Double, _ aiming: Bool, _ f: CyclerFrame) -> Bool {
         guard let laid else { return false }
         return laid.serial == road.serial && laid.from == from && laid.alpha == alpha && laid.aiming == aiming
-            && laid.stage == f.game.state.stage && f.view.looksLike(laid.view)
+            && laid.stage == f.game.state.stage && f.view.looksLike(laid.look)
     }
 
     private func lay(_ road: CyclerRoad, _ from: Int, _ alpha: Double, _ aiming: Bool, _ f: CyclerFrame,
                      fade: (Int) -> Double, point: (Int) -> Vec2) {
-        laid = Key(serial: road.serial, from: from, alpha: alpha, aiming: aiming, stage: f.game.state.stage, view: f.view)
+        laid = Key(serial: road.serial, from: from, alpha: alpha, aiming: aiming, stage: f.game.state.stage, look: f.view.look)
         let read = road.reading, n = road.path.steps.count, dt = Cycler.engine.dt
         ribbon.begin()
         var last = from, a = point(from)

@@ -420,6 +420,7 @@ final class CyclerScene: SKScene, CyclerHands {
     /// Tests: pieces of ribbon in the road under the thumb, and in the one last thrown.
     var roadPiecesForTesting: (ahead: Int, look: Int) { (ahead.pieces, look.pieces) }
     var fingersForTesting: CyclerFingers { fingers }
+    var projectionStorageForTesting: UnsafeRawPointer? { projection.storageForTesting }
     #endif
 }
 

@@ -12,7 +12,9 @@ struct CyclerRoad: Sendable {
     /// The samples its ribbon is drawn through: near together where it bends.
     let joints: [Int]
 
-    var probe: BodyID { path.probe.id }
+    /// Whose it is. (The path of a launch doesn't know of others still waiting
+    /// to leave before it; its plan does.)
+    var probe: BodyID { planned?.id ?? path.probe.id }
     var crashes: Bool { path.end?.reason == .crash }
 
     enum Question: Sendable {
