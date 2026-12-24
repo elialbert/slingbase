@@ -11,6 +11,8 @@ public enum SeedKind: Equatable, Sendable, CaseIterable {
 /// What a launch flings.
 public enum Load: Equatable, Sendable {
     case light, heavy, seed(SeedKind)
+    /// Converts the first planet it touches. It unfolds into nothing.
+    case builder
 
     var seedKind: SeedKind? { if case let .seed(kind) = self { kind } else { nil } }
 }
@@ -33,7 +35,7 @@ struct SlotSet: Equatable, Sendable {
     }
 }
 
-/// A probe, or a seed in flight. Its motion is the engine's, under the same id;
+/// A probe, a seed or the builder in flight. Its motion is the engine's, under the same id;
 /// this is everything else about it.
 public struct Probe: Equatable, Sendable {
     /// How a pass by one slinger is going.
@@ -90,6 +92,8 @@ public struct Probe: Equatable, Sendable {
     public let heavy: Bool
     /// A seed in flight skims nothing and carries nothing, and can be unfolded.
     public internal(set) var seed: SeedKind?
+    /// The builder skims and carries nothing either, and neither slingshots nor gates do anything to it.
+    public let isBuilder: Bool
     /// Ore in its hold,
     public internal(set) var cargo = 0.0
     /// and what that is worth (ore × grade).
@@ -114,24 +118,28 @@ public struct Probe: Equatable, Sendable {
         self.born = born
         heavy = load == .heavy
         seed = load.seedKind
-        fuel = seed == nil ? config.probeTank : config.seedTank
+        isBuilder = load == .builder
+        fuel = load.seedKind == nil && load != .builder ? config.probeTank : config.seedTank
     }
+
+    /// Neither a seed nor the builder: it has a slot, skims, and brings what it skims home.
+    public var isProbe: Bool { seed == nil && !isBuilder }
 
     public func isAttuned(_ c: CyclerConfig) -> Bool { streak >= c.attuneAfter }
     /// Most nudge Δv it holds.
-    public func tank(_ c: CyclerConfig) -> Double { seed == nil ? c.probeTank : c.seedTank }
+    public func tank(_ c: CyclerConfig) -> Double { isProbe ? c.probeTank : c.seedTank }
     /// Most ore it holds.
     public func hold(_ c: CyclerConfig) -> Double { c.cargoCap * (heavy ? Cycler.heavyHold : 1) }
     /// How far it skims from.
     public func reach(_ c: CyclerConfig) -> Double {
         c.skimRadius * (heavy ? Cycler.heavyReach : 1) * (isAttuned(c) ? c.attuneReach : 1)
     }
-    /// Does its hold take ore of this grade now? (A full one only trades up.) A seed takes none.
+    /// Does its hold take ore of this grade now? (A full one only trades up.) A seed takes none, nor does the builder.
     public func takes(grade: Double, _ c: CyclerConfig) -> Bool {
-        seed == nil && Hold(cargo: cargo, worth: worth, capacity: hold(c)).takes(grade: grade)
+        isProbe && Hold(cargo: cargo, worth: worth, capacity: hold(c)).takes(grade: grade)
     }
     /// Thrust of its nudges, u/s².
-    public var acceleration: Double { heavy ? Cycler.heavyAccel : Cycler.nudgeAccel }
+    public var acceleration: Double { isBuilder ? Cycler.builderAccel : heavy ? Cycler.heavyAccel : Cycler.nudgeAccel }
 }
 
 /// Something unfolded from a seed. Not an engine body: it rides `orbit`.
@@ -201,6 +209,13 @@ public struct CyclerState: Equatable, Sendable {
     public internal(set) var stations: [Station] = []
     public internal(set) var returningSeeds: [ReturningSeed] = []
     public internal(set) var flow = Flow()
+    /// The planets converted, in the order they were, and how far their panels have grown.
+    public internal(set) var rings = Rings()
+    /// The step the builder is back at Tide, if it is on its way.
+    public internal(set) var builderBack: Int?
+    /// The step the last ring, home's, closed at: the game is finished. Nothing can be launched
+    /// from then on, and all else here stays as it was then, but for what is still in flight.
+    public internal(set) var finished: Int?
 
     public init(config: CyclerConfig = CyclerConfig(), system: CyclerSystem = .classic) {
         self.config = config
@@ -218,8 +233,8 @@ public struct CyclerState: Equatable, Sendable {
 
     // MARK: What Tide has
 
-    /// Probes Tide can launch now. Seeds have no slot: they are their own.
-    public var slotsReady: Int { slots - cooling.count - probes.count { $0.seed == nil } }
+    /// Probes Tide can launch now. Seeds have no slot, nor has the builder: they are their own.
+    public var slotsReady: Int { slots - cooling.count - probes.count { $0.isProbe } }
 
     /// Seeds of a kind Tide has been given so far.
     public func seedsOwned(_ kind: SeedKind) -> Int { Cycler.seedStages(kind).count { stage >= $0 } }
@@ -230,17 +245,30 @@ public struct CyclerState: Equatable, Sendable {
             - returningSeeds.count { $0.kind == kind }
     }
 
+    /// Is there a planet left for the builder?
+    public var hasPlanetToConvert: Bool { system.slingers.contains { rings[$0.id] == nil } }
+
+    /// Is it time for home's own ring? When every other planet's is closed.
+    var isHomeDue: Bool { rings.count == system.planets.count - 1 && rings.allSatisfy { $0.isClosed } }
+
+    /// Is the builder at Tide now? From stage 6 there is one, as long as there is a planet left for it.
+    public var isBuilderReady: Bool {
+        stage >= Cycler.builderStage && builderBack == nil && !probes.contains { $0.isBuilder } && hasPlanetToConvert
+    }
+
     /// Can the next launch be a heavy probe? From stage 3 every fourth slot can.
     public var nextIsHeavy: Bool {
         stage >= Cycler.heavyStage && probes.count { $0.heavy } < slots / Cycler.heavyShare
     }
 
-    /// Can Tide fling this now?
+    /// Can Tide fling this now? Nothing, once the game is finished.
     public func canLaunch(_ load: Load) -> Bool {
-        switch load {
+        guard finished == nil else { return false }
+        return switch load {
         case .light: slotsReady > 0
         case .heavy: slotsReady > 0 && nextIsHeavy
         case let .seed(kind): seedsReady(kind) > 0
+        case .builder: isBuilderReady
         }
     }
 

@@ -191,13 +191,14 @@ reboot, an update, a phone restored from its backup.
   Loaded and run on, it equals to the bit the game that was never saved (a test pins it).
 - **The format, for ever.** A line `cycler-save <version> <checksum>`, then JSON with every number
   that isn't whole as its bit pattern in hex. `CyclerSave` reads and writes it; `SaveV1` is version
-  1, `SaveV2` version 2 (0027: the system is in it, whole, and not only its seed).
+  1, `SaveV2` version 2 (0027: the system is in it, whole, and not only its seed),
+  `SaveV3` version 3 (0028: the builder, the rings, the end).
   **A save made by any build opens in every later one.** So a version that has shipped is never
   edited. A change of what is saved adds a version (new types beside `SaveV1`), keeps reading the
   older ones, and adds fixtures of the new one to `fixtures/cycler/saves/`
   (`CYCLER_WRITE_SAVES=1 swift test --package-path SlingCore --filter writeTheFixtures`, then what it
   prints goes in `SaveFixtures.swift`). `everySaveEverMadeOpens` is the promise. A version 1 save is of
-  the classic system, and is brought up to version 2 as it is read (`SaveV1.upgraded`).
+  the classic system, and is brought up to version 2 as it is read (`SaveV1.upgraded`), as one of version 2 is to 3: with no builder out and no rings.
 - **In Debug.** A launch with an `-SB…` argument, or for unit tests, neither loads nor saves, unless
   `-SBSave YES`. `-SBFresh YES` moves the game aside and starts over.
 - **Long games.** A step is an `Int`; a time is `step·dt`. After a hundred years without a pause the
@@ -214,7 +215,7 @@ is every game from before 0027.
 
 - **From a seed.** `CyclerSystem.generated(seed:)` draws drafts from the seed (SplitMix64) until one
   passes `Proof`: it has room; a plain throw skims a belt and comes home; another whips round a planet and
-  flies on; and that first throw, repeated whenever there is a probe, makes the first stage within
+  flies on; the builder can be flung to every other planet; and that first throw, repeated whenever there is a probe, makes the first stage within
   180 s. So every seed gives a good system. About two drafts in five are refused, most for want of room.
   The generator may change from one version of the app to the next: a save has the system in it.
 - **What varies.** Planets beyond home, 2 to 4, one of them heavy (1.4–2.3% of the star, anywhere in the order), the
@@ -235,6 +236,23 @@ is every game from before 0027.
 - **The last game.** The game that was left is kept as `game.sav.last`: one, and the next start-over takes its
   place. There is no way back to it in the app. By hand: put it in the place of `game.sav`.
 - **In Debug.** `-SBSeed 7` starts in the system of that seed.
+
+## The endgame
+
+(0028: the rules; the web has none of it, and `golden.json` never comes to it.) Stage 6 (5000 banked, or a peak
+flow of 1400) gives Tide one **builder**, a `Load` of its own with no slot. `EndgameTests` is the specification.
+
+- **The builder** flies as a ship does, slow to turn (12 u/s², a tank of 30). It skims nothing, gates and slingshots do
+  nothing to it; Tide, relays and panels recharge it. The first planet it touches (`arrival`, checked after a step and before
+  the loss check, in the game and in the predictor) is converted, and it is gone. Lost, called home or done, it is back in 10 s,
+  while there is a planet left.
+- **Rings** (`CyclerState.rings`, in the order they were begun) are an arc of a planet's track, centred on the planet and
+  turning with it: `Ring.built` of `Ring.length`. The engine knows nothing of them. All worth handed over, anywhere, also
+  grows the oldest open one, by `1 / CyclerSystem.ringCost`. All the rings of a system together take `Cycler.ringsWorth`
+  (13 000), however many there are: some 10 to 15 minutes. Within 12 of the built arc a probe hands over and recharges
+  as at a relay (`Haven.panel`).
+- **The end.** When every other ring is closed, Tide's own begins; when that closes, `CyclerState.finished` is the step. Then
+  nothing can be launched, and a step only flies what is flying (gates still push it; it can be lost). It still saves and loads.
 
 ## Not in scope
 

@@ -52,7 +52,7 @@ final class CyclerSaveTests {
 
         var again = try reopen()
         expectSame(again, p)
-        #expect(!again.game.state.stations.isEmpty && !again.game.state.probes.isEmpty && again.game.state.stage == 5)
+        #expect(!again.game.state.stations.isEmpty && !again.game.state.probes.isEmpty && again.game.state.stage == Cycler.stages.count)
         #expect(again.game.chosen == .gate)
         #expect(again.game.picked == nil && again.game.aim == nil)
         #expect(again.scene.framingForTesting.home == home)
@@ -305,7 +305,7 @@ final class CyclerSaveTests {
         let p = CyclerPlayer.flying()
         try files.write(p.scene.save)
         try files.write(p.scene.save)
-        let newer = Self.sealed(Data(#"{"what":"later"}"#.utf8), version: 3)
+        let newer = Self.sealed(Data(#"{"what":"later"}"#.utf8), version: CyclerSave.version + 1)
         try newer.write(to: files.newest)
         let older = try Data(contentsOf: files.previous)
         // (not even the previous one is played: it would be saved over the newer)
@@ -317,7 +317,7 @@ final class CyclerSaveTests {
 
         // A bad one is moved aside even so, and the newer one behind it is left.
         try Data("not a game".utf8).write(to: files.newest)
-        #expect(throws: CyclerSaveError.newer(version: 3)) { try files.load() }
+        #expect(throws: CyclerSaveError.newer(version: CyclerSave.version + 1)) { try files.load() }
         #expect(names.count == 2 && names.contains("game.sav.prev"))
         try expectLeftAlone()
         #expect(try Data(contentsOf: files.previous) == newer)
@@ -369,7 +369,8 @@ final class CyclerSaveTests {
     static let oddWholes = [-(1 << 53), -1, 0, 1, 5, 99, 100, 1000, 1_000_000, 1 << 53]
 
     static func built() throws -> [String: Any] {
-        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/v2-built.sav").standardizedFileURL
+        // (of this build's version: what is spoiled is sealed as one)
+        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/v\(CyclerSave.version)-built.sav").standardizedFileURL
         let data = try Data(contentsOf: file), start = try #require(data.firstIndex(of: 10)) + 1
         return try #require(JSONSerialization.jsonObject(with: data[start...]) as? [String: Any])
     }
@@ -409,6 +410,22 @@ final class CyclerSaveTests {
         for probe in p.game.state.probes { _ = CyclerVoice.describe(probe, p.game.state.config) }
         for station in p.game.state.stations { _ = CyclerVoice.describe(station) }
         #expect(clock.now - start < .seconds(10), "\(what) took \(clock.now - start)")
+    }
+
+    /// A game in the endgame opens, is drawn and can be pulled on, with the builder in flight and when it is finished.
+    @Test(arguments: ["v3-endgame", "v3-finished"]) func anEndgameIsDrawn(name: String) throws {
+        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../fixtures/cycler/saves/\(name).sav").standardizedFileURL
+        let save = try CyclerSave(data: Data(contentsOf: file))
+        #expect(!save.session.state.rings.isEmpty)
+        exercise(save, name)
+        var p = CyclerPlayer(scene: CyclerScene(save))
+        let next = p.game.state.nextID
+        if let builder = p.game.state.probes.first(where: \.isBuilder) { p.game.pick(.probe(builder.id)) }
+        p.frames(1500)
+        #expect(p.game.state.finished == save.session.state.finished)
+        guard p.game.state.finished != nil else { return }
+        // Tide has nothing to give any more.
+        #expect(!p.game.canLaunch && p.game.state.nextID == next)
     }
 
     /// Whatever the loader lets by can be drawn and played with a finger, a field at a time and all at once.

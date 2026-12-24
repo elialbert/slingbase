@@ -2,7 +2,7 @@ import Foundation
 import SlingCore
 
 // The rules that decide where a probe goes: how it leaves, what a gate does to
-// it, what a nudge does to it, when it is gone. The game (`CyclerRules`) and
+// it, what a nudge does to it, what the builder reaches, when it is gone. The game (`CyclerRules`) and
 // every preview (`CyclerPredictor`) call these same functions at the same
 // point of a step, which is what makes a preview the flight. None is inlined:
 // two copies could be optimised to round differently (see `Rail.state`).
@@ -26,6 +26,19 @@ public func probeBody(id: BodyID, direction d: Vec2, dv: Double, atStep step: In
 func loss(of body: Body, lost: Double) -> LossReason? {
     if body.crash != nil { return .crash }
     return body.position.length > lost ? .escape : nil
+}
+
+/// The planet the builder is at after a step, if it is at one: not home, and none converted
+/// before. At any speed: it is so big that no step could take it across one unseen. Asked
+/// before `loss`, so it never crashes into the planet it converts.
+@inline(never)
+func arrival(of body: Body, rings: Rings, system: CyclerSystem, world: World) -> BodyID? {
+    // (in the order of their ids)
+    for planet in system.slingers where rings[planet.id] == nil {
+        guard let at = world.body(planet.id)?.position else { continue }
+        if (body.position - at).length <= Cycler.builderRadius + planet.drawnRadius { return planet.id }
+    }
+    return nil
 }
 
 /// The way a gate pushes at `step`, as an angle.

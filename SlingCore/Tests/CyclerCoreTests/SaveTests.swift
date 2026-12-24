@@ -77,7 +77,7 @@ struct SaveTests {
                 saves.append(read)
             }
         }
-        for kind in ["burning", "to burn", "asked for", "in a gate", "handing over", "passing a planet", "comet", "seed", "stage 0", "stage 5"] {
+        for kind in ["burning", "to burn", "asked for", "in a gate", "handing over", "passing a planet", "comet", "seed", "stage 0", "stage 6"] {
             #expect(seen.contains(kind), "\(kind) never came up")
         }
         #expect(whole.state.stations.count == 3)
@@ -115,7 +115,7 @@ struct SaveTests {
             .launch(Launch(direction: Vec2(0.6, 0.8), dv: 0.1)), .launch(Launch(direction: Vec2(1, 0), dv: 3, load: .light)),
             .launch(Launch(direction: Vec2(-1, -0.0), dv: 3, load: .heavy)), .launch(Launch(direction: Vec2(0, 1), dv: 3, load: .seed(.relay))),
             .launch(Launch(direction: Vec2(0, 1), dv: 3, load: .seed(.gate))), .nudge(Nudge(probe: id, deltaV: Vec2(0.1, -1e-300), startStep: 99)),
-            .retire(id), .deploy(id), .reclaim(station), .aimGate(station, turn: -.pi),
+            .retire(id), .deploy(id), .reclaim(station), .aimGate(station, turn: -.pi), .launch(Launch(direction: Vec2(0, -1), dv: 4, load: .builder)),
         ]
         for (k, action) in actions.enumerated() { try s.commit(action, atStep: 7 + k / 3) }
         let table = CyclerSave.Table(home: .init(frame: Cycler.star, center: Vec2(1.0 / 3, -7), scale: 0.7),
@@ -180,12 +180,15 @@ struct SaveTests {
         lines.append("\(s.rocks.count) rocks with \(n(s.rocks.reduce(0) { $0 + $1.ore })), comet \(s.comet.number) with \(n(s.comet.ore.reduce(0, +)))")
         for p in s.probes {
             let body = w.body(p.id)!
-            lines.append("\(p.id) \(p.seed.map { "\($0) seed" } ?? (p.heavy ? "heavy" : "light")) at \(at(body.position)) going \(at(body.velocity)), "
+            lines.append("\(p.id) \(p.seed.map { "\($0) seed" } ?? (p.isBuilder ? "builder" : p.heavy ? "heavy" : "light")) at \(at(body.position)) going \(at(body.velocity)), "
                 + "cargo \(n(p.cargo)) worth \(n(p.worth)), fuel \(n(p.fuel)), streak \(p.streak), brought \(n(p.brought))")
         }
         for t in s.stations {
             lines.append("\(t.kind) \(t.id.slot) a \(n(t.orbit.semiMajorAxis)) e \(n(t.orbit.eccentricity)), turn \(n(t.turn)), relayed \(n(t.relayed)), snap \(t.snap.map { "\($0.planet) \($0.side)" } ?? "none")")
         }
+        // (nor had versions 1 and 2 of this)
+        for r in s.rings { lines.append("ring of \(r.planet) from \(r.born), built \(n(r.built)) of \(n(r.length))") }
+        if !s.rings.isEmpty { lines.append("builder back \(s.builderBack.map(String.init) ?? "none"), finished \(s.finished.map(String.init) ?? "no")") }
         lines.append("burns \(w.pendingInputs.count) + \(w.activeBurns.count), asked for \(save.session.pending.map(\.step))")
         let table = save.table
         lines.append("home \(table.home.map { "\($0.frame) \(at($0.center)) \(n($0.scale))" } ?? "none"), followed \(table.followed.map { "\($0.frame) \(n($0.scale))" } ?? "none"), "
@@ -213,7 +216,7 @@ struct SaveTests {
         read.session.advance(steps: 3000)
         s.advance(steps: 3000)
         expectSame(read.session, s)
-        #expect(s.state.nextID > id || save.session.state.slotsReady == 0)
+        #expect(s.state.nextID > id || save.session.state.slotsReady == 0 || save.session.state.finished != nil)
     }
 
     /// Before there were others, every game was played in the classic system; and it goes on in it, written down anew.
@@ -223,6 +226,28 @@ struct SaveTests {
             #expect(save.session.state.system == .classic && save.session.state.system.seed == nil)
             #expect(try again(save.session).session.state == save.session.state)
         }
+    }
+
+    /// What a game has come to, in a few numbers: total, banked, the ore left, and where each probe is.
+    static func gist(_ s: CyclerSession) -> [Double] {
+        [s.state.total, s.state.banked, s.state.rocks.reduce(0) { $0 + $1.ore }]
+            + s.state.probes.flatMap { p in s.world.body(p.id).map { [$0.position.x, $0.position.y] } ?? [] }
+    }
+
+    /// Games from before the endgame go on as they did in the build that wrote them: what
+    /// they came to 3000 steps on was written down with the rules as they were before it (at b742086).
+    @Test(arguments: SaveFixtures.goneOn.keys.sorted()) func anOldGameGoesOnAsItDid(name: String) throws {
+        var s = try Self.fixture(name).session
+        s.advance(steps: 3000)
+        let now = Self.gist(s), then = try #require(SaveFixtures.goneOn[name])
+        if ProcessInfo.processInfo.environment["CYCLER_GIST"] != nil {
+            print("GIST \"\(name)\": \(now),")
+            var bits = s.world.bodies.flatMap { [$0.position.x, $0.position.y, $0.velocity.x, $0.velocity.y] } + s.state.rocks.map(\.ore) + s.state.flow.buckets
+            bits += s.state.probes.flatMap { [$0.cargo, $0.worth, $0.fuel, $0.brought, $0.gave, Double($0.streak), Double($0.overdriveEnd)] } + s.state.stations.map(\.relayed) + now
+            print("DIGEST \(name) \(SaveBits.hex(CyclerSave.checksum(bits.flatMap { SaveBits.hex($0.bitPattern).utf8 })))")
+        }
+        // Another machine's sines may differ in the last bit: see `GoldenTests.flight`, which this is.
+        #expect(now.count == then.count && zip(now, then).allSatisfy { abs($0 - $1) <= GoldenTests.flight * max(1, abs($1)) }, "\(now)")
     }
 
     /// Every fixture is looked at, and there are some of every version there has been.
@@ -268,6 +293,9 @@ struct SaveTests {
         }
         try write("generated", CyclerSave(session: #require(far), table: .init(followed: .init(frame: BodyID(6), center: .zero, scale: 1.1), chosen: .relay)))
         try write("comet", CyclerSave(session: #require(comet), table: .init(followed: .init(frame: Cycler.dune, center: .zero, scale: 1.25), chosen: .relay)))
+        let endgame = try EndgameTests.inTheMiddle(), finished = try EndgameTests.finished()
+        try write("endgame", CyclerSave(session: endgame, table: .init(home: .init(frame: Cycler.star, center: Vec2(3, 4), scale: 0.6))))
+        try write("finished", CyclerSave(session: finished))
     }
 
     // MARK: Bad files
@@ -297,8 +325,8 @@ struct SaveTests {
     }
 
     @Test func aNewerBuildsFileIsAnErrorAndNotAGuess() throws {
-        let form = SaveV2(CyclerSave(session: CyclerSession()))
-        #expect(throws: CyclerSaveError.newer(version: 3)) { try CyclerSave(data: sealed(form.json(), version: 3)) }
+        let form = SaveV3(CyclerSave(session: CyclerSession()))
+        #expect(throws: CyclerSaveError.newer(version: 4)) { try CyclerSave(data: sealed(form.json(), version: 4)) }
         var tree = try #require(JSONSerialization.jsonObject(with: form.json()) as? [String: Any])
         #expect(throws: Never.self) { try CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: tree))) }
         tree["weather"] = ["wind": 7]
@@ -308,7 +336,7 @@ struct SaveTests {
     /// Files that are whole and say absurd things: refused, or a game that can be played.
     @Test func anAbsurdFileNeverCrashes() throws {
         let game = try Self.play(steps: 3000)
-        let body = try SaveV2(CyclerSave(session: game, table: .init(home: .init(frame: Cycler.star, center: .zero, scale: 1), chosen: .relay))).json()
+        let body = try SaveV3(CyclerSave(session: game, table: .init(home: .init(frame: Cycler.star, center: .zero, scale: 1), chosen: .relay))).json()
         var random = Mulberry32(seed: 11), refused = 0, played = 0
         func pick(_ n: Int) -> Int { min(n - 1, Int(random.next() * Double(n))) }
         let odd: [Double] = [0, -0.0, 1, -1, 1e-300, 1e8, 1e15, 1e300, .infinity, -.infinity, .nan], hexes = odd.map { SaveBits.hex($0.bitPattern) }
@@ -350,10 +378,14 @@ struct SaveTests {
         #expect(played > 50 && refused > 50, "\(played) played, \(refused) refused")
     }
 
-    /// The game the spoiled files are made from: everything built, a burn under way, and something of each kind asked for.
+    /// The game the spoiled files are made from: everything built, a planet converted and the
+    /// builder on its way back, a burn under way, and something of each kind asked for.
     static func spoilable() throws -> [String: Any] {
         var save = try fixture("v1-built.sav"), s = save.session
         let probe = s.state.probes[1].id
+        s.state.stage = Cycler.builderStage
+        s.state.rings.append(Ring(s.state.system.planets[1], born: s.step - 100))
+        s.state.builderBack = s.step + 10
         try s.commit(.launch(Launch(direction: Vec2(1, 0), dv: 5, load: .light)), atStep: s.step + 3)
         try s.commit(.nudge(Nudge(probe: probe, deltaV: Vec2(1, 1), startStep: s.step + 2)))
         try s.commit(.aimGate(StationID(slot: 1), turn: 1))
@@ -361,7 +393,7 @@ struct SaveTests {
         try s.commit(.nudge(Nudge(probe: s.state.probes[2].id, deltaV: Vec2(1, 1), startStep: s.step + 2)))
         save.session = s
         save.table.followed = .init(frame: Cycler.dune, center: .zero, scale: 1)
-        return try #require(JSONSerialization.jsonObject(with: SaveV2(save).json()) as? [String: Any])
+        return try #require(JSONSerialization.jsonObject(with: SaveV3(save).json()) as? [String: Any])
     }
 
     /// The ways to every number, text and flag in `value`, and to every list. (Of a list, its first and last will do.)
@@ -409,6 +441,7 @@ struct SaveTests {
         var s = save.session, happened = 0
         s.advance(steps: 13)
         try s.commit(.launch(Launch(direction: s.heading(1), dv: 5)), atStep: s.step + 1)
+        try s.commit(.launch(Launch(direction: s.heading(2), dv: 5, load: .builder)), atStep: s.step + 1)
         for probe in s.state.probes.prefix(2) { try s.commit(.nudge(Nudge(probe: probe.id, deltaV: Vec2(1, 0), startStep: s.step + 1))) }
         s.advance(steps: 13)
         happened = s.takeEvents().count

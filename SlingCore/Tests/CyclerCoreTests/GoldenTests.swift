@@ -66,7 +66,8 @@ struct GoldenTests {
         ours["orbit"] = numbers(["near": Cycler.orbitNear, "far": Cycler.orbitFar, "e": Cycler.orbitMaxEccentricity])
         ours["comet"] = numbers(["motes": Double(Cycler.cometMotes), "lag": Cycler.cometLag, "head": Cycler.cometHeadOre, "ore": Cycler.cometMoteOre, "reach": Cycler.cometReach])
         ours["belt"] = list([system.belts[1].inner, system.belts[1].width])
-        ours["stages"] = .list(Cycler.stages.map { s in numbers(["total": s.total].merging(s.flow.map { ["flow": $0] } ?? [:]) { $1 }) })
+        // (the sixth, where the endgame begins, is the app's own)
+        ours["stages"] = .list(Cycler.stages.prefix(5).map { s in numbers(["total": s.total].merging(s.flow.map { ["flow": $0] } ?? [:]) { $1 }) })
         ours["seeds"] = .object(["relay": list(Cycler.seedStages(.relay).map(Double.init)), "gate": list(Cycler.seedStages(.gate).map(Double.init))])
         ours["planets"] = .list(system.planets.map { p in
             .object(["id": .number(Double(p.id.rawValue)), "name": .string(p.name), "r": .number(p.orbitRadius), "mass": .number(p.mass),

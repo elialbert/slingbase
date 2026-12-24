@@ -65,6 +65,7 @@ enum CyclerRules {
 
     static func afterStep(state s: inout CyclerState, world: inout World, events: inout [CyclerEvent]) {
         let step = world.step, dt = world.config.dt
+        guard s.finished == nil else { return keepFlying(state: &s, world: &world, events: &events) }
         cool(&s, step: step, events: &events)
         rollFlow(&s.flow, second: step / steps(1, dt))
         noticeNudges(&s, world: world, events: &events)
@@ -79,24 +80,34 @@ enum CyclerRules {
         for i in s.probes.indices {
             let id = s.probes[i].id
             guard let body = world.body(id) else { continue }
+            let isBuilder = s.probes[i].isBuilder
+            if isBuilder, let planet = arrival(of: body, rings: s.rings, system: s.system, world: world) {
+                convert(planet, by: id, at: body.position, state: &s, step: step, dt: dt, events: &events)
+                gone.append(id)
+                continue
+            }
             if let reason = loss(of: body, lost: lost) {
                 lose(s.probes[i], body, reason, state: &s, world: world, events: &events)
                 gone.append(id)
                 continue
             }
-            if !s.stations.isEmpty,
+            if !isBuilder, !s.stations.isEmpty,
                let fired = gateStep(s.stations, inside: &s.probes[i].insideGates, body: body, world: &world, config: s.config) {
                 events.append(.gate(probe: id, station: fired))
             }
+            // The game may have finished in this very step, by a probe before this one: then this one only flies on, as in `keepFlying`.
+            guard s.finished == nil else { continue }
             let tell = (step + id.rawValue) % Cycler.eventEvery == 0
-            if s.probes[i].seed == nil { skim(&s, probe: i, body: body, comet: comet, step: step, dt: dt, tell: tell, events: &events) }
+            if s.probes[i].isProbe { skim(&s, probe: i, body: body, comet: comet, step: step, dt: dt, tell: tell, events: &events) }
             visit(&s, probe: i, body: body, aura: aura, world: world, tell: tell, events: &events)
-            sling(&s.probes[i], body: body, system: s.system, world: world, config: s.config, events: &events)
+            if !isBuilder, s.finished == nil { sling(&s.probes[i], body: body, system: s.system, world: world, config: s.config, events: &events) }
         }
         if !gone.isEmpty {
             s.probes.removeAll { gone.contains($0.id) }
             remove(gone, from: &world)
         }
+        // (told last of all, after whoever was still lost or pushed by a gate in this step)
+        guard s.finished == nil else { return events.append(.finished) }
 
         lightSlots(&s, events: &events)
         while s.stageDue {
@@ -106,10 +117,35 @@ enum CyclerRules {
         if s.config.renewal == .slowRegen, step % Cycler.eventEvery == 0 { regrow(&s, step: step, dt: dt) }
     }
 
-    /// Lost probes' slots light again; seeds arrive back at Tide.
+    /// After a finished game's step: what flies goes on flying, gates push it (a preview has them
+    /// push it), and it can be lost. It skims nothing and hands nothing over, and Tide is as it was.
+    private static func keepFlying(state s: inout CyclerState, world: inout World, events: inout [CyclerEvent]) {
+        let lost = s.system.lost
+        var gone: [BodyID] = []
+        for i in s.probes.indices {
+            let id = s.probes[i].id
+            guard let body = world.body(id) else { continue }
+            if let reason = loss(of: body, lost: lost) {
+                lose(s.probes[i], body, reason, state: &s, world: world, events: &events)
+                gone.append(id)
+            } else if !s.stations.isEmpty,
+                      let fired = gateStep(s.stations, inside: &s.probes[i].insideGates, body: body, world: &world, config: s.config) {
+                events.append(.gate(probe: id, station: fired))
+            }
+        }
+        guard !gone.isEmpty else { return }
+        s.probes.removeAll { gone.contains($0.id) }
+        remove(gone, from: &world)
+    }
+
+    /// Lost probes' slots light again; seeds and the builder arrive back at Tide.
     private static func cool(_ s: inout CyclerState, step: Int, events: inout [CyclerEvent]) {
         let lit = s.cooling.firstIndex { $0 > step } ?? s.cooling.count
         if lit > 0 { s.cooling.removeFirst(lit) }
+        if let back = s.builderBack, back <= step {
+            s.builderBack = nil
+            events.append(.builderReady)
+        }
         guard !s.returningSeeds.isEmpty else { return }
         for seed in s.returningSeeds where seed.until <= step { events.append(.seedReady(seed.kind)) }
         s.returningSeeds.removeAll { $0.until <= step }
@@ -130,7 +166,7 @@ enum CyclerRules {
     /// it is a gentle one. (A burn already over took one step: too small to count.)
     private static func noticeNudges(_ s: inout CyclerState, world: World, events: inout [CyclerEvent]) {
         for burn in world.activeBurns where burn.startStep == world.step - 1 {
-            guard let i = s.index(ofProbe: burn.shipID), s.probes[i].seed == nil,
+            guard let i = s.index(ofProbe: burn.shipID), s.probes[i].isProbe,
                   undoesAttunement(dv: burn.impulse.deltaV.length, s.config) else { continue }
             if s.probes[i].isAttuned(s.config) { events.append(.detune(probe: burn.shipID)) }
             s.probes[i].streak = 0
@@ -179,12 +215,12 @@ enum CyclerRules {
         s.probes[i].worth = hold.worth
     }
 
-    /// Home, or a relay station: beam and recharge while passing.
+    /// Home, a relay station or a panel: beam and recharge while passing.
     private static func visit(
         _ s: inout CyclerState, probe i: Int, body: Body, aura: Double, world: World, tell: Bool, events: inout [CyclerEvent]
     ) {
         let c = s.config, step = world.step, dt = world.config.dt
-        guard let haven = haven(at: body.position, system: s.system, stations: s.stations, aura: aura, born: s.probes[i].born, step: step, config: c, dt: dt)?.haven else {
+        guard let haven = haven(at: body.position, system: s.system, stations: s.stations, rings: s.rings, aura: aura, born: s.probes[i].born, step: step, config: c, dt: dt)?.haven else {
             // Out the other side: a pass that brought something counts toward attuning.
             if s.probes[i].gave > 0 {
                 if s.probes[i].gave >= 1 {
@@ -210,21 +246,26 @@ enum CyclerRules {
             if tell || s.probes[i].cargo == 0 {
                 events.append(.deliver(probe: s.probes[i].id, amount: amount, worth: worth, at: haven))
             }
+            grow(&s, by: worth, step: step, events: &events)
         }
         refuel(&s.probes[i], by: c.rechargeRate * dt, c)
     }
 
     /// Where a probe at `position` can hand over at `step`, if anywhere, and how
     /// far that is: Tide's aura (not just after its launch), else a relay's reach
-    /// (of two, the one unfolded last). `readPath` asks the same of a path.
+    /// (of two, the one unfolded last), else a panel (of which no two are in reach of
+    /// each other: their planets' tracks are far apart). `readPath` asks the same of a path.
     static func haven(
-        at position: Vec2, system: CyclerSystem, stations: [Station], aura: Double, born: Int, step: Int, config c: CyclerConfig, dt: Double
+        at position: Vec2, system: CyclerSystem, stations: [Station], rings: Rings, aura: Double, born: Int, step: Int, config c: CyclerConfig, dt: Double
     ) -> (haven: Haven, distance: Double)? {
         let home = (position - system.home.rail.state(atStep: step, dt: dt).position).length
         if home < aura { return Double(step - born) * dt > Cycler.launchGrace ? (.tide, home) : nil }
         for station in stations.reversed() where station.kind == .relay {
             let d = (position - station.orbit.position(atStep: Double(step), dt: dt)).length
             if d < c.relayRadius { return (.relay(station.id), d) }
+        }
+        for ring in rings {
+            if let d = ring.distance(to: position, atStep: Double(step), dt: dt) { return (.panel(ring.planet), d) }
         }
         return nil
     }
@@ -244,6 +285,42 @@ enum CyclerRules {
             p.overdriveEnd = world.step + steps(c.overdriveSec, world.config.dt)
             events.append(.slingshot(probe: p.id, planet: planet.id, closeness: closeness))
             refuel(&p, by: c.slingshotCharge, c)
+        }
+    }
+
+    // MARK: The endgame
+
+    /// The builder becomes the beginning of a planet's panel. There is another for the next, if there is a next.
+    private static func convert(
+        _ planet: BodyID, by id: BodyID, at position: Vec2, state s: inout CyclerState, step: Int, dt: Double, events: inout [CyclerEvent]
+    ) {
+        guard let hub = s.system.planet(planet) else { return }
+        s.rings.append(Ring(hub, born: step))
+        if s.hasPlanetToConvert { s.builderBack = step + steps(Cycler.builderCooldown, dt) }
+        events.append(.convert(probe: id, planet: planet, position: position))
+    }
+
+    /// Whatever is handed over, wherever, grows the oldest open ring as well (it is spent on
+    /// nothing: all that worth does, it does besides). What is over when that closes goes to the
+    /// next. When every other planet's is closed, Tide's own begins, and when that closes the game is finished.
+    private static func grow(_ s: inout CyclerState, by worth: Double, step: Int, events: inout [CyclerEvent]) {
+        var more = worth / s.system.ringCost
+        while more > 0, let k = s.rings.firstIndex(where: { !$0.isClosed }) {
+            let length = s.rings[k].length, built = s.rings[k].built + more
+            guard built >= length else {
+                s.rings[k].built = built
+                return
+            }
+            s.rings[k].built = length
+            more = built - length
+            events.append(.ringClosed(s.rings[k].planet))
+            if s.rings[k].planet == s.system.home.id {
+                // (`afterStep` tells of it, at the end of the step)
+                s.finished = step
+            } else if s.isHomeDue {
+                s.rings.append(Ring(s.system.home, born: step))
+                events.append(.homeRing)
+            }
         }
     }
 
@@ -273,8 +350,9 @@ enum CyclerRules {
     ) {
         let dt = world.config.dt
         events.append(.lost(probe: p.id, reason: reason, position: body.position, velocity: body.velocity))
-        // A seed is never gone for good: it is back at Tide after a moment.
-        if let seed = p.seed { s.returningSeeds.append(.init(kind: seed, until: world.step + steps(Cycler.seedCooldown, dt))) }
+        // A seed is never gone for good, nor is the builder: it is back at Tide after a moment.
+        if p.isBuilder { s.builderBack = world.step + steps(Cycler.builderCooldown, dt) }
+        else if let seed = p.seed { s.returningSeeds.append(.init(kind: seed, until: world.step + steps(Cycler.seedCooldown, dt))) }
         else { s.cooling.append(world.step + steps(Cycler.cooldown, dt)) }
     }
 

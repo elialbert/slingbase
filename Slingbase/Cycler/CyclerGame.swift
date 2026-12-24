@@ -84,7 +84,7 @@ final class CyclerGame {
     /// What a finger let go of, once it is logged. For sound and touch.
     var onCommit: ((CyclerAction) -> Void)?
 
-    /// One for every probe and seed there can be; one without an owner is free.
+    /// One for every probe and seed there can be, and the builder; one without an owner is free.
     let wakes: [WakeLog]
 
     /// Where each probe was before the last step (the picture is between the two).
@@ -120,7 +120,7 @@ final class CyclerGame {
         system = session.state.system
         let config = session.state.config
         let seeds = SeedKind.allCases.reduce(0) { $0 + Cycler.seedStages($1).count }
-        wakes = (0..<config.maxProbes + seeds).map { _ in WakeLog() }
+        wakes = (0..<config.maxProbes + seeds + 1).map { _ in WakeLog() }
         before.reserveCapacity(wakes.count)
     }
 
@@ -234,7 +234,7 @@ final class CyclerGame {
             }
             // A seed is in hand from the moment it leaves: its pill is how it is unfolded.
             if case .seed = load, aim == nil { pick(.probe(id)) }
-        case let .lost(id, _, _, _):
+        case let .lost(id, _, _, _), let .convert(id, _, _):
             drop(.probe(id))
         case let .deploy(id, station, seed, _, _):
             // The station is in hand next: a gate wants turning, and either may want folding up again.
@@ -372,7 +372,7 @@ final class CyclerGame {
     }
 
     /// How many probes are at Tide, less those already on their way out.
-    var probesReady: Int { state.slotsReady - leaving { if case .seed = $0 { false } else { true } } }
+    var probesReady: Int { state.slotsReady - leaving { $0 == .light || $0 == .heavy } }
     /// And how many seeds of a kind.
     func seedsReady(_ kind: SeedKind) -> Int { state.seedsReady(kind) - leaving { $0 == .seed(kind) } }
     /// Can the next probe be a heavy one? (One on its way out may have been the one that was due.)
@@ -385,10 +385,12 @@ final class CyclerGame {
     }
 
     private func has(_ load: Load) -> Bool {
-        switch load {
+        guard state.finished == nil else { return false }
+        return switch load {
         case .light: probesReady > 0
         case .heavy: probesReady > 0 && isHeavyDue
         case let .seed(kind): seedsReady(kind) > 0
+        case .builder: state.isBuilderReady && leaving { $0 == .builder } == 0
         }
     }
 

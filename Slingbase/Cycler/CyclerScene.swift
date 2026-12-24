@@ -341,6 +341,8 @@ final class CyclerScene: SKScene, CyclerHands {
             switch pass.place {
             case .tide: box.add(projection.inFrame(game.system.home.position(atStep: step), atStep: step), radius: game.system.home.drawnRadius)
             case let .relay(id): add(id, atStep: step, to: &box)
+            // (the pass is on the road, and in the box with it)
+            case .panel: break
             }
         }
         for pass in read.gates where Double(steps[pass.sample]) >= now { add(pass.place, atStep: Double(steps[pass.sample]), to: &box) }
@@ -743,6 +745,12 @@ final class CyclerScene: SKScene, CyclerHands {
         case let .seedReady(seed):
             // Back at Tide: a small arrival.
             sparks.ring(tide, from: 30, to: 8, life: 0.7, Self.hue(seed), on: home)
+
+        // MARK: The endgame (its picture is 0029's)
+        case let .convert(id, _, _):
+            lastDelivery[id] = nil
+            letGo(of: id)
+        case .builderReady, .ringClosed, .homeRing, .finished: break
         }
     }
 
