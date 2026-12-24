@@ -50,7 +50,7 @@ public enum Cycler {
     static let tideRail = planets[0].rail
 
     /// Angular speed (rad/s) of a circular orbit of `radius` round the star.
-    static func orbitRate(radius r: Double) -> Double { (starMass / (r * r * r)).squareRoot() }
+    public static func orbitRate(radius r: Double) -> Double { (starMass / (r * r * r)).squareRoot() }
 
     /// The engine's settings: its standard ones, without encounter events
     /// (a ship touches a planet and it's over; everything else is a flyby).

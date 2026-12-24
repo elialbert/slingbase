@@ -15,6 +15,9 @@ opponents, menus or tutorials beyond what a ticket asks.
   cloning and after editing `project.yml`.
 - `Slingbase/`: the app. SwiftUI shell hosting a SpriteKit scene.
   Rendering, camera, gestures, haptics. iOS 26 deployment target, Swift 6.
+  It opens into cycler (`Slingbase/Cycler/`); the Phase 1–2 toy is still there
+  in Debug builds with the launch argument `-SBToy YES`. `CyclerDemo.swift`
+  lists the Debug arguments that set up a scene for a screenshot.
 - `SlingbaseTests/`: app-level unit tests (Swift Testing), run in the simulator.
 - `SlingCore/`: a standalone Swift package, the simulation engine. Pure
   Swift: imports Foundation at most. **Never UIKit, SwiftUI, SpriteKit,

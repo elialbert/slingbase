@@ -1,0 +1,248 @@
+import CyclerCore
+import SlingCore
+import SpriteKit
+
+/// What the last few moments have left glowing, 0...1 and fading.
+struct CyclerFlashes {
+    /// Tide took ore in; lit a slot; was asked for a probe it hasn't got; began a stage.
+    var home = 0.0, slot = 0.0, empty = 0.0, stage = 0.0
+    /// A probe whipped round Dune, or Atlas.
+    var lens = [0.0, 0.0]
+
+    mutating func fade(_ seconds: Double) {
+        home = max(0, home - seconds * 1.6)
+        slot = max(0, slot - seconds * 0.6)
+        empty = max(0, empty - seconds * 2.5)
+        stage = max(0, stage - seconds * 0.4)
+        for k in lens.indices { lens[k] = max(0, lens[k] - seconds * 0.7) }
+    }
+}
+
+/// The planets that give slingshots.
+let cyclerSlingers = [Cycler.planets[1], Cycler.planets[2]]
+
+/// Rocks: faceted stones turning slowly, and over each a glint as bright as the ore it has left.
+@MainActor
+final class CyclerRocks {
+    let node = SKNode()
+    private let sprites: [SKSpriteNode]
+    /// Where each is at the moment drawn, world units.
+    private(set) var places: [Vec2]
+
+    init(_ textures: CyclerTextures, z: Double) {
+        sprites = textures.stones.map(SKSpriteNode.init(texture:))
+        places = Array(repeating: .zero, count: sprites.count)
+        sprites.forEach(node.addChild)
+        node.zPosition = z
+    }
+
+    func draw(_ f: CyclerFrame, glows: GlowPool) {
+        let scale = f.view.scale, rocks = f.game.state.rocks, time = f.time
+        let light = max(0.75, min(1.6, scale))
+        for k in sprites.indices {
+            let rock = rocks[k], stone = sprites[k], n = Double(k)
+            places[k] = rock.track.position(atStep: f.now, dt: Cycler.engine.dt)
+            let at = f.view.screen(places[k])
+            guard f.shows(at) else {
+                if !stone.isHidden { stone.isHidden = true }
+                continue
+            }
+            if stone.isHidden { stone.isHidden = false }
+            let side = max(2.1, rock.radius * scale * 1.15) * CyclerTextures.stoneSpread
+            stone.position = CGPoint(at)
+            stone.size = CGSize(width: side, height: side)
+            stone.zRotation = (time * (0.12 + 0.05 * Double(k % 5)) * (k % 2 == 0 ? 1 : -1) + n).truncatingRemainder(dividingBy: 2 * .pi)
+
+            let full = rock.ore / rock.cap, twinkle = 0.8 + 0.2 * sin(time * (1.1 + Double(k % 7) * 0.23) + n * 2.4)
+            glows.glow(.grade(rock.grade), at, (5.5 + 1.6 * rock.radius) * light * (0.6 + 0.4 * full), (0.12 + 0.75 * full) * twinkle)
+            if rock.grade >= 3 { glows.glow(.gold, at, 6 * light, 0.45 * full * twinkle) }
+            // Now and then a facet catches the star.
+            let flash = sin(time * (0.5 + Double(k % 5) * 0.13) + n * 4.1)
+            if flash > 0.9 { glows.glint(at, (7 + 2.5 * rock.radius) * light, (flash - 0.9) * 9 * full) }
+        }
+    }
+}
+
+/// Dune and Atlas, each in the faint lens of its slingshot zone, which shimmers when a probe whips through.
+@MainActor
+final class CyclerSlingers {
+    let node = SKNode()
+
+    private struct Look {
+        let planet: Cycler.Planet
+        let ball: SKSpriteNode
+        /// Atlas's ring: the half behind the ball and the half in front.
+        let ring: [SKSpriteNode]
+        let zone: CircleNode
+        let shimmer: [CircleNode]
+    }
+    private let looks: [Look]
+
+    init(z: Double, zoneZ: Double) {
+        looks = cyclerSlingers.map { planet in
+            let atlas = planet.id == Cycler.atlas
+            let ball = SKSpriteNode(texture: CyclerTextures.ball(planet.color, bands: atlas))
+            ball.zPosition = z + 0.1
+            let ring: [SKSpriteNode] = (atlas ? [false, true] : []).map { near in
+                let half = SKSpriteNode(texture: CyclerTextures.planetRing(planet.color, near: near))
+                half.blendMode = .add
+                half.zPosition = z + (near ? 0.2 : 0)
+                return half
+            }
+            return Look(planet: planet, ball: ball, ring: ring, zone: CircleNode(Glow.cyan.color, width: 1, z: zoneZ),
+                        shimmer: (0..<3).map { _ in CircleNode(Glow.cyan.color, width: 1.4, z: zoneZ) })
+        }
+        for look in looks {
+            node.addChild(look.ball)
+            look.ring.forEach(node.addChild)
+            node.addChild(look.zone.node)
+            look.shimmer.forEach { node.addChild($0.node) }
+        }
+    }
+
+    func draw(_ f: CyclerFrame, flashes: CyclerFlashes, glows: GlowPool) {
+        for (k, look) in looks.enumerated() {
+            let place = look.planet.position(atStep: f.now), at = f.view.screen(place), hit = flashes.lens[k]
+            let zone = Cycler.slingRadius(look.planet), R = zone * f.view.scale
+            let inside = f.game.state.probes.contains { p in f.game.place(p.id).map { ($0 - place).length < zone } ?? false } ? 1.0 : 0
+            glows.glow(.cyan, at, R * 1.15, (0.05 + 0.07 * inside + 0.5 * hit) * (0.9 + 0.1 * sin(f.time * 9 + Double(k))))
+            look.zone.show(at, radius: R, alpha: 0.07 + 0.12 * inside + 0.6 * hit)
+            look.zone.node.setScale(1 - 0.12 * hit)
+            for (q, arc) in look.shimmer.enumerated() {
+                let n = Double(q)
+                if hit > 0.02 {
+                    arc.show(at, radius: R * (0.45 + 0.2 * n), .arcs(count: 1, arc: 1.1), alpha: hit * 0.8, turn: -(f.time * (2.2 + n) + n * 2.1))
+                } else { arc.hide() }
+            }
+
+            let r = max(3.5, look.planet.drawnRadius * f.view.scale)
+            look.ball.position = CGPoint(at)
+            look.ball.size = CGSize(width: r * CyclerTextures.ballSpread, height: r * CyclerTextures.ballSpread)
+            look.ball.zRotation = atan2(-place.y, -place.x)
+            for half in look.ring {
+                half.position = CGPoint(at)
+                half.size = CGSize(width: r * CyclerTextures.ringSpread, height: r * CyclerTextures.ringSpread)
+            }
+        }
+    }
+}
+
+/// Home: its aura with the rim that fills toward the next stage, the gold halo
+/// that fills toward the next slot, and a pip for each slot.
+@MainActor
+final class CyclerTide {
+    let node = SKNode()
+    let ballTexture = CyclerTextures.ball(Cycler.planets[0].color, bands: false)
+    private let ball: SKSpriteNode
+    private let aura: CircleNode, rim: CircleNode, collector: CircleNode
+    private let halo: CircleNode, filled: CircleNode
+    private let reticle: CircleNode
+
+    /// How big it is drawn, points.
+    static func radius(scale: Double) -> Double { max(7, Cycler.planets[0].drawnRadius * scale) }
+
+    init(z: Double) {
+        ball = SKSpriteNode(texture: ballTexture)
+        ball.zPosition = z
+        aura = CircleNode(.rgb(120, 200, 255), width: 1.2, z: z - 0.5)
+        rim = CircleNode(.rgb(214, 240, 255), width: 1.6, z: z - 0.4)
+        collector = CircleNode(.rgb(150, 220, 255), width: 1.6, z: z - 0.4)
+        halo = CircleNode(.rgb(255, 200, 96), width: 2.5, z: z + 0.1)
+        filled = CircleNode(.rgb(255, 210, 122), width: 2.5, z: z + 0.2)
+        reticle = CircleNode(.rgb(216, 251, 255), width: 2, z: z + 0.2)
+        filled.node.blendMode = .alpha
+        node.addChild(ball)
+        for c in [aura, rim, collector, halo, filled, reticle] { node.addChild(c.node) }
+    }
+
+    /// How far the next stage is on, 0...1: by what is banked, or by Tide's best
+    /// minute where the stage can come that way, whichever is further.
+    static func stageProgress(_ s: CyclerState) -> Double {
+        let scale = s.config.stageScale
+        guard scale > 0, s.stage < Cycler.stages.count else { return 0 }
+        let next = Cycler.stages[s.stage], from = s.stage > 0 ? Cycler.stages[s.stage - 1].total * scale : 0
+        let banked = (s.total - from) / (next.total * scale - from), best = next.flow.map { s.flow.peak / ($0 * scale) } ?? 0
+        return max(0, min(1, max(banked, best)))
+    }
+
+    func draw(_ f: CyclerFrame, flashes: CyclerFlashes, under: GlowPool, over: GlowPool) {
+        let s = f.game.state, place = Cycler.planets[0].position(atStep: f.now), at = f.view.screen(place), time = f.time
+        let R = s.aura * f.view.scale, r = Self.radius(scale: f.view.scale), grown = s.stage >= 1 ? 1.0 : 0
+        under.glow(.blue, at, R * 1.25, 0.34 + 0.1 * grown + 0.05 * sin(time * 1.3))
+        under.glow(.gold, at, R * 1.3, 0.6 * flashes.home + 0.6 * flashes.slot)
+        under.glow(.white, at, R * 1.9, 0.5 * flashes.stage)
+        aura.show(at, radius: R, alpha: 0.2 + 0.4 * flashes.home)
+        // The collector, once it has grown: a second ring turning inside the aura.
+        if grown > 0 { collector.show(at, radius: R * 0.9, .dashes(9, 13), alpha: 0.4, turn: time * 9 / (R * 0.9)) } else { collector.hide() }
+        let stage = Self.stageProgress(s)
+        if stage > 0.004 { rim.show(at, radius: R, .part(stage), alpha: 0.5) } else { rim.hide() }
+
+        ball.position = CGPoint(at)
+        ball.size = CGSize(width: r * CyclerTextures.ballSpread, height: r * CyclerTextures.ballSpread)
+        ball.zRotation = atan2(-place.y, -place.x)
+
+        // In hand: the next pull launches from here.
+        if f.game.aim != nil { reticle.show(at, radius: r + 24, .arcs(count: 4, arc: 0.95), alpha: 0.9, turn: -time * 0.7) } else { reticle.hide() }
+
+        let near = r + 6, next = min(1, s.banked / s.goal)
+        halo.show(at, radius: near, alpha: 0.14)
+        if next > 0.005 { filled.show(at, radius: near, .part(next)) } else { filled.hide() }
+
+        // One pip a slot: bright when a probe is ready, dim while it is out. The next to fly is first; a heavy one is big and gold.
+        let ready = s.slotsReady, far = near + 8, shake = flashes.empty * 3 * sin(time * 60)
+        for i in 0..<s.slots {
+            let n = Double(i), a = -(time * 0.25 + n * 2 * .pi / Double(s.slots))
+            let pip = Vec2(at.x + shake + far * cos(a), at.y + far * sin(a))
+            if i < ready {
+                if i == 0, s.nextIsHeavy {
+                    over.glow(.gold, pip, 14 + 2 * sin(time * 3), 1)
+                    over.glow(.white, pip, 6.5, 1)
+                } else {
+                    over.glow(.cyan, pip, 9 + 1.5 * sin(time * 3 + n), 0.95)
+                    over.glow(.white, pip, 4.5, 1)
+                }
+            } else {
+                over.glow(flashes.empty > 0 ? .crimson : .blue, pip, 5.5, 0.4 + 0.5 * flashes.empty)
+            }
+        }
+    }
+}
+
+/// A comet: a white-violet head, a glittering tail of the dust still on it, and a faint line of where it is going.
+@MainActor
+enum CyclerCometLook {
+    private static let tail = SKColor.rgb(176, 160, 255)
+
+    static func draw(_ f: CyclerFrame, glows: GlowPool, lines: LinePool) {
+        let s = f.game.state, dt = Cycler.engine.dt, t = f.now * dt, time = f.time
+        guard let comet = Comet.present(at: t, config: s.config) else { return }
+        // Fades in and out at the edge of the system.
+        let edge = min(1, max(0, (comet.span - abs(t - comet.periapsisTime)) / 2.5))
+        // Where it is going: brighter while a hand is on something, which is when it matters.
+        let lead = (f.game.aim != nil ? 0.55 : 0.22) * edge
+        for i in 1...26 {
+            let then = t + Double(i) * 0.45
+            guard comet.isPresent(at: then) else { break }
+            glows.glow(.violet, f.view.screen(comet.position(at: then), atStep: then / dt), 3.2, lead * (1 - Double(i) / 27))
+        }
+        // The tail: first a long soft plume, then the dust itself.
+        let head = f.view.screen(comet.position(at: t))
+        var last = head
+        for i in 1...26 {
+            let at = f.view.screen(comet.position(at: t - Double(i) * Cycler.cometLag * 0.8)), q = 1 - Double(i) / 27
+            lines.line(last, at, 4 + 9 * (1 - q), tail, 0.13 * q * edge)
+            lines.line(last, at, 0.8 + 1.6 * q, tail, 0.7 * q * q * edge)
+            last = at
+        }
+        for j in (0..<Cycler.cometMotes).reversed() {
+            let left = s.comet.number == comet.number ? s.comet.ore[j] / Comet.fullOre(j) : 1
+            guard left > 0 else { continue }
+            let at = f.view.screen(comet.position(at: t - Double(j) * Cycler.cometLag)), twinkle = 0.7 + 0.3 * sin(time * 9 + Double(j) * 1.9)
+            glows.glow(j % 2 == 1 ? .violet : .white, at, (j > 0 ? 7 : 12) * (0.6 + 0.4 * left), (0.35 + 0.6 * left) * twinkle * edge)
+            if j > 0 { glows.glint(at, 9, 0.8 * left * twinkle * edge) }
+        }
+        glows.glow(.violet, head, 34, 0.7 * edge)
+        glows.glow(.white, head, 12, edge)
+        glows.glint(head, 34 + 5 * sin(time * 5), 0.9 * edge)
+    }
+}

@@ -43,7 +43,7 @@ public struct Comet: Equatable, Sendable {
         return nil
     }
 
-    func isPresent(at time: Double) -> Bool { abs(time - periapsisTime) < span }
+    public func isPresent(at time: Double) -> Bool { abs(time - periapsisTime) < span }
 
     /// Where its head is at `time` seconds (Barker's equation, solved in closed form).
     public func position(at time: Double) -> Vec2 {
@@ -63,6 +63,6 @@ public struct Comet: Equatable, Sendable {
     }
 
     /// Ore in mote `j` of a comet nobody has touched.
-    static func fullOre(_ j: Int) -> Double { j == 0 ? Cycler.cometHeadOre : Cycler.cometMoteOre }
+    public static func fullOre(_ j: Int) -> Double { j == 0 ? Cycler.cometHeadOre : Cycler.cometMoteOre }
     static let untouched = (0..<Cycler.cometMotes).map(fullOre)
 }
