@@ -17,6 +17,8 @@ import SlingCore
 /// One line, `cycler-save <version> <checksum>`, then JSON. The checksum
 /// (FNV-1a, 64 bits, in hex) is of the JSON's bytes. Every number that isn't
 /// whole is the sixteen hex digits of its bit pattern, so it comes back exactly.
+/// This line and what its checksum is of stay the same in every version: by them an
+/// older build tells a newer build's save, which it leaves alone, from a damaged one.
 /// A field that the version doesn't have is an error, not ignored: it would be
 /// lost at the next save.
 public struct CyclerSave: Sendable {
@@ -36,7 +38,8 @@ public struct CyclerSave: Sendable {
             self.scale = scale
         }
 
-        var isSound: Bool { center.x.isFinite && center.y.isFinite && scale.isFinite && scale > 0 }
+        /// (Further off than this there is nothing to see.)
+        var isSound: Bool { abs(center.x) <= 1e5 && abs(center.y) <= 1e5 && scale.isFinite && scale > 0 }
     }
 
     /// What the app keeps beside the game. No rule reads it.

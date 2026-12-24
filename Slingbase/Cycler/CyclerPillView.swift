@@ -250,7 +250,7 @@ private final class PillNumber {
     }
 
     func show(_ value: Double, time: Double) {
-        let whole = Int(value.rounded())
+        let whole = Int(showing: value)
         guard whole != shown, shown < 0 || abs(time - changed) > 0.1 else { return }
         shown = whole
         changed = time
@@ -355,7 +355,7 @@ private final class ProbeFace {
         dart.end()
 
         let grade = probe.cargo > 0.01 ? probe.worth / probe.cargo : 0, rich = max(0, min(1, (grade - 1) / 5))
-        cargo.fill(probe.cargo / probe.hold(c), ores[Int((rich * 16).rounded())])
+        cargo.fill(probe.cargo / probe.hold(c), ores[Int(showing: rich * 16, in: 0...16)])
         let left = probe.fuel / probe.tank(c)
         fuel.fill(left, left < CyclerReticle.low ? CyclerReticle.lowFuel : hue)
         overdrive.isHidden = Double(probe.overdriveEnd) <= f.now

@@ -348,7 +348,11 @@ private extension SaveV1.View {
 // MARK: - To the live types
 
 /// Refuses what would trap, hang or make no sense somewhere in the rules or the
-/// app, and nothing else: a check too many would lose somebody's game.
+/// app, and nothing else: a check too many would lose somebody's game. So each
+/// range is far wider than any game has been, but not so wide that a number in
+/// it, multiplied and divided as the rules and the picture do, comes to
+/// infinity or nothing over nothing, that a loop goes by it for long, or that it is too big
+/// for an `Int`. (`everyFieldSpoiled…`, here and in the app's tests, tries them all.)
 private enum Sound {
     /// Whole numbers (steps, ids, counts) up to here can be added to and turned
     /// into a `Double` without a second thought: two million years of steps.
@@ -366,6 +370,16 @@ private enum Sound {
     static func real(_ n: SaveBits, _ what: String, within most: Double = 1e15) throws(CyclerSaveError) -> Double {
         try check(abs(n.value) <= most, "\(what): \(n.value)")
         return n.value
+    }
+
+    static func real(_ n: SaveBits, _ what: String, in range: ClosedRange<Double>) throws(CyclerSaveError) -> Double {
+        try check(range.contains(n.value), "\(what): \(n.value)")
+        return n.value
+    }
+
+    /// How many there are of something the rules or the app go through.
+    static func few(_ list: [some Any], _ what: String, atMost most: Int) throws(CyclerSaveError) {
+        try check(list.count <= most, "\(list.count) \(what)")
     }
 
     static func vector(_ v: SaveV1.Vec, _ what: String) throws(CyclerSaveError) -> Vec2 {
@@ -404,6 +418,8 @@ extension SaveV1 {
         try Sound.check(ships.sorted() == probes.sorted() && Set(probes).count == probes.count, "probes \(probes) and ships \(ships)")
         try Sound.check(state.flow.second <= world.step, "flow at second \(state.flow.second)")
         var log: [CyclerSession.LogEntry] = []
+        // (each is a pull or a tap within the last fraction of a second)
+        try Sound.few(asked, "things asked for", atMost: 4096)
         for action in asked {
             let entry = try action.live()
             try Sound.check(entry.step >= log.last?.step ?? world.step, "something asked for out of order")
@@ -423,19 +439,26 @@ extension SaveV1 {
 
 private extension SaveV1.World {
     func live() throws(CyclerSaveError) -> SlingCore.World {
-        let config = Config(gravitationalConstant: engine.gravitationalConstant.value, dt: engine.dt.value, softening: engine.softening.value,
-                            closeEncounterFactor: engine.closeEncounterFactor.value, minimumForceDistance: engine.minimumForceDistance.value)
-        try Sound.check(config.dt >= 1e-4 && config.dt <= 0.1, "dt \(config.dt)")
+        let config = Config(gravitationalConstant: try Sound.real(engine.gravitationalConstant, "gravity", in: 0...1e3),
+                            dt: try Sound.real(engine.dt, "dt", in: 1e-4...0.1),
+                            softening: try Sound.real(engine.softening, "softening", in: 0...1e3),
+                            closeEncounterFactor: try Sound.real(engine.closeEncounterFactor, "close encounters", in: 0...1e3),
+                            minimumForceDistance: try Sound.real(engine.minimumForceDistance, "least distance", in: 1e-9...1))
+        try Sound.few(ships, "ships", atMost: 200)
+        try Sound.few(pending, "pushes to come", atMost: 4096)
+        try Sound.few(burning, "burns", atMost: 200)
         var bodies: [Body] = []
         for m in massive {
-            let id = BodyID(m.id)
+            let id = BodyID(m.id), mass = try Sound.real(m.mass, "mass of \(id)", in: 0...1e9), radius = try Sound.real(m.radius, "radius of \(id)", in: 0...1e3)
             if let r = m.rail {
-                bodies.append(.massive(id: id, mass: m.mass.value, radius: m.radius.value,
-                                       rail: .init(host: BodyID(r.host), radius: r.radius.value, angularSpeed: r.angularSpeed.value, phase: r.phase.value)))
+                bodies.append(.massive(id: id, mass: mass, radius: radius,
+                                       rail: .init(host: BodyID(r.host), radius: try Sound.real(r.radius, "track of \(id)", in: 1e-3...1e4),
+                                                   angularSpeed: try Sound.real(r.angularSpeed, "pace of \(id)", within: 1e3),
+                                                   phase: try Sound.real(r.phase, "phase of \(id)", within: 1e9))))
             } else {
                 bodies.append(.massive(id: id, position: try Sound.vector(Sound.needed(m.position, "place for \(id)"), "place of \(id)"),
                                        velocity: try Sound.vector(Sound.needed(m.velocity, "velocity for \(id)"), "velocity of \(id)"),
-                                       mass: m.mass.value, radius: m.radius.value, pinned: m.pinned))
+                                       mass: mass, radius: radius, pinned: m.pinned))
             }
         }
         let ids = bodies.map(\.id)
@@ -444,7 +467,7 @@ private extension SaveV1.World {
         for s in ships {
             _ = try Sound.whole(s.id, "ship", from: Cycler.firstProbe)
             bodies.append(.ship(id: BodyID(s.id), position: try Sound.vector(s.position, "place of a ship"),
-                                velocity: try Sound.vector(s.velocity, "velocity of a ship"), radius: s.radius.value))
+                                velocity: try Sound.vector(s.velocity, "velocity of a ship"), radius: try Sound.real(s.radius, "radius of a ship", in: 0...100)))
         }
         var inputs: [Impulse] = [], burns: [Impulse] = []
         for push in pending { inputs.append(try push.live()) }
@@ -460,61 +483,70 @@ private extension SaveV1.World {
 }
 
 private extension SaveV1.Push {
+    func thrust() throws(CyclerSaveError) -> Impulse.Thrust {
+        guard let acceleration else { return .instant }
+        return .finite(acceleration: try Sound.real(acceleration, "thrust", in: 1e-3...1e6))
+    }
+
     func live() throws(CyclerSaveError) -> Impulse {
         Impulse(shipID: BodyID(ship), deltaV: try Sound.vector(deltaV, "a push"), atStep: try Sound.whole(atStep, "a push at step"),
-                thrust: acceleration.map { .finite(acceleration: $0.value) } ?? .instant)
+                thrust: try thrust())
     }
 }
 
 private extension SaveV1.Settings {
     func live() throws(CyclerSaveError) -> CyclerConfig {
-        // (seconds are turned into whole steps in places)
-        func n(_ value: SaveBits, _ what: String) throws(CyclerSaveError) -> Double { try Sound.real(value, what, within: 1e9) }
+        func n(_ value: SaveBits, _ what: String, in range: ClosedRange<Double>) throws(CyclerSaveError) -> Double { try Sound.real(value, what, in: range) }
+        // What is divided by, and what a circle is drawn at, is not nothing; and no
+        // circle is so big that its dashes are too many to draw.
+        let length = 1e-3...1e3, amount = 0...1e6, divisor = 1e-3...1e6
+        // A frame is up to 0.1 s, and all its steps are taken in it.
+        let rate = 0.0...100
         var c = CyclerConfig()
-        c.skimRadius = try n(skimRadius, "skimRadius")
-        c.skimRate = try n(skimRate, "skimRate")
-        c.skimPace = try n(skimPace, "skimPace")
-        c.cargoCap = try n(cargoCap, "cargoCap")
-        c.deliveryRadius = try n(deliveryRadius, "deliveryRadius")
-        c.beamRate = try n(beamRate, "beamRate")
-        c.rechargeRate = try n(rechargeRate, "rechargeRate")
-        c.probeTank = try n(probeTank, "probeTank")
-        c.maxLaunchDv = try n(maxLaunchDv, "maxLaunchDv")
-        c.maxNudgeDv = try n(maxNudgeDv, "maxNudgeDv")
-        c.aimTimeScale = try n(aimTimeScale, "aimTimeScale")
-        c.nudgeTimeScale = try n(nudgeTimeScale, "nudgeTimeScale")
-        c.previewSec = try n(previewSec, "previewSec")
-        c.speed = try n(speed, "speed")
+        c.skimRadius = try n(skimRadius, "skimRadius", in: length)
+        c.skimRate = try n(skimRate, "skimRate", in: amount)
+        c.skimPace = try n(skimPace, "skimPace", in: divisor)
+        c.cargoCap = try n(cargoCap, "cargoCap", in: divisor)
+        c.deliveryRadius = try n(deliveryRadius, "deliveryRadius", in: length)
+        c.beamRate = try n(beamRate, "beamRate", in: amount)
+        c.rechargeRate = try n(rechargeRate, "rechargeRate", in: amount)
+        c.probeTank = try n(probeTank, "probeTank", in: divisor)
+        c.maxLaunchDv = try n(maxLaunchDv, "maxLaunchDv", in: divisor)
+        c.maxNudgeDv = try n(maxNudgeDv, "maxNudgeDv", in: divisor)
+        c.aimTimeScale = try n(aimTimeScale, "aimTimeScale", in: rate)
+        c.nudgeTimeScale = try n(nudgeTimeScale, "nudgeTimeScale", in: rate)
+        c.previewSec = try n(previewSec, "previewSec", in: 0...600)
+        c.speed = try n(speed, "speed", in: rate)
         c.slingshotDrag = slingshotDrag
         c.startProbes = startProbes
         c.maxProbes = maxProbes
-        c.slotGoal = try n(slotGoal, "slotGoal")
-        c.slotGrow = try n(slotGrow, "slotGrow")
-        c.slingshotCharge = try n(slingshotCharge, "slingshotCharge")
+        c.slotGoal = try n(slotGoal, "slotGoal", in: 0...1e9)
+        c.slotGrow = try n(slotGrow, "slotGrow", in: 1.01...1e3)
+        c.slingshotCharge = try n(slingshotCharge, "slingshotCharge", in: amount)
         switch renewal {
         case "slow-regen": c.renewal = .slowRegen
         case "finite": c.renewal = .finite
         default: throw .invalid("renewal \(renewal)")
         }
-        c.regenRate = try n(regenRate, "regenRate")
-        c.overdriveSec = try n(overdriveSec, "overdriveSec")
-        c.overdriveBoost = try n(overdriveBoost, "overdriveBoost")
+        c.regenRate = try n(regenRate, "regenRate", in: amount)
+        c.overdriveSec = try n(overdriveSec, "overdriveSec", in: 0...1e5)
+        c.overdriveBoost = try n(overdriveBoost, "overdriveBoost", in: amount)
         c.comets = comets
-        c.cometEvery = try n(cometEvery, "cometEvery")
-        c.cometFirst = try n(cometFirst, "cometFirst")
-        c.attuneAfter = try Sound.whole(attuneAfter, "attuneAfter")
-        c.attuneReach = try n(attuneReach, "attuneReach")
-        c.gentleNudge = try n(gentleNudge, "gentleNudge")
-        c.stageScale = try n(stageScale, "stageScale")
-        c.seedTank = try n(seedTank, "seedTank")
-        c.relayRadius = try n(relayRadius, "relayRadius")
-        c.gateRadius = try n(gateRadius, "gateRadius")
-        c.gateDv = try n(gateDv, "gateDv")
-        c.snapRadius = try n(snapRadius, "snapRadius")
+        c.cometEvery = try Sound.real(cometEvery, "cometEvery", within: 1e9)
+        c.cometFirst = try Sound.real(cometFirst, "cometFirst", within: 1e9)
+        c.attuneAfter = try Sound.whole(attuneAfter, "attuneAfter", from: 0)
+        c.attuneReach = try n(attuneReach, "attuneReach", in: 1e-3...10)
+        c.gentleNudge = try n(gentleNudge, "gentleNudge", in: amount)
+        c.stageScale = try n(stageScale, "stageScale", in: 0...1e6)
+        c.seedTank = try n(seedTank, "seedTank", in: divisor)
+        c.relayRadius = try n(relayRadius, "relayRadius", in: length)
+        c.gateRadius = try n(gateRadius, "gateRadius", in: length)
+        c.gateDv = try n(gateDv, "gateDv", in: amount)
+        c.snapRadius = try n(snapRadius, "snapRadius", in: length)
         // (the app makes something for each probe there can be; and comets are counted)
         try Sound.check((0...100).contains(maxProbes) && (0...100).contains(startProbes), "\(startProbes) to \(maxProbes) probes")
-        try Sound.check(c.cometEvery <= 0 || c.cometEvery > 1e-3, "comets every \(c.cometEvery) s")
-        try Sound.check(c.speed >= 0 && c.speed <= 100 && c.previewSec <= 3600, "speed \(c.speed), preview \(c.previewSec) s")
+        try Sound.check(c.cometEvery <= 0 || c.cometEvery >= 1, "comets every \(c.cometEvery) s")
+        try Sound.check(c.stageScale == 0 || c.stageScale >= 1e-6, "stages at \(c.stageScale)")
         return c
     }
 }
@@ -529,31 +561,38 @@ private extension SaveV1.Rules {
         s.rocks = []
         for r in rocks {
             s.rocks.append(CyclerCore.Rock(
-                track: Track(radius: try n(r.trackRadius, "a rock's track"), angularSpeed: try n(r.angularSpeed, "a rock's pace"), phase: try n(r.phase, "a rock's phase")),
-                radius: try n(r.radius, "a rock's radius"), grade: try n(r.grade, "a rock's grade"), cap: try n(r.cap, "a rock's cap"),
-                ore: try n(r.ore, "a rock's ore"), touched: try Sound.whole(r.touched, "a rock touched at")))
+                track: Track(radius: try Sound.real(r.trackRadius, "a rock's track", in: 1e-3...1e4),
+                             angularSpeed: try Sound.real(r.angularSpeed, "a rock's pace", within: 1e3),
+                             phase: try Sound.real(r.phase, "a rock's phase", within: 1e9)),
+                radius: try Sound.real(r.radius, "a rock's radius", in: 0...100), grade: try Sound.real(r.grade, "a rock's grade", in: 0...1e3),
+                cap: try Sound.real(r.cap, "a rock's cap", in: 1e-3...1e6), ore: try Sound.real(r.ore, "a rock's ore", in: 0...1e6),
+                touched: try Sound.whole(r.touched, "a rock touched at")))
         }
 
         for p in probes { s.probes.append(try p.live(config: config)) }
-        try Sound.check((0...1000).contains(slots), "\(slots) slots")
+        try Sound.check((0...100).contains(slots), "\(slots) slots")
         s.slots = slots
+        try Sound.few(cooling, "slots cooling", atMost: 1000)
         for step in cooling { s.cooling.append(try Sound.whole(step, "a slot cooling until")) }
         s.nextID = BodyID(try Sound.whole(nextID, "next probe", from: Cycler.firstProbe))
         try Sound.check(probes.allSatisfy { $0.id < nextID }, "next probe \(nextID)")
 
         s.banked = try n(banked, "banked")
         s.goal = try n(goal, "goal")
+        // (what is banked is paid out a goal at a time)
+        try Sound.check(s.goal == 0 || s.goal >= 1e-6, "goal \(s.goal)")
         s.total = try n(total, "total")
         try Sound.check((0...Cycler.stages.count).contains(stage), "stage \(stage)")
         s.stage = stage
 
         try Sound.check(cometNumber < 0 ? cometOre.isEmpty : cometOre.count == Cycler.cometMotes, "\(cometOre.count) motes")
         var ore: [Double] = []
-        for mote in cometOre { ore.append(try n(mote, "a mote's ore")) }
+        for mote in cometOre { ore.append(try Sound.real(mote, "a mote's ore", in: 0...1e6)) }
         s.comet = .init(number: try Sound.whole(cometNumber, "comet", from: -1), ore: ore)
 
         for t in stations { s.stations.append(try t.live()) }
         try Sound.check(Set(stations.map(\.slot)).count == stations.count, "two stations in one slot")
+        try Sound.few(returningSeeds, "seeds on their way back", atMost: 1000)
         for seed in returningSeeds {
             s.returningSeeds.append(.init(kind: try Sound.seed(seed.kind), until: try Sound.whole(seed.until, "a seed back at")))
         }
@@ -576,10 +615,10 @@ private extension SaveV1.Probe {
         let kind = try Sound.seed(ifAny: seed)
         try Sound.check(!heavy || kind == nil, "a heavy seed")
         var p = Probe(id: BodyID(id), born: try Sound.whole(born, "launched at"), load: kind.map { .seed($0) } ?? (heavy ? .heavy : .light), config: config)
-        p.cargo = try n(cargo, "cargo")
+        p.cargo = try Sound.real(cargo, "cargo of probe \(id)", in: 0...1e9)
         p.worth = try n(worth, "worth")
-        p.fuel = try n(fuel, "fuel")
-        p.streak = try Sound.whole(streak, "streak")
+        p.fuel = try Sound.real(fuel, "fuel of probe \(id)", in: 0...1e9)
+        p.streak = try Sound.whole(streak, "streak", from: 0)
         p.gave = try n(gave, "what was given")
         p.overdriveEnd = try Sound.whole(overdriveEnd, "overdrive until")
         p.brought = try n(brought, "what was brought")
@@ -593,15 +632,15 @@ private extension SaveV1.Probe {
 private extension SaveV1.Station {
     func live() throws(CyclerSaveError) -> Station {
         func n(_ value: SaveBits, _ what: String) throws(CyclerSaveError) -> Double { try Sound.real(value, "\(what) of station \(slot)") }
-        let e = try n(orbit.eccentricity, "eccentricity")
-        try Sound.check(e >= 0 && e < 1, "eccentricity \(e)")
+        // (Kepler's equation is solved in a fixed number of turns, enough for any orbit a seed can settle on)
+        let e = try Sound.real(orbit.eccentricity, "eccentricity of station \(slot)", in: 0...0.95)
         return Station(
             id: try Sound.slot(slot), kind: try Sound.seed(kind),
-            orbit: CyclerCore.Orbit(semiMajorAxis: try n(orbit.semiMajorAxis, "size"), eccentricity: e,
-                                    periapsisAngle: try n(orbit.periapsisAngle, "periapsis"), meanMotion: try n(orbit.meanMotion, "pace"),
+            orbit: CyclerCore.Orbit(semiMajorAxis: try Sound.real(orbit.semiMajorAxis, "size of station \(slot)'s orbit", in: 1...1e4), eccentricity: e,
+                                    periapsisAngle: try n(orbit.periapsisAngle, "periapsis"), meanMotion: try Sound.real(orbit.meanMotion, "pace of station \(slot)", within: 1e3),
                                     meanAnomalyAtStart: try n(orbit.meanAnomalyAtStart, "anomaly")),
             born: try Sound.whole(born, "unfolded at"), snap: snap.map { LagrangePoint(planet: BodyID($0.planet), side: $0.ahead ? .ahead : .behind) },
-            turn: try n(turn, "turn"), relayed: try n(relayed, "what was relayed"))
+            turn: try Sound.real(turn, "turn of station \(slot)", within: 1e6), relayed: try n(relayed, "what was relayed"))
     }
 }
 
@@ -619,14 +658,14 @@ private extension SaveV1.Action {
             case let name?: .seed(try Sound.seed(name))
             }
             action = .launch(Launch(direction: try Sound.vector(Sound.needed(direction, "direction"), "direction"),
-                                    dv: try Sound.real(Sound.needed(dv, "speed"), "speed"), load: flung))
+                                    dv: try Sound.real(Sound.needed(dv, "speed"), "speed", in: 0...1e6), load: flung))
         case "nudge":
             action = .nudge(Nudge(probe: try who(), deltaV: try Sound.vector(Sound.needed(deltaV, "push"), "push"),
                                   startStep: try Sound.whole(Sound.needed(startStep, "start"), "start")))
         case "retire": action = .retire(try who())
         case "deploy": action = .deploy(try who())
         case "reclaim": action = .reclaim(try which())
-        case "aim-gate": action = .aimGate(try which(), turn: try Sound.real(Sound.needed(turn, "turn"), "turn"))
+        case "aim-gate": action = .aimGate(try which(), turn: try Sound.real(Sound.needed(turn, "turn"), "turn", within: 1e6))
         default: throw .invalid("something asked for: \(what)")
         }
         return .init(step: try Sound.whole(step, "asked for at"), action: action)

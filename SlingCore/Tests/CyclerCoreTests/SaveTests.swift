@@ -325,6 +325,146 @@ struct SaveTests {
         #expect(played > 50 && refused > 50, "\(played) played, \(refused) refused")
     }
 
+    /// The game the spoiled files are made from: everything built, a burn under way, and something of each kind asked for.
+    static func spoilable() throws -> [String: Any] {
+        var save = try fixture("v1-built.sav"), s = save.session
+        let probe = s.state.probes[1].id
+        try s.commit(.launch(Launch(direction: Vec2(1, 0), dv: 5, load: .light)), atStep: s.step + 3)
+        try s.commit(.nudge(Nudge(probe: probe, deltaV: Vec2(1, 1), startStep: s.step + 2)))
+        try s.commit(.aimGate(StationID(slot: 1), turn: 1))
+        s.advance(steps: 1)
+        try s.commit(.nudge(Nudge(probe: s.state.probes[2].id, deltaV: Vec2(1, 1), startStep: s.step + 2)))
+        save.session = s
+        save.table.followed = .init(frame: Cycler.dune, center: .zero, scale: 1)
+        return try #require(JSONSerialization.jsonObject(with: SaveV1(save).json()) as? [String: Any])
+    }
+
+    /// The ways to every number, text and flag in `value`, and to every list. (Of a list, its first and last will do.)
+    static func ways(_ value: Any, _ way: [AnyHashable] = []) -> [[AnyHashable]] {
+        if let object = value as? [String: Any] { return object.keys.sorted().flatMap { ways(object[$0]!, way + [$0]) } }
+        guard let list = value as? [Any] else { return [way] }
+        return [way] + Set([0, list.count - 1]).filter { list.indices.contains($0) }.sorted().flatMap { ways(list[$0], way + [$0]) }
+    }
+
+    static func at(_ way: ArraySlice<AnyHashable>, in value: Any) -> Any {
+        guard let first = way.first else { return value }
+        if let key = first as? String { return at(way.dropFirst(), in: (value as! [String: Any])[key]!) }
+        return at(way.dropFirst(), in: (value as! [Any])[first as! Int])
+    }
+
+    static func setting(_ way: ArraySlice<AnyHashable>, in value: Any, to new: Any) -> Any {
+        guard let first = way.first else { return new }
+        if let key = first as? String {
+            var object = value as! [String: Any]
+            object[key] = setting(way.dropFirst(), in: object[key]!, to: new)
+            return object
+        }
+        var list = value as! [Any]
+        list[first as! Int] = setting(way.dropFirst(), in: list[first as! Int], to: new)
+        return list
+    }
+
+    static let oddNumbers: [Double] = [.nan, -.infinity, -1e300, -1e15, -1e9, -1e6, -1e3, -10, -1, -1e-10, -0.0, 0, 1e-300, 1e-10, 1e-6, 1e-3, 0.5, 1, 1.01, 10, 100,
+                                       600, 1e3, 1e4, 1e5, 1e6, 1e9, 1e15, 1e300, .infinity]
+    static let oddWholes = [Int.min, -(1 << 53), -10, -1, 0, 1, 5, 7, 60, 99, 100, 1000, 1_000_000, 1 << 53, Int.max]
+
+    /// What to put in place of `value`.
+    static func odd(for value: Any) -> [Any] {
+        if let list = value as? [Any] {
+            return [[Any]()] + (list.isEmpty ? [] : [100, 1000, 20_000].map { Array(repeating: list[0], count: $0) })
+        }
+        if let text = value as? String { return text.count == 16 ? oddNumbers.map { SaveBits.hex($0.bitPattern) } : ["?", "relay", "finite"] }
+        if CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID() { return [true, false] }
+        return oddWholes
+    }
+
+    /// Plays a game a little, in every way the rules know, and saves it.
+    func exercise(_ save: CyclerSave, _ what: String) throws {
+        let clock = ContinuousClock(), start = clock.now
+        var s = save.session, happened = 0
+        s.advance(steps: 13)
+        try s.commit(.launch(Launch(direction: s.heading(1), dv: 5)), atStep: s.step + 1)
+        for probe in s.state.probes.prefix(2) { try s.commit(.nudge(Nudge(probe: probe.id, deltaV: Vec2(1, 0), startStep: s.step + 1))) }
+        s.advance(steps: 13)
+        happened = s.takeEvents().count
+        if let probe = s.state.probes.last {
+            var ahead = try #require(s.predictor(probe: probe.id))
+            _ = s.state.readPath(try ahead.run(seconds: 1))
+        }
+        _ = try CyclerSave(session: s, table: save.table).encoded()
+        #expect(happened < 20_000 && clock.now - start < .seconds(10), "\(what): \(happened) events in \(clock.now - start)")
+    }
+
+    /// Every field there is, with every odd thing in it: refused, or a game that can be played.
+    @Test(.timeLimit(.minutes(3)), arguments: ["app", "asked", "config", "rules", "world"]) func everyFieldSpoiledIsRefusedOrPlays(section: String) throws {
+        let tree = try Self.spoilable()
+        var refused = 0, played = 0
+        for way in Self.ways(tree[section]!, [section]) {
+            for value in Self.odd(for: Self.at(way[...], in: tree)) {
+                let data = try sealed(JSONSerialization.data(withJSONObject: Self.setting(way[...], in: tree, to: value)))
+                guard let save = try? CyclerSave(data: data) else {
+                    refused += 1
+                    continue
+                }
+                played += 1
+                try exercise(save, "\(way)")
+            }
+        }
+        // (a view that makes no sense is no reason to lose a game: it is only not gone back to)
+        #expect(played > 20 && (refused > 5 || section == "app"), "\(section): \(played) played, \(refused) refused")
+    }
+
+    /// Every number of the config and the rules at once at the least the loader lets by, and at the most.
+    @Test(arguments: [true, false]) func everythingAtTheEdgeOfWhatIsLetByPlays(isLeast: Bool) throws {
+        let tree = try Self.spoilable()
+        var edge: Any = tree
+        for way in Self.ways(tree["config"]!, ["config"]) + Self.ways(tree["rules"]!, ["rules"]) {
+            guard let text = Self.at(way[...], in: tree) as? String, text.count == 16 else { continue }
+            let hexes = Self.oddNumbers.map { SaveBits.hex($0.bitPattern) }
+            let last = (isLeast ? hexes : hexes.reversed()).first { hex in
+                (try? CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: Self.setting(way[...], in: tree, to: hex))))) != nil
+            }
+            edge = Self.setting(way[...], in: edge, to: try #require(last, "\(way)"))
+        }
+        try exercise(CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: edge))), "the edge")
+    }
+
+    /// Files that once hung or ended the app: whole, and refused.
+    @Test(arguments: [
+        ["config.slotGrow": 1, "rules.goal": 1e-10, "rules.banked": 1e10], ["config.slotGrow": 1 + 1e-9, "rules.goal": 1e-300, "rules.banked": 1],
+        ["rules.goal": 1e-10], ["config.cargoCap": 0], ["config.cargoCap": 1e-10], ["config.cargoCap": -1], ["config.probeTank": 0], ["config.seedTank": 0],
+        ["config.aimTimeScale": -10], ["config.aimTimeScale": 1e9], ["config.nudgeTimeScale": -10], ["config.nudgeTimeScale": 1e9], ["config.speed": -1],
+        ["config.skimPace": 0], ["config.maxLaunchDv": 0], ["config.maxNudgeDv": 0], ["config.skimRadius": 0], ["config.gateRadius": 1e9],
+    ] as [[String: Double]]) func whatCouldTrapOrHangIsRefused(values: [String: Double]) throws {
+        var tree: Any = try Self.spoilable()
+        for (name, value) in values {
+            tree = Self.setting(name.split(separator: ".").map { AnyHashable(String($0)) }[...], in: tree, to: SaveBits.hex(value.bitPattern))
+        }
+        let data = try sealed(JSONSerialization.data(withJSONObject: tree))
+        #expect(throws: CyclerSaveError.self) { try CyclerSave(data: data) }
+    }
+
+    @Test func thousandsOfCoolingSlotsAreRefusedAndManyGoAtOnce() throws {
+        let tree = try Self.spoilable()
+        func load(_ count: Int) throws -> CyclerSave {
+            try CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: Self.setting(["rules", "cooling"], in: tree, to: Array(repeating: 0, count: count)))))
+        }
+        #expect(throws: CyclerSaveError.self) { try load(50_000) }
+        var s = try load(1000).session
+        s.stepOnce()
+        #expect(s.state.cooling.isEmpty)
+    }
+
+    /// The rules themselves end, whatever the numbers: no file is needed for that to matter.
+    @Test func slotsThatCostNothingDontHangAStep() {
+        var config = CyclerConfig()
+        config.slotGrow = 1
+        var s = CyclerSession(config: config)
+        (s.state.goal, s.state.banked) = (1e-10, 1e10)
+        s.advance(steps: 3)
+        #expect(s.state.slots == config.maxProbes && s.takeEvents().count < 5000)
+    }
+
     // MARK: Long games
 
     /// Nobody's log grows for ever, and trimming it changes nothing that is still to come.

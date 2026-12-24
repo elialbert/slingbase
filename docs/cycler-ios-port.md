@@ -173,9 +173,17 @@ can be picked. Holding still applies under VoiceOver through the element's activ
 reboot, an update, a phone restored from its backup.
 
 - **Where.** `Application Support/cycler/game.sav`, with the save before it beside it as
-  `game.sav.prev`. A new one is written out in full, flushed, and moved into place. One that can't be
-  opened is moved aside (`game.sav.unreadable.<date>`), never deleted, and the previous one is played;
-  only if neither opens does a fresh game begin. `CyclerSaveFiles` is the disk, `CyclerKeeper` says when.
+  `game.sav.prev`. A new one is written out in full, flushed, and moved into place. One that was read
+  and has no game in it is moved aside (`game.sav.unreadable.<date>`), never deleted, and the previous
+  one is played; if there is none of those either, a fresh game begins. `CyclerSaveFiles` is the disk,
+  `CyclerKeeper` says when.
+- **One that can't be read now.** A newer build's save, or one the system won't give (any I/O error),
+  may be a good game. It stays where it is, and that launch plays a fresh game and writes
+  nothing, so the good one is there for the next launch that can read it. For that, the first line of
+  a save and what its checksum is of stay the same in every version.
+- **Whole, but absurd.** What a save says is checked field by field as it is loaded, so that nothing in
+  it can trap or hang the rules or the picture. The ranges are far wider than any game. A new config or
+  state field needs one too, and one that no real game can leave: a save that wouldn't open isn't written.
 - **When.** After every action the player commits, every 5 s of play, and as the app leaves the
   screen. The main thread only takes a copy of the session, a value.
 - **What.** The world, `CyclerState` whole, the actions asked for and not yet done, the config; and the
@@ -189,8 +197,7 @@ reboot, an update, a phone restored from its backup.
   (`CYCLER_WRITE_SAVES=1 swift test --package-path SlingCore --filter writeTheFixtures`, then what it
   prints goes in `SaveFixtures.swift`). `everySaveEverMadeOpens` is the promise. A version 1 save is of
   the classic system (`Cycler.planets`): it has no system or seed section, and a later version that
-  has one takes a save without it to be classic. A save from a newer build is an error, handled as
-  any file that can't be opened.
+  has one takes a save without it to be classic.
 - **In Debug.** A launch with an `-SB…` argument, or for unit tests, neither loads nor saves, unless
   `-SBSave YES`. `-SBFresh YES` moves the game aside and starts over.
 - **Long games.** A step is an `Int`; a time is `step·dt`. After a hundred years without a pause the

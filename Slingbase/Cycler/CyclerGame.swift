@@ -174,7 +174,7 @@ final class CyclerGame {
         // A pick doesn't outstay its use; a hand on something keeps it, and a seed stays until it is let go of.
         if aim != nil || isSeedInHand { keepPick() } else if let picked, time > picked.until { unpick() }
         let ran = clock.advance(seconds: real, toward: rate, dt: dt)
-        for _ in 0..<ran.steps { stepOnce() }
+        for _ in 0..<max(0, ran.steps) { stepOnce() }
         session.trimLog(keeping: Self.logKept)
         for event in session.takeEvents() { heard(event) }
         checkChoice()

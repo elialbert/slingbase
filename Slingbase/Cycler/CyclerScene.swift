@@ -548,7 +548,7 @@ final class CyclerScene: SKScene, CyclerHands {
         let tide = game.place(Cycler.tide) ?? .zero
         switch event {
         case let .skim(id, source, amount, grade):
-            let n = 1 + Int(min(3, amount * 2.2).rounded())
+            let n = 1 + Int(showing: amount * 2.2, in: 0...3)
             switch source {
             case let .rock(k):
                 guard let at = locate(.rock(k)) else { return }
