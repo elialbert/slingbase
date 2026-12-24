@@ -123,15 +123,12 @@ final class CyclerScene: SKScene, CyclerHands {
     private func layout() {
         guard size.width > 0, size.height > 0 else { return }
         backdrop.layout(size)
-        layoutPill()
         if !userMovedCamera { frameCamera.set(Cycler.star, camera: openingCamera) }
         project()
         #if DEBUG
         statsLabel.position = CGPoint(x: -size.width / 2 + 12, y: -size.height / 2 + 10)
         #endif
     }
-
-    private func layoutPill() { pill.layout(size, safeBottom: Double(view?.window?.safeAreaInsets.bottom ?? 0)) }
 
     override func didChangeSize(_ oldSize: CGSize) {
         super.didChangeSize(oldSize)
@@ -282,7 +279,6 @@ final class CyclerScene: SKScene, CyclerHands {
     override func didMove(to view: SKView) {
         super.didMove(to: view)
         view.isMultipleTouchEnabled = true
-        layoutPill()
         isAccessibilityElement = false
         view.isAccessibilityElement = false
         voice = CyclerVoice(self, in: view)
@@ -420,6 +416,8 @@ final class CyclerScene: SKScene, CyclerHands {
         let gap = lastUpdateTime.map { currentTime - $0 } ?? 0
         lastUpdateTime = currentTime
         let real = min(max(gap, 0), SimClock.maxFrameSeconds)
+        // (every frame: the safe area can change after the size has)
+        pill.layout(size, safeBottom: Double(view?.window?.safeAreaInsets.bottom ?? 0))
         // The retire button, held long enough. (A finger on the pill keeps the pick, as one aiming does.)
         if pill.press != nil || voice?.isOnPick == true { game.keepPick() }
         let played = game.frame(seconds: gap)
