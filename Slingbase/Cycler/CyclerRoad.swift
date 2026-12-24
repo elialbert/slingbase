@@ -5,8 +5,7 @@ import SlingCore
 struct CyclerRoad: Sendable {
     /// Tells one road from another.
     let serial: Int
-    /// The launch it is of; nil for the road of a probe already flying.
-    let planned: PlannedLaunch?
+    let question: Question
     let path: PredictedPath
     let reading: PathReading
     /// The samples its ribbon is drawn through: near together where it bends.
@@ -15,27 +14,43 @@ struct CyclerRoad: Sendable {
     /// Whose it is. (The path of a launch doesn't know of others still waiting
     /// to leave before it; its plan does.)
     var probe: BodyID { planned?.id ?? path.probe.id }
+    /// The launch it is of; nil for the road of a probe already flying.
+    var planned: PlannedLaunch? { if case let .launch(p) = question { p } else { nil } }
+    /// The nudge being aimed that is on it.
+    var nudge: Nudge? { if case let .nudge(n) = question { n } else { nil } }
     var crashes: Bool { path.end?.reason == .crash }
 
-    enum Question: Sendable {
+    enum Question: Equatable, Sendable {
         case launch(PlannedLaunch)
+        /// A probe's road as it is, with whatever nudges are committed,
         case probe(BodyID)
+        /// or with one more.
+        case nudge(Nudge)
+
+        /// The step it leaves at, or its burn is to start at.
+        var step: Int? {
+            switch self {
+            case let .launch(p): p.step
+            case let .nudge(n): n.startStep
+            case .probe: nil
+            }
+        }
     }
 
     /// Works it out: the engine and the gates' rule, on a copy, off the main
     /// actor. Nil if there is nothing to work out, or the task was cancelled.
     static func answer(_ question: Question, session: CyclerSession, serial: Int) -> CyclerRoad? {
-        var planned: PlannedLaunch?
         let predictor: CyclerPredictor?
         switch question {
         case let .launch(p):
-            planned = p
             predictor = session.predictor(launch: p.launch, atStep: p.step)
         case let .probe(id):
             predictor = session.predictor(probe: id)
+        case let .nudge(nudge):
+            predictor = session.predictor(probe: nudge.probe, nudge: nudge)
         }
         guard var predictor, let path = try? predictor.run(), path.steps.count > 1 else { return nil }
-        return CyclerRoad(serial: serial, planned: planned, path: path, reading: session.state.readPath(path),
+        return CyclerRoad(serial: serial, question: question, path: path, reading: session.state.readPath(path),
                           joints: joints(path.positions))
     }
 

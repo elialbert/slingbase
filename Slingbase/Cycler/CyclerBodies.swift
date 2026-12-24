@@ -182,7 +182,7 @@ final class CyclerTide {
         ball.zRotation = atan2(-place.y, -place.x)
 
         // In hand: the next pull launches from here.
-        if f.game.aim != nil { reticle.show(at, radius: r + 24, .arcs(count: 4, arc: 0.95), alpha: 0.9, turn: -time * 0.7) } else { reticle.hide() }
+        if f.game.aim?.target == .tide { reticle.show(at, radius: r + 24, .arcs(count: 4, arc: 0.95), alpha: 0.9, turn: -time * 0.7) } else { reticle.hide() }
 
         let near = r + 6, next = min(1, s.banked / s.goal)
         halo.show(at, radius: near, alpha: 0.14)
@@ -219,7 +219,7 @@ enum CyclerCometLook {
         // Fades in and out at the edge of the system.
         let edge = min(1, max(0, (comet.span - abs(t - comet.periapsisTime)) / 2.5))
         // Where it is going: brighter while a hand is on something, which is when it matters.
-        let lead = (f.game.aim != nil ? 0.55 : 0.22) * edge
+        let lead = (f.game.aim != nil || f.game.picked != nil ? 0.55 : 0.22) * edge
         for i in 1...26 {
             let then = t + Double(i) * 0.45
             guard comet.isPresent(at: then) else { break }

@@ -165,11 +165,16 @@ final class CyclerRoadView {
     }
 }
 
-/// The pull: a dotted band from Tide the way the finger went, and an arrow the way the probe will go.
+/// The pull: a dotted band the way the finger went, from what it pulls or, when
+/// it is steering from somewhere else, from a ring where it began; and at Tide
+/// or the probe an arrow the way the push goes.
 @MainActor
 final class CyclerAimView {
     let node = SKNode()
-    private let dots: MarkPool, shaft: LinePool, light: GlowPool
+    private let dots: MarkPool, shaft: LinePool, light: GlowPool, began: RingPool
+    private let pools: [SpritePool]
+    /// Light enough to leave an attunement alone.
+    private let soft = SKColor.rgb(255, 233, 184), start = SKColor.rgb(216, 251, 255)
     /// Cool for a touch, amber for all of it (and never through green).
     private let colors = (0...32).map { i -> SKColor in
         let k = Double(i) / 32
@@ -177,37 +182,47 @@ final class CyclerAimView {
     }
 
     init(_ textures: CyclerTextures, z: Double) {
-        dots = MarkPool(44, textures, z: z)
-        shaft = LinePool(1, textures, skirt: false, z: z)
+        dots = MarkPool(45, textures, z: z)
+        began = RingPool(1, textures, z: z)
+        shaft = LinePool(2, textures, skirt: false, z: z)
         light = GlowPool(1, textures, z: z - 0.1)
-        for pool in [dots, shaft, light] as [SpritePool] { node.addChild(pool.node) }
+        pools = [dots, shaft, light, began]
+        for pool in pools { node.addChild(pool.node) }
     }
 
     func draw(_ f: CyclerFrame) {
-        guard let aim = f.game.aim, let want = aim.want else {
-            if dots.count > 0 {
-                dots.clear()
-                shaft.clear()
-                light.clear()
-            }
-            return
+        for pool in pools { pool.begin() }
+        defer { for pool in pools { pool.end() } }
+        guard let aim = f.game.aim else { return }
+        let place: Vec2, clear: Double
+        switch aim.target {
+        case .tide: (place, clear) = (Cycler.planets[0].position(atStep: f.now), CyclerTide.radius(scale: f.view.scale) + 26)
+        case let .probe(id):
+            guard let at = f.game.place(id) else { return }
+            (place, clear) = (at, 29)
         }
-        let at = f.view.screen(Cycler.planets[0].position(atStep: f.now)), color = colors[Int((aim.power * 32).rounded())]
-        dots.begin()
+        let at = f.view.screen(place), from = aim.isOnTarget ? at : aim.start
+        if !aim.isOnTarget {
+            began.ring(from, 11, width: 1.5, start, 0.55)
+            dots.mark(.disc, from, size: 4.0 / 28, color: start, 0.55)
+        }
+        guard let want = aim.want else { return }
+        let color = colors[Int((aim.power * 32).rounded())]
         let long = aim.pull.length, gap = max(9, long / 40), width = 2 + 2.5 * aim.power
         for i in 0..<Int(long / gap) {
-            dots.mark(.disc, at + aim.pull * (Double(i) * gap / long), size: width / 28, color: color, aim.locked ? 0.95 : 0.6)
+            dots.mark(.disc, from + aim.pull * (Double(i) * gap / long), size: width / 28, color: color, aim.locked ? 0.95 : 0.6)
         }
-        // Longer the harder, white when dead ahead or dead astern.
-        let start = CyclerTide.radius(scale: f.view.scale) + 26, reach = start + 16 + 44 * aim.power, head = 8 + 3 * aim.power
-        let solid = aim.locked ? SKColor.white : color, way = want.direction
-        dots.mark(.head, at + way * (reach - head / 2), angle: atan2(way.y, way.x), size: head / 28, color: solid, 1)
-        dots.end()
-        shaft.begin()
-        shaft.line(at + way * start, at + way * (reach - head * 0.6), 2.6, solid, 1)
-        shaft.end()
-        light.begin()
-        light.glow(aim.locked ? .white : .cyan, at + way * reach, 14 + 6 * aim.power, 0.6)
-        light.end()
+        // Longer the harder, white when dead ahead or dead astern, gold-white
+        // while it is a light touch: up to a notch across it.
+        func reach(_ power: Double) -> Double { clear + 16 + 44 * power }
+        let isSoft = aim.gentle > 0 && aim.power <= aim.gentle, tip = reach(aim.power), head = 8 + 3 * aim.power
+        let solid = aim.locked ? SKColor.white : isSoft ? soft : color, way = want.direction
+        dots.mark(.head, at + way * (tip - head / 2), angle: atan2(way.y, way.x), size: head / 28, color: solid, 1)
+        shaft.line(at + way * clear, at + way * (tip - head * 0.6), 2.6, solid, 1)
+        if aim.gentle > 0 {
+            let notch = at + way * reach(aim.gentle), side = Vec2(-way.y, way.x) * 6
+            shaft.line(notch - side, notch + side, 2, soft, isSoft ? 1 : 0.6)
+        }
+        light.glow(aim.locked ? .white : .cyan, at + way * tip, 14 + 6 * aim.power, 0.6)
     }
 }
