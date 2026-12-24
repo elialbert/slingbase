@@ -81,7 +81,7 @@ extension CyclerPlayer {
 struct CyclerBuildingTests {
     @Test func aNewSeedBringsTideToHandAndChoosesNothing() {
         var p = CyclerPlayer.staged()
-        #expect(p.game.state.stage == 5)
+        #expect(p.game.state.stage == Cycler.stages.count)
         #expect(p.thing == .tide && p.game.chosen == nil)
         #expect(p.scene.pill.buttons == [.letGo, .dart, .seed(.relay), .seed(.gate), .startOver])
         #expect(p.scene.pill.shown > 0.9 && p.scene.flashes.chip > 0)
