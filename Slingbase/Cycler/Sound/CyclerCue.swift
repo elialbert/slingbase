@@ -28,7 +28,7 @@ enum CyclerCue: Equatable, Sendable {
     case escaped
 
     // Not rules events: the hand's. `detent` and `resonance` are played now;
-    // `turn`, `deny` and `chip` wait for 0020 and 0021 (`CyclerFeedback.play`).
+    // `turn`, `deny` and `chip` wait for 0021 (`CyclerFeedback.play`).
     case turn
     case deny
     case detent

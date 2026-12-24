@@ -79,7 +79,7 @@ final class CyclerFeedback {
         }
     }
 
-    /// Also how the hand is to be heard: `.turn`, `.deny`, `.chip` (0020, 0021).
+    /// Also how the hand is to be heard: `.turn`, `.deny`, `.chip` (0021).
     func play(_ cue: CyclerCue) {
         guard started, active, let game else { return }
         sound.play(cue, at: game.time)
