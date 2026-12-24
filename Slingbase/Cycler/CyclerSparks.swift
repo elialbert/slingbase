@@ -40,6 +40,11 @@ struct CyclerSparks {
     private var nextSpark = 0, nextRing = 0
     private static let colors = Glow.allCases.map { $0.color }
 
+    #if DEBUG
+    /// Tests: how many have been lit (round and round).
+    var countForTesting: Int { nextSpark }
+    #endif
+
     private mutating func add(_ s: Spark) {
         sparks[nextSpark] = s
         nextSpark = (nextSpark + 1) % Self.capacity
