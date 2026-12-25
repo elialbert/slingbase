@@ -1,10 +1,10 @@
 ---
 id: 0034
 title: Closed rings glow: the system gets wilder as the endgame nears its end
-owner:
+owner: slingbase-0034 worker (opus) (coordinator t18f) (coordinator t18f)
 depends-on: 0030
 model: opus
-branch:
+branch: task/0034-rings-glow
 ---
 
 # 0034: Glow when a ring closes, and more with every ring
