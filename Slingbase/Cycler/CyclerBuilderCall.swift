@@ -33,6 +33,9 @@ struct CyclerBuilderCall {
         chipLeft = Self.chipSeconds
     }
 
+    /// The chip has been used: it calls no more.
+    mutating func answered() { chipLeft = 0 }
+
     /// A frame. `isChipUp`: the chip is there to be seen. `isTouched`: a finger is on it.
     /// `isHome`: the builder is still there to be flung.
     mutating func frame(_ seconds: Double, isChipUp: Bool, isTouched: Bool, isHome: Bool) {
@@ -82,7 +85,9 @@ final class CyclerBuilderBloom {
         let at = Vec2(max(-size.width / 2, min(size.width / 2, tide.x)), max(-size.height / 2, min(size.height / 2, tide.y)))
         let wide = min(size.width, size.height), isOff = at != tide
         // Well past its aura however far out the view is, and never the whole of a screen close in.
-        let full = min(max(size.width, size.height) * 0.7, max(wide * (isOff ? 0.65 : 0.5), aura * 2.6)) * (call.isLast ? 1.35 : 1)
+        // At the edge half of it is cut off, and a small one there passes for a star: it is wider.
+        let near = min(max(size.width, size.height) * 0.7, max(wide * 0.5, aura * 2.6))
+        let full = (isOff ? max(near, wide * 1.4) : near) * (call.isLast ? 1.35 : 1)
         let radius = full * (0.35 + 0.65 * swell)
         light(call.isLast ? .sky : .gold, at, radius, alpha * (call.isLast ? 1 : 0.85))
         light(.white, at, radius * (call.isLast ? 0.5 : 0.36), alpha * (call.isLast ? 0.9 : 0.6))

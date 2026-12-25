@@ -499,6 +499,22 @@ final class CyclerScene: SKScene, CyclerHands {
         }
     }
 
+    /// A builder is ready at Tide: the bloom, the chip's call, and light going out
+    /// across the system, further and brighter for the last there will be.
+    private func announceBuilder() {
+        let state = game.state, isLast = CyclerBuilderCall.isLast(state)
+        builderCall.ready(isLast: isLast)
+        guard !reducesMotion(), let tide = game.place(Cycler.tide) else { return }
+        let home = SparkTarget.body(Cycler.tide)
+        sparks.ring(tide, from: 44, to: 10, life: 1.1, .gold, on: home)
+        sparks.ring(tide, from: 30, to: 8, life: 0.8, .white, on: home)
+        for q in 0..<(isLast ? 7 : 4) {
+            let n = Double(q), across = game.system.extent
+            sparks.ring(tide, from: 20 + 8 * n, to: across * (isLast ? 0.55 + 0.14 * n : 0.45 + 0.17 * n), life: 1.3 + 0.28 * n,
+                        isLast ? (q % 2 == 0 ? .sky : .white) : (q % 2 == 0 ? .gold : .white), on: home)
+        }
+    }
+
     /// What a button of the pill does, tapped, held for long enough, or through VoiceOver.
     func act(_ button: CyclerPill.Button) {
         // (this game is over, and saved as it is: VoiceOver could still ask)
@@ -511,7 +527,10 @@ final class CyclerScene: SKScene, CyclerHands {
         case .foldUp: if let id = thing?.station { game.foldUp(id) }
         case .dart: choose(nil, button)
         case let .seed(kind): choose(.seed(kind), button)
-        case .builder: choose(.builder, button)
+        case .builder:
+            // (VoiceOver comes this way with no finger on the chip)
+            builderCall.answered()
+            choose(.builder, button)
         case .startOver: startOver()
         }
     }
@@ -766,10 +785,15 @@ final class CyclerScene: SKScene, CyclerHands {
 
         case let .stage(stage):
             flashes.stage = 1
-            for i in 0..<4 {
-                let n = Double(i)
-                sparks.ring(tide, from: 10 + 10 * n, to: 120 + 60 * n, life: 1.6 + 0.4 * n, i % 2 == 0 ? .white : .gold, on: home)
+            // (with Reduce Motion the builder's arrival has nothing travelling)
+            if stage != Cycler.builderStage || !reducesMotion() {
+                for i in 0..<4 {
+                    let n = Double(i)
+                    sparks.ring(tide, from: 10 + 10 * n, to: 120 + 60 * n, life: 1.6 + 0.4 * n, i % 2 == 0 ? .white : .gold, on: home)
+                }
             }
+            // The first builder there is arrives with its stage, not as `.builderReady`.
+            if stage == Cycler.builderStage { announceBuilder() }
             // A seed, heavy probes or the builder: Tide comes to hand with its pill up, the
             // new thing on it pulsing. Nothing is chosen for the player.
             if stage == Cycler.heavyStage || stage == Cycler.builderStage || SeedKind.allCases.contains(where: { Cycler.seedStages($0).contains(stage) }) {
@@ -849,17 +873,7 @@ final class CyclerScene: SKScene, CyclerHands {
 
         // MARK: The endgame
         case .builderReady:
-            let isLast = CyclerBuilderCall.isLast(state)
-            builderCall.ready(isLast: isLast)
-            // Light going out across the system: further and brighter for the last there will be.
-            guard !reducesMotion() else { break }
-            sparks.ring(tide, from: 44, to: 10, life: 1.1, .gold, on: home)
-            sparks.ring(tide, from: 30, to: 8, life: 0.8, .white, on: home)
-            for q in 0..<(isLast ? 7 : 4) {
-                let n = Double(q), across = game.system.extent
-                sparks.ring(tide, from: 20 + 8 * n, to: across * (isLast ? 0.55 + 0.14 * n : 0.45 + 0.17 * n), life: 1.3 + 0.28 * n,
-                            isLast ? (q % 2 == 0 ? .sky : .white) : (q % 2 == 0 ? .gold : .white), on: home)
-            }
+            announceBuilder()
 
         case let .convert(id, planet, position):
             lastDelivery[id] = nil

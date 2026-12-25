@@ -724,6 +724,8 @@ final class CyclerChip {
         return s
     }()
     private(set) var calling = 0.0
+    /// The last builder's light (made once: `Glow.color` is a new colour each time).
+    private static let lastHue = Glow.sky.color
     /// Tests: how bright the light round it is, and its colour.
     var glow: (alpha: Double, color: SKColor) { calling > 0 ? (halo.alpha, halo.color) : (0, .clear) }
 
@@ -753,7 +755,7 @@ final class CyclerChip {
         calling = strength
         halo.isHidden = strength <= 0
         halo.alpha = strength
-        halo.color = isLast ? Glow.sky.color : CyclerRingsView.color
+        halo.color = isLast ? Self.lastHue : CyclerRingsView.color
         halo.setScale(reducesMotion ? 1 : 0.75 + 0.45 * strength)
         guard strength > 0 else { return }
         disc.alpha = max(disc.alpha, 0.5 * strength)

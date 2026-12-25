@@ -42,6 +42,23 @@ struct CyclerBuilderCallTests {
         #expect(chip.glow.alpha > 0, "the chip calls on")
     }
 
+    /// The first builder comes with its stage, with no `.builderReady`.
+    @Test(arguments: [false, true])
+    func theFirstBuilderArrivesTheSameWay(reducesMotion: Bool) throws {
+        var p = CyclerPlayer(scene: CyclerScene(game: CyclerGame(session: CyclerSession(stage: Cycler.builderStage))))
+        p.scene.reducesMotion = { reducesMotion }
+        p.frames(2)
+        let before = p.scene.ringsLitForTesting
+        p.game.onEvent?(.stage(Cycler.builderStage))
+        p.frames(20)
+        // (the stage's own four, and the builder's six)
+        #expect(p.scene.ringsLitForTesting - before == (reducesMotion ? 0 : 10))
+        #expect(brightest(p) > 0.5)
+        p.frames(20)
+        let chip = try #require(p.scene.chipForTesting(.builder))
+        #expect(chip.glow.alpha > 0, "and its chip calls")
+    }
+
     @Test func theChipStopsAfterATime() throws {
         var p = ready()
         let chip = try #require(p.scene.chipForTesting(.builder))
@@ -65,6 +82,18 @@ struct CyclerBuilderCallTests {
         p.frames(10)
         #expect(chip.glow.alpha > 0)
         p.tap(p.pill(.builder))
+        p.frames(1)
+        #expect(chip.glow.alpha == 0 && p.scene.builderCallForTesting.chipLeft == 0)
+    }
+
+    /// VoiceOver uses the button with no finger on it.
+    @Test func usingTheChipThroughVoiceOverStopsIt() throws {
+        var p = ready()
+        let chip = try #require(p.scene.chipForTesting(.builder))
+        p.game.onEvent?(.builderReady)
+        p.frames(10)
+        #expect(chip.glow.alpha > 0)
+        p.scene.act(.builder)
         p.frames(1)
         #expect(chip.glow.alpha == 0 && p.scene.builderCallForTesting.chipLeft == 0)
     }
@@ -128,6 +157,7 @@ struct CyclerBuilderCallTests {
         #expect(abs(at.x) <= size.width / 2 && abs(at.y) <= size.height / 2)
         #expect(abs(abs(at.x) - size.width / 2) < 1 || abs(abs(at.y) - size.height / 2) < 1)
         #expect(at.x * tide.x + at.y * tide.y > 0)
+        #expect(widest(p) > min(size.width, size.height) * 0.8, "wide enough to read with half of it cut off")
         #expect(p.scene.frameCamera.camera == camera)
     }
 }
