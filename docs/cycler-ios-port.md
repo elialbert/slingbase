@@ -306,6 +306,17 @@ The ending (0030). Picture and sound only: nothing in it changes a game.
 - **Sound.** Panel deliveries are capped at six a second. The wink silences the bed. The starfield is not bent.
 - **In Debug.** `-SBEndingAt 5.7` holds the ending there.
 
+The light of closed rings (0034). Picture only.
+
+- **The level**, 0 to 1 (`CyclerFrenzy`): closed rings over all of them, and home's part built once the rest are closed. It drives the
+  rings' halos and running beads, the arcs, the sparkles, the star's size, the sky's glow, rays and shimmer. The ending's power-up adds to it.
+- **A flare** begins as a ring's seam is seen to close: a wave from the seam to the hub, then a shock across the system, and the
+  star's answer. An opened game has none; it comes up lit at its level.
+- **Drawn** by `CyclerFrenzyView` as one sheet with a shader and two fixed pools, all under the roads, stations and probes. It
+  draws back while a probe is in hand or a finger pulls.
+- **Reduce Motion:** a steady light, brighter with the level, and nothing that moves.
+- **In Debug.** `-SBRings "1,1,0.5"` sets the level, `-SBFlareAt 0.7` holds the last ring's flare there, `-SBCalm YES` is Reduce Motion.
+
 ## Not in scope
 
 The outer system (cycler-evolution.md part 3) is not built on the web. The numbers marked "not

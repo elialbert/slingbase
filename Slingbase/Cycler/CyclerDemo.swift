@@ -45,6 +45,8 @@ import UIKit
 /// - `-SBFresh YES`: starts over; the game there was is moved aside.
 /// - `-SBEndingAt 5.8`: a finished game's ending (0030) stops this many seconds in, for a picture
 ///   of it. (`-SBOpen fixtures/cycler/saves/v3-finished.sav` is a finished game.)
+/// - `-SBFlareAt 0.6`: the last closed ring of `-SBRings` flares (0034) as if it closed now, and stops this many seconds in; 99: it plays out.
+/// - `-SBCalm YES`: as with Reduce Motion, for the rings' light and the ending.
 @MainActor
 struct CyclerDemo {
     private static let finger = ObjectIdentifier(CyclerDemo.self)
@@ -95,6 +97,8 @@ struct CyclerDemo {
         self.isNext = isNext
         guard !isNext else { return }
         scene.endingHeldAt = defaults.object(forKey: "SBEndingAt") == nil ? nil : defaults.double(forKey: "SBEndingAt")
+        if defaults.object(forKey: "SBFlareAt") != nil { scene.flareHeldAt = defaults.double(forKey: "SBFlareAt") }
+        if defaults.bool(forKey: "SBCalm") { scene.reducesMotion = { true } }
         let game = scene.game, second = Int(1 / game.dt)
         for item in (defaults.string(forKey: "SBThrows") ?? "").split(separator: ",") {
             let n = numbers(item, ":")
