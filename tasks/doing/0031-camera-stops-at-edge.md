@@ -1,10 +1,10 @@
 ---
 id: 0031
 title: The active camera stops at the system's edge: a road that leaves isn't followed out
-owner:
+owner: slingbase-0031 worker (sonnet) (coordinator t18f)
 depends-on: 0025
 model: sonnet
-branch:
+branch: task/0031-camera-stops-at-edge
 ---
 
 # 0031: Don't zoom out past the system
