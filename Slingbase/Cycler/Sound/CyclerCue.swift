@@ -38,6 +38,11 @@ enum CyclerCue: Equatable, Sendable {
     case finished
     // The ending's beats, told by the scene and not by a rules event.
     case endingRise, endingFall, wink, endingGrow
+    /// The end of the Reduce Motion ending: silence, with no wink.
+    case endingQuiet
+
+    /// Everything stops at this one, and stays stopped until the next game.
+    var silences: Bool { self == .wink || self == .endingQuiet }
 
     // Not rules events: the hand's. A gate turned; a button that wouldn't;
     // (and `chip`, above, for a choice made on Tide's pill).

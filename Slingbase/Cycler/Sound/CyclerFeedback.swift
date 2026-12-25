@@ -86,7 +86,11 @@ final class CyclerFeedback {
     }
 
     func play(_ cue: CyclerCue) {
-        guard started, active, let game else { return }
+        guard started, active, let game else {
+            // (sound that starts, or comes back, after this one is to find it quiet)
+            if cue.silences { sound.silence() }
+            return
+        }
         sound.play(cue, at: game.time)
         onCue?(cue)
     }

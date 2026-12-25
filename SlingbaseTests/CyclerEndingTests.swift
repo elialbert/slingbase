@@ -175,6 +175,38 @@ final class CyclerEndingTests {
         #expect(p.launches.count == launched && p.game.session.step == step && asked == 1)
     }
 
+    /// The hold on Start Over is complete in the very frame that finishes the game: the ending has it.
+    @Test func aStartOverHoldThatCompletesAsTheGameFinishesDoesNotSkipTheEnding() throws {
+        func late() -> CyclerPlayer {
+            let p = CyclerPlayer.late(rings: [1, 1, 1], speed: 5)
+            for (degrees, dv) in [(30.0, 6.0), (90, 11)] {
+                let a = p.ahead + degrees * .pi / 180
+                p.game.commit(.launch(Launch(direction: Vec2(cos(a), sin(a)), dv: dv)))
+                p.game.skip(steps: 180)
+            }
+            return p
+        }
+        let reference = late()
+        for _ in 0..<200_000 where reference.game.state.finished == nil { reference.game.skip(steps: 1) }
+        try #require(reference.game.state.finished != nil)
+        let last = reference.game.session.step
+
+        var p = late(), over = 0
+        p.scene.onStartOver = { over += 1 }
+        // (the frames up to the hold's end play several hundred steps)
+        try #require(last - 900 > p.game.session.step, "it finishes too soon to hold a button first: \(last)")
+        p.game.skip(steps: last - 900 - p.game.session.step)
+        CyclerStartOverTests.onTide(&p)
+        p.down(CyclerStartOverTests.button(p))
+        p.frames(86)     // (90 would do it)
+        try #require(p.game.session.step < last, "it was finished during the hold")
+        p.game.skip(steps: last - 1 - p.game.session.step)
+        try #require(p.game.state.finished == nil && p.scene.pill.held(.startOver) > 0.9 && over == 0)
+        p.frames(1, every: 0.1)
+        #expect(p.game.state.finished != nil)
+        #expect(p.scene.isEnding && p.scene.curtain.act == .playing && over == 0)
+    }
+
     @Test func aNextGameThatCannotBeSavedWaitsInTheDarkAndIsTriedAgain() async throws {
         let failing = Mutex(true)
         var broken = files
@@ -211,6 +243,42 @@ final class CyclerEndingTests {
         #expect(cuts == [true, false] && notes > 20)
     }
 
+    /// The first touch comes after the wink, which was not heard: what starts then is still quiet.
+    @Test func soundThatStartsAfterTheWinkFindsItCut() async throws {
+        var cuts: [Bool] = []
+        let feedback = CyclerFeedback(speaker: CyclerSpeaker(), haptics: CyclerHaptics(),
+                                      sound: CyclerSound(note: { _ in }, buzz: { _ in }, pad: { _ in }, cut: { cuts.append($0) }))
+        let games = CyclerGames(scene: CyclerScene(Self.finished()), keeper: nil, feedback: feedback, make: { CyclerStartOverTests.next() })
+        let old = games.scene
+        var clock = 100.0
+        try await play(games, clock: &clock) { old.ending?.phase == .grow }
+        #expect(!feedback.started && cuts == [true] && feedback.sound.isCut)
+        feedback.touched()
+        try await play(games, clock: &clock) { games.scene !== old }
+        #expect(cuts == [true, false])
+    }
+
+    /// No wink with Reduce Motion: quiet all the same, also behind a black screen that waits to try again.
+    @Test func reduceMotionIsQuietBeforeTheNextGame() async throws {
+        var cuts: [Bool] = [], cues: [CyclerCue] = []
+        let feedback = CyclerFeedback(speaker: CyclerSpeaker(), haptics: CyclerHaptics(),
+                                      sound: CyclerSound(note: { _ in }, buzz: { _ in }, pad: { _ in }, cut: { cuts.append($0) }))
+        feedback.onCue = { cues.append($0) }
+        let failing = Mutex(true)
+        var broken = files
+        broken.onStep = { _ in if failing.withLock({ $0 }) { throw CocoaError(.fileWriteOutOfSpace) } }
+        let scene = CyclerScene(Self.finished())
+        scene.reducesMotion = { true }
+        let games = CyclerGames(scene: scene, keeper: CyclerKeeper(files: broken), feedback: feedback, make: { CyclerStartOverTests.next() })
+        feedback.touched()
+        var clock = 100.0
+        try await play(games, clock: &clock) { scene.isDark }
+        #expect(cues == [.endingRise, .endingQuiet] && cuts == [true])
+        failing.withLock { $0 = false }
+        try await play(games, clock: &clock) { games.scene !== scene }
+        #expect(cuts == [true, false])
+    }
+
     @Test func manyDeliveriesAtOnceAreOnlySoMany() {
         var chords = 0, notes = 0
         var sound = CyclerSound(note: { _ in notes += 1 }, buzz: { _ in chords += 1 }, pad: { _ in })
@@ -235,5 +303,11 @@ final class CyclerEndingTests {
         synth.cut(false)
         for _ in 0..<2 { _ = loudest() }
         #expect(loudest() > 0.005)
+
+        // Cut before a sample was ever made: the bed never comes in.
+        let late = CyclerSynth()
+        late.cut(true)
+        for _ in 0..<3 { out.withUnsafeMutableBufferPointer { late.render(into: $0) } }
+        #expect(out.map(abs).max()! < 0.0005)
     }
 }

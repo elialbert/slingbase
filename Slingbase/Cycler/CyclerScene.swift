@@ -886,6 +886,8 @@ final class CyclerScene: SKScene, CyclerHands {
         if pill.press != nil || voice?.isOnPick == true { game.keepPick() }
         beginEndingIfFinished()
         let played = game.frame(seconds: gap)
+        // (again: that frame may have finished it, and a hold on Start Over mustn't end it first)
+        beginEndingIfFinished()
         let picked = game.picked?.thing, handle = game.aim == nil ? picked : nil
         // A button held long enough.
         if let button = pill.frame(real, time: game.time, picked: handle, buttons: handle.map { CyclerPill.buttons(for: $0, in: game.state) } ?? []) { act(button) }
@@ -956,7 +958,10 @@ final class CyclerScene: SKScene, CyclerHands {
             case .fall: onHand?(.endingFall)
             case .wink: onHand?(.wink)
             case .grow: onHand?(.endingGrow)
-            case .done: nextGame()
+            case .done:
+                // (there was no wink to cut the sound at)
+                if now.reducesMotion { onHand?(.endingQuiet) }
+                nextGame()
             }
         }
         if let left = retryAfter {

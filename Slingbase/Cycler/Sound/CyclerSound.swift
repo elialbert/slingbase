@@ -80,6 +80,14 @@ struct CyclerSound {
         }
     }
 
+    /// All quiet, the bed too, until `beginAgain`. It needs no sound to be playing yet.
+    mutating func silence() {
+        isCut = true
+        padAt = 0
+        pad(0)
+        cut(true)
+    }
+
     private func tone(_ hz: Double, _ length: Double, _ wave: SynthNote.Wave = .sine, _ level: Double, after delay: Double = 0, glide: Double = 1) {
         note(SynthNote(wave: wave, hz: hz, length: length, level: level, delay: delay, glide: glide))
     }
@@ -274,11 +282,11 @@ struct CyclerSound {
             hiss(2.6, 4000, 200, 0.07)
 
         case .wink:
-            isCut = true
-            padAt = 0
-            pad(0)
-            cut(true)
+            silence()
             buzz(.wink)
+
+        case .endingQuiet:
+            silence()
 
         case .endingGrow:
             swell(49, 2.6, attack: 0.6, .sine, 0.45)
