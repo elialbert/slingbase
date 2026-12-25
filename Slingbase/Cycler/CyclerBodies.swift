@@ -161,6 +161,9 @@ final class CyclerTide {
     private let seeds: MarkPool, seedRings: RingPool
     private let relayColor = Glow.gold.color, gateColor = Glow.cyan.color
 
+    /// (tests) What is drawn of its seeds: relays' and the builder's marks, and rings: a gate's each, and the one round what is next.
+    var seedsShown: (marks: Int, rings: Int) { (seeds.count, seedRings.count) }
+
     /// How big it is drawn, points.
     static func radius(of home: CyclerSystem.Planet, scale: Double) -> Double { max(7, home.drawnRadius * scale) }
 
@@ -177,7 +180,8 @@ final class CyclerTide {
         warm = CircleNode(.rgb(255, 208, 120), width: 2.2, z: z - 0.4)
         aurora = CircleNode(.rgb(255, 226, 170), width: 1.8, z: z - 0.4)
         seeds = MarkPool(SeedKind.allCases.reduce(0) { $0 + Cycler.seedStages($1).count } + 1, textures, z: z + 0.2)
-        seedRings = RingPool(6, textures, z: z + 0.2)
+        // (a gate's seed is a ring, and the one flung next has another round it)
+        seedRings = RingPool(Cycler.seedStages(.gate).count + 1, textures, z: z + 0.2)
         filled.node.blendMode = .alpha
         node.addChild(ball)
         for c in [aura, rim, collector, halo, filled, reticle, warm, aurora] { node.addChild(c.node) }
