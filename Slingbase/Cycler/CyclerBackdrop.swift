@@ -17,6 +17,8 @@ struct CyclerProjection {
     private(set) var camera = Camera(scale: 1)
     /// The middle of the frame now, world units.
     private(set) var origin = Vec2.zero
+    /// The ending (0030) draws everything in: where things are drawn, as a part of how far from the star they are.
+    var pull = 1.0
     /// The frame moves: a path's shape in it is new every frame.
     private(set) var isMoving = false
     /// (Don't keep a projection from one frame to the next: with this shared,
@@ -50,13 +52,14 @@ struct CyclerProjection {
     }
 
     /// Where something that is at `p` now is on screen.
-    func screen(_ p: Vec2) -> Vec2 { camera.worldToScreen(p - origin) }
+    func screen(_ p: Vec2) -> Vec2 { camera.worldToScreen(p * pull - origin) }
 
     /// Where a path that passes `p` at `step` is drawn.
     func screen(_ p: Vec2, atStep step: Double) -> Vec2 { camera.worldToScreen(inFrame(p, atStep: step)) }
 
     /// The same in the frame's own coordinates, the camera's.
     func inFrame(_ p: Vec2, atStep step: Double) -> Vec2 {
+        let p = p * pull
         guard isMoving else { return p - origin }
         var o = Vec2.zero
         for part in parts { o = o + (part.planet?.position(atStep: step) ?? part.place) * part.weight }
@@ -94,6 +97,8 @@ struct CyclerFrame {
     let build: CyclerBuild?
     /// Of the screen, in a point.
     let pixels: Double
+    /// The game is ending (0030).
+    var ending: CyclerEnding?
 
     /// Is it on screen, or within `margin` points of it?
     func shows(_ p: Vec2, margin: Double = 20) -> Bool {
@@ -190,20 +195,27 @@ final class CyclerBackdrop {
         }
 
         let middle = f.view.screen(.zero), at = CGPoint(middle), scale = f.view.scale
+        let dim = f.ending?.dim ?? 1, swell = f.ending?.swell ?? 1, isOut = f.ending?.isStarOut ?? false
         for belt in belts {
+            belt.sprite.alpha = 0.9 * dim
             belt.sprite.position = at
             belt.sprite.size = CGSize(width: 2 * belt.reach * scale, height: 2 * belt.reach * scale)
             belt.sprite.zRotation = (belt.rate * f.now * Cycler.engine.dt).truncatingRemainder(dividingBy: 2 * .pi)
         }
-        for (track, planet) in zip(tracks, f.game.system.planets) { track.show(middle, radius: planet.orbitRadius * scale, alpha: 0.13) }
+        for (track, planet) in zip(tracks, f.game.system.planets) { track.show(middle, radius: planet.orbitRadius * scale * (f.ending?.pull ?? 1), alpha: 0.13 * dim) }
 
         // A white-hot core in a corona that breathes, with long faint rays turning slowly through each other.
-        let r = max(5, f.game.system.starRadius * scale), wide = Self.corona * scale
+        let r = max(5, f.game.system.starRadius * scale) * swell, wide = Self.corona * scale * swell
         let breath = 1 + 0.03 * sin(f.time * 0.9) + 0.02 * sin(f.time * 2.3)
-        glows.glow(.amber, middle, wide * 1.25 * breath, 0.5)
-        glows.glow(.gold, middle, r * 4.2 * (2 - breath), 0.75)
+        if !isOut {
+            glows.glow(.amber, middle, wide * 1.25 * breath, 0.5)
+            glows.glow(.gold, middle, r * 4.2 * (2 - breath), 0.75)
+            if swell > 1 { glows.glow(.white, middle, r * 3, min(1, (swell - 1) / 2)) }
+        }
+        core.isHidden = isOut
         for (k, ray) in rays.enumerated() {
             let way = k == 0 ? -1.0 : 1.0
+            ray.isHidden = isOut
             ray.position = at
             ray.size = CGSize(width: 2 * wide, height: 2 * wide)
             ray.zRotation = way * (f.time * 0.025 + 1)

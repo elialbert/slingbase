@@ -54,7 +54,8 @@ final class CyclerGames {
 
     private func startOver() {
         guard change == nil else { return }
-        change = (nil, false)
+        // (a finished game's end asks again after a failure, already in the dark)
+        change = (nil, scene.isDark)
         prepare()
         guard let next else { return }
         Task {

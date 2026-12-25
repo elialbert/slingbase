@@ -89,6 +89,8 @@ final class CyclerRingsView {
         let shape: SKUniform, light: SKUniform
         /// How many tiles go round; the light its sun side catches; the cells' own colour.
         let tiles: SKUniform, lit: SKUniform, cell: SKUniform
+        /// How lit up it is by the ending (0030), 0...1.
+        let surge: SKUniform
         var painted: BodyID?
     }
     private var looks: [Look]
@@ -114,10 +116,11 @@ final class CyclerRingsView {
             let tiles = SKUniform(name: "u_tiles", float: 1)
             let lit = SKUniform(name: "u_lit", vectorFloat3: Self.sun), cell = SKUniform(name: "u_cell", vectorFloat3: Self.cells)
             let band = SKSpriteNode(texture: textures.blank)
-            band.shader = SKShader(source: Self.source, uniforms: [shape, light, tiles, lit, cell])
+            let surge = SKUniform(name: "u_surge", float: 0)
+            band.shader = SKShader(source: Self.source, uniforms: [shape, light, tiles, lit, cell, surge])
             band.zPosition = z
             band.isHidden = true
-            return Look(band: band, shape: shape, light: light, tiles: tiles, lit: lit, cell: cell)
+            return Look(band: band, shape: shape, light: light, tiles: tiles, lit: lit, cell: cell, surge: surge)
         }
         plates = (0..<CyclerSystem.mostPlanets - 1).map { _ in
             let plate = SKSpriteNode(texture: textures.plate)
@@ -146,13 +149,18 @@ final class CyclerRingsView {
                 hide(k)
                 continue
             }
-            let ring = rings[k], drawn = f.rings.rings[k], R = ring.track.radius, isHome = ring.planet == f.game.system.home.id
-            let half = max(Self.halfWidth, Self.leastHalfWidth / scale), out = half + Self.spill
+            let ring = rings[k], drawn = f.rings.rings[k], pull = f.ending?.pull ?? 1, R = ring.track.radius * pull, isHome = ring.planet == f.game.system.home.id
+            // (in the ending: brighter than anything in play, and thinner as it falls)
+            let surge = f.ending.map { end in end.surge(rank: rings.count { $0.track.radius < ring.track.radius }, of: rings.count) } ?? 0
+            let half = max(Self.halfWidth, Self.leastHalfWidth / scale) * (0.3 + 0.7 * pull), out = half + Self.spill * (1 + 2 * surge)
             let hub = ring.hubAngle(atStep: f.now, dt: Cycler.engine.dt).truncatingRemainder(dividingBy: 2 * .pi)
             if (R + out) * scale < nearest || (R - out) * scale > furthest { hideBand(k) } else {
                 if looks[k].painted != ring.planet { paint(k, ring.planet, length: ring.length, isHome: isHome) }
                 let band = looks[k].band, side = 2 * (R + out) * scale
                 band.isHidden = false
+                // (gone only as they reach the star)
+                band.alpha = min(1, pull * 12)
+                looks[k].surge.floatValue = Float(surge)
                 band.position = CGPoint(middle)
                 band.size = CGSize(width: side, height: side)
                 band.zRotation = hub
@@ -208,7 +216,7 @@ final class CyclerRingsView {
         plate.zRotation = hub + .pi
         let side = 2 * r * CyclerTextures.plateSpread * (0.3 + 0.7 * drawn.opened)
         plate.size = CGSize(width: side, height: side)
-        plate.alpha = drawn.opened
+        plate.alpha = drawn.opened * (f.ending?.dim ?? 1)
         guard drawn.open < 1 else { return false }
 
         // It comes to the middle, then opens out along the track, thinner and thinner, until it is the panel.
@@ -265,6 +273,10 @@ final class CyclerRingsView {
             float halo = exp(-max(off - w, 0.0) / 2.2) * (1.0 - smoothstep(0.6, 1.0, off / (u_shape.y - R)));
             float spill = halo * (0.05 + (d < 0.0 ? 0.07 : 0.0) + 0.5 * edge + 0.55 * pulse);
             color = vec4(min(face, vec3(1.0)) * band * 0.94 + u_lit * spill * (1.0 - band), band * 0.94) * there;
+            // The end of the game: white-hot, in a wide light.
+            float bloom = u_surge * exp(-max(off - w, 0.0) / (2.0 + 5.0 * u_surge)) * (1.0 - smoothstep(0.55, 1.0, off / (u_shape.y - R)));
+            color.rgb = mix(color.rgb, vec3(color.a), 0.6 * u_surge * band) + (u_lit * 0.6 + vec3(0.35 * u_surge)) * bloom * there;
+            color.a = max(color.a, 0.75 * bloom * there);
         }
         gl_FragColor = color * v_color_mix.a;
     }
