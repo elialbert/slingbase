@@ -1,10 +1,10 @@
 ---
 id: 0033
 title: Two more sling gates, earned between the other building powerups
-owner:
+owner: slingbase-0033 worker (opus) (coordinator t18f) (coordinator t18f)
 depends-on: 0030
 model: opus
-branch:
+branch: task/0033-more-sling-gates
 ---
 
 # 0033: Two more sling gates on the ladder
