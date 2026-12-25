@@ -44,14 +44,14 @@ final class CyclerStartOverTests {
     // MARK: The button
 
     @Test func itIsAtTheFarEndOfTidesPillAlone() {
-        for (player, count) in [(CyclerPlayer(), 2), (CyclerPlayer.staged(), 5)] {
+        for (player, count) in [(CyclerPlayer(), 2), (CyclerPlayer.staged(), 6)] {
             var p = player
             Self.onTide(&p)
             #expect(p.scene.pill.buttons.count == count && p.scene.pill.buttons.last == .startOver)
             // Room for each: none on another, or on the number at the left.
             let at = p.scene.pill.buttons.map { p.scene.pill.offset(of: $0)! }
-            #expect(at.first == -CyclerPill.outer && at.last == CyclerPill.outer)
-            #expect(zip(at, at.dropFirst()).allSatisfy { $1 - $0 >= 2 * CyclerPill.disc + 4 } && at[1] - CyclerPill.disc >= -52)
+            #expect(at.first == -p.scene.pill.outer && at.last == p.scene.pill.outer)
+            #expect(zip(at, at.dropFirst()).allSatisfy { $1 - $0 >= 2 * CyclerPill.disc + 4 } && at[1] - CyclerPill.disc >= -p.scene.pill.halfWidth + 94)
         }
         let p = CyclerPlayer.flying()
         #expect(!CyclerPill.buttons(for: .probe(p.first), in: p.game.state).contains(.startOver))

@@ -10,6 +10,16 @@ extension CyclerSystem.Planet {
     }
 }
 
+extension Load {
+    /// It is flung only when it has been chosen: a seed, or the builder. (Probes are what Tide flings otherwise.)
+    var isChosen: Bool {
+        switch self {
+        case .light, .heavy: false
+        case .seed, .builder: true
+        }
+    }
+}
+
 /// Where a probe has been: its last places, every few steps, in fixed arrays.
 final class WakeLog {
     /// Steps between samples, and samples kept: about 21 s of flight.
@@ -64,9 +74,9 @@ final class CyclerGame {
     private(set) var aim: CyclerAim?
     /// What is in hand. It is always there: a probe that is lost is let go of.
     private(set) var picked: CyclerPick?
-    /// The seed chosen to be flung next, until it is or another choice is made. Nil: a probe.
+    /// The seed, or the builder, chosen to be flung next, until it is or another choice is made. Nil: a probe.
     /// Only the player chooses.
-    private(set) var chosen: SeedKind?
+    private(set) var chosen: Load?
     /// A light probe is wanted where a heavy one is due.
     private(set) var prefersLight = false
     /// The road of the probe in hand, or for a while, until `until`, of one last thrown.
@@ -108,14 +118,15 @@ final class CyclerGame {
     /// Goes on with a saved game, with nothing in hand.
     convenience init(_ save: CyclerSave) {
         self.init(session: save.session)
-        (chosen, prefersLight) = (save.table.chosen, save.table.prefersLight)
+        (chosen, prefersLight) = (save.table.chosen.map { .seed($0) }, save.table.prefersLight)
         // Where each probe was a step ago is all the picture needs that isn't in a save.
         for probe in state.probes {
             if let body = session.world.body(probe.id) { before.append((probe.id, body.position - body.velocity * dt)) }
         }
     }
 
-    private init(session: CyclerSession) {
+    /// Goes on with `session` as it is.
+    init(session: CyclerSession) {
         self.session = session
         system = session.state.system
         let config = session.state.config
@@ -176,8 +187,8 @@ final class CyclerGame {
     func frame(seconds: Double) -> Double {
         let real = seconds.isFinite ? min(max(seconds, 0), SimClock.maxFrameSeconds) : 0
         time += real
-        // A pick doesn't outstay its use; a hand on something keeps it, and a seed stays until it is let go of.
-        if aim != nil || isSeedInHand { keepPick() } else if let picked, time > picked.until { unpick() }
+        // A pick doesn't outstay its use; a hand on something keeps it, and a seed or the builder stays until it is let go of.
+        if aim != nil || isKeptInHand { keepPick() } else if let picked, time > picked.until { unpick() }
         // (at a standstill not a step more, however the rate eases: a game that is over is on disk as it is)
         let ran = clock.advance(seconds: slowing < 1 ? real : 0, toward: rate, dt: dt)
         for _ in 0..<max(0, ran.steps) { stepOnce() }
@@ -232,8 +243,8 @@ final class CyclerGame {
                 lookFor = nil
                 askForLook(at: id)
             }
-            // A seed is in hand from the moment it leaves: its pill is how it is unfolded.
-            if case .seed = load, aim == nil { pick(.probe(id)) }
+            // A seed is in hand from the moment it leaves: its pill is how it is unfolded. So is the builder: there is one, and it has somewhere to be.
+            if load.isChosen, aim == nil { pick(.probe(id)) }
         case let .lost(id, _, _, _), let .convert(id, _, _):
             drop(.probe(id))
         case let .deploy(id, station, seed, _, _):
@@ -308,8 +319,8 @@ final class CyclerGame {
 
     // MARK: Building
 
-    /// The probe in hand is a seed.
-    var isSeedInHand: Bool { picked?.probe.flatMap(state.probe)?.seed != nil }
+    /// What is in hand is a seed or the builder: it stays there until it is let go of.
+    var isKeptInHand: Bool { picked?.probe.flatMap(state.probe)?.isProbe == false }
 
     /// The track a seed in flight would settle on if it were unfolded now, and
     /// the L-point that would take it. Nil where it can't settle.
@@ -375,35 +386,38 @@ final class CyclerGame {
     var probesReady: Int { state.slotsReady - leaving { $0 == .light || $0 == .heavy } }
     /// And how many seeds of a kind.
     func seedsReady(_ kind: SeedKind) -> Int { state.seedsReady(kind) - leaving { $0 == .seed(kind) } }
+    /// The builder is at Tide, and not already on its way out.
+    var isBuilderReady: Bool { state.isBuilderReady && leaving { $0 == .builder } == 0 }
     /// Can the next probe be a heavy one? (One on its way out may have been the one that was due.)
     var isHeavyDue: Bool { state.nextIsHeavy && leaving { $0 == .heavy } == 0 }
 
-    /// What Tide flings next: the seed that was chosen, else a heavy probe when one is due and wanted, else a light one.
+    /// What Tide flings next: the seed or the builder that was chosen, else a heavy probe when one is due and wanted, else a light one.
     var load: Load {
-        if let chosen { return .seed(chosen) }
+        if let chosen { return chosen }
         return isHeavyDue && !prefersLight ? .heavy : .light
     }
 
-    private func has(_ load: Load) -> Bool {
+    /// Whether Tide has this at home, to be flung now.
+    func has(_ load: Load) -> Bool {
         guard state.finished == nil else { return false }
         return switch load {
         case .light: probesReady > 0
         case .heavy: probesReady > 0 && isHeavyDue
         case let .seed(kind): seedsReady(kind) > 0
-        case .builder: state.isBuilderReady && leaving { $0 == .builder } == 0
+        case .builder: isBuilderReady
         }
     }
 
     /// Whether Tide has it for a finger to throw.
     var canLaunch: Bool { has(load) }
 
-    /// A tap on one of Tide's chips: a seed (tapped again: a probe after all),
+    /// A tap on one of Tide's chips: a seed or the builder (tapped again: a probe after all),
     /// or nil for the dart (tapped again: heavy or light). False, and nothing
     /// changes, if there is none at home.
-    func choose(_ kind: SeedKind?) -> Bool {
-        if let kind {
-            guard chosen == kind || seedsReady(kind) > 0 else { return false }
-            chosen = chosen == kind ? nil : kind
+    func choose(_ load: Load?) -> Bool {
+        if let load {
+            guard load.isChosen, chosen == load || has(load) else { return false }
+            chosen = chosen == load ? nil : load
         } else if chosen != nil {
             chosen = nil
         } else if state.nextIsHeavy {
@@ -416,7 +430,7 @@ final class CyclerGame {
     /// What Tide flings next is something it has.
     private func checkChoice() {
         if prefersLight, !state.nextIsHeavy { prefersLight = false }
-        if let chosen, aim == nil, seedsReady(chosen) <= 0 { self.chosen = nil }
+        if let chosen, aim == nil, !has(chosen) { self.chosen = nil }
     }
 
     // MARK: Nudging
@@ -490,7 +504,7 @@ final class CyclerGame {
         let d = Pull.detent(atan2(a.pull.y * way, a.pull.x * way), ahead: atan2(velocity.y, velocity.x))
         a.locked = d.locked
         a.want = .init(direction: Vec2(cos(d.angle), sin(d.angle)), dv: a.power * most)
-        a.gentle = a.probe.flatMap(state.probe).map { $0.seed == nil && $0.streak > 0 } == true ? Pull.gentle(config.gentleNudge, most: most) : 0
+        a.gentle = a.probe.flatMap(state.probe).map { $0.isProbe && $0.streak > 0 } == true ? Pull.gentle(config.gentleNudge, most: most) : 0
     }
 
     /// With less Δv than this to give, a pull does nothing.
@@ -541,8 +555,8 @@ final class CyclerGame {
         case .probe: return nil
         }
         guard (try? log(action, atStep: step)) != nil else { return nil }
-        // A seed is flung once: the next thing from Tide is a probe again.
-        if case let .launch(launch) = action, case .seed = launch.load { chosen = nil }
+        // A seed is flung once, and so is the builder: the next thing from Tide is a probe again.
+        if case let .launch(launch) = action, launch.load?.isChosen == true { chosen = nil }
         // A road asked for before this doesn't have it in it.
         lookRunner.cancel()
         lookFor = nil

@@ -15,7 +15,7 @@ struct CyclerView: View {
             scene = CyclerScene(save)
         } else {
             #if DEBUG
-            scene = CyclerScene(game: CyclerGame(config: CyclerDemo.config(), system: CyclerDemo.system()))
+            scene = CyclerDemo.scene()
             #else
             scene = CyclerScene()
             #endif

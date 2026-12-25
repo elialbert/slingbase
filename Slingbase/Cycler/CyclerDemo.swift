@@ -23,10 +23,17 @@ import UIKit
 /// - `-SBRich 6`: probes skim, hold and hand over this many times as fast.
 /// - `-SBBuild "relay:30:6:8,gate:0:9:10"`: once those stages have come, seeds flung
 ///   (angle, speed) and unfolded this many game seconds later; without the last number, left flying.
+/// - `-SBStage 6`: the game begins at this stage.
+/// - `-SBRings "1,0.4"`: and with rings of its first planets but home built this far (home's last, once they are all closed).
+/// - `-SBArrive Dune`: the builder is flung so that it converts that planet; `-SBArriveIn 4`: played on to this
+///   many game seconds before it does.
+/// - `-SBAimAt Dune`: or a finger pulls back with the builder so that its road ends there, and holds (`-SBFling` works on it).
+/// - `-SBSpeed 8`: the clock runs this many times as fast.
+/// - `-SBOpen /path/to/a.sav`: goes on with that save (and keeps nothing).
 /// - `-SBUnfolding YES`: with a seed in hand, its unfold button is pressed until it opens.
-/// - `-SBPickOther tide` (or `station1`, `seed`): a finger taps that, as `-SBPick`
+/// - `-SBPickOther tide` (or `station1`, `seed`, `builder`): a finger taps that, as `-SBPick`
 ///   does a probe. `-SBNudge` with `-SBFrom` then turns a gate.
-/// - `-SBChoose relay` (or `gate`): that chip is tapped once Tide is in hand.
+/// - `-SBChoose relay` (or `gate`, `builder`): that chip is tapped once Tide is in hand.
 /// - `-SBPinch 2`: once its road has been framed, two fingers zoom by this much.
 /// - `-SBLandscape YES`: turned on its side.
 /// - `-SBFollow Tide`: the camera follows a planet.
@@ -56,7 +63,18 @@ struct CyclerDemo {
             c.cargoCap *= rich
             c.beamRate *= rich
         }
+        let speed = UserDefaults.standard.double(forKey: "SBSpeed")
+        if speed > 0 { c.speed = speed }
         return c
+    }
+
+    /// The game a launch begins with: a save that is asked for, or a new one.
+    static func scene() -> CyclerScene {
+        if let path = UserDefaults.standard.string(forKey: "SBOpen") {
+            do { return CyclerScene(try CyclerSave(data: Data(contentsOf: URL(filePath: path)))) } catch { fatalError("-SBOpen \(path): \(error)") }
+        }
+        let rings = (UserDefaults.standard.string(forKey: "SBRings") ?? "").split(separator: ",").compactMap { Double($0) }
+        return CyclerScene(game: CyclerGame(session: CyclerSession(config: config(), system: system(), stage: UserDefaults.standard.integer(forKey: "SBStage"), rings: rings)))
     }
 
     static func system() -> CyclerSystem {
@@ -95,9 +113,24 @@ struct CyclerDemo {
             game.commit(.deploy(id))
             game.skip(steps: 1)
         }
+        if let name = defaults.string(forKey: "SBArrive"), let planet = game.system.planets.first(where: { $0.name == name }),
+           let (launch, step) = game.session.arrival(at: planet.id) {
+            game.skip(steps: step - game.session.step)
+            game.commit(.launch(launch))
+            game.skip(steps: 1)
+            if let id = game.state.probes.last?.id, var road = game.session.predictor(probe: id), let end = try? road.run().end {
+                game.skip(steps: max(0, end.step - game.session.step - Int(defaults.double(forKey: "SBArriveIn") * Double(second))))
+            }
+        }
         game.skip(steps: max(0, Int(defaults.double(forKey: "SBSkip") * Double(second))))
         if let name = defaults.string(forKey: "SBFollow"), let planet = scene.game.system.planets.first(where: { $0.name == name }) { scene.follow(planet.id) }
         pull = point("SBAim") ?? point("SBNudge")
+        if let name = defaults.string(forKey: "SBAimAt"), let planet = game.system.planets.first(where: { $0.name == name }),
+           let (launch, step) = game.session.arrival(at: planet.id), game.choose(.builder) {
+            // (it comes down half a second from now, and the launch is planned a moment ahead)
+            game.skip(steps: step - game.session.step - Cycler.lead - second * 2 / 3)
+            pull = launch.direction * -(CyclerTouch.deadZone + (CyclerTouch.fullPull - CyclerTouch.deadZone) * pow(launch.dv / game.state.config.maxLaunchDv, 1 / CyclerTouch.power))
+        }
     }
 
     private func point(_ key: String) -> Vec2? {
@@ -112,6 +145,7 @@ struct CyclerDemo {
         guard let name = defaults.string(forKey: "SBPickOther") else { return nil }
         if name == "tide" { return .tide }
         if name == "seed" { return state.probes.last { $0.seed != nil }.map { .probe($0.id) } }
+        if name == "builder" { return state.probes.last { $0.isBuilder }.map { .probe($0.id) } }
         let n = Int(name.drop { !$0.isNumber }) ?? 0
         return n > 0 && n <= state.stations.count ? .station(state.stations[n - 1].id) : nil
     }
@@ -180,8 +214,8 @@ struct CyclerDemo {
             guard scene.game.time > 1.5 else { return }
         }
         if let name = defaults.string(forKey: "SBChoose"), !hasChosen {
-            let kind = name == "gate" ? SeedKind.gate : .relay, fingers = scene.fingersForTesting
-            guard scene.pill.thing == .tide, scene.pill.shown == 1, let at = scene.pill.place(of: .seed(kind)) else { return }
+            let button = name == "builder" ? CyclerPill.Button.builder : .seed(name == "gate" ? .gate : .relay), fingers = scene.fingersForTesting
+            guard scene.pill.thing == .tide, scene.pill.shown == 1, let at = scene.pill.place(of: button) else { return }
             fingers.down(Self.finger, at: at, time: scene.game.time)
             fingers.up(Self.finger, at: at, time: scene.game.time)
             hasChosen = true

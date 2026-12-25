@@ -69,16 +69,17 @@ final class CyclerProbes {
             drawWake(k, log, probe, at, f)
             // How far it skims, where that is more than usual.
             let reach = probe.reach(c) * f.view.scale, left = Double(probe.overdriveEnd) - f.now
-            if probe.seed == nil, left > 0, f.shows(at, margin: 80) {
+            if probe.isProbe, left > 0, f.shows(at, margin: 80) {
                 let over = min(1, left * Cycler.engine.dt / 2)
                 glows.glow(.cyan, at, reach * 1.25, 0.3 * over * lit)
                 electric[k].show(at, radius: reach, .dashes(5, 6), alpha: 0.75 * over * lit, turn: -(f.time * 34 / reach).truncatingRemainder(dividingBy: 2 * .pi))
             } else {
                 electric[k].hide()
-                if probe.seed == nil, probe.isAttuned(c) { calm.ring(at, reach, width: 1, calmColor, 0.3 * lit) }
+                if probe.isProbe, probe.isAttuned(c) { calm.ring(at, reach, width: 1, calmColor, 0.3 * lit) }
             }
         }
-        for probe in s.probes {
+        // (the builder is drawn by `CyclerBuilder`)
+        for probe in s.probes where !probe.isBuilder {
             guard let place = f.game.place(probe.id), let body = f.game.session.world.body(probe.id) else { continue }
             let at = f.view.screen(place)
             guard f.shows(at, margin: 80) else { continue }
@@ -111,7 +112,7 @@ final class CyclerProbes {
 
     /// A tapering ribbon, brightest at its head and where the probe was fast.
     private func drawWake(_ k: Int, _ log: WakeLog, _ probe: Probe, _ head: Vec2, _ f: CyclerFrame) {
-        let pool = wakes[k], width = probe.heavy ? 4.35 : 3.0, attuned = probe.isAttuned(f.game.state.config)
+        let pool = wakes[k], width = probe.isBuilder ? 7 : probe.heavy ? 4.35 : 3.0, attuned = probe.isAttuned(f.game.state.config)
         let hues = attuned ? WakeColors.attuned : colors[Glow.accent(of: probe).rawValue]
         func piece(_ i: Int) -> (width: Double, color: SKColor, alpha: Double) {
             let q = 1 - Double(i) / Double(WakeLog.capacity), sample = log[i]
@@ -135,10 +136,10 @@ final class CyclerProbes {
         pool.end()
     }
 
-    /// Threads of light from a probe to every rock and mote it is skimming, and to Tide or a relay while it hands over.
+    /// Threads of light from a probe to every rock and mote it is skimming, and to Tide, a relay or a panel while it hands over.
     private func drawThreads(_ probe: Probe, _ place: Vec2, _ at: Vec2, _ lit: Double, _ rocks: [Vec2], _ f: CyclerFrame, _ glows: GlowPool, _ lines: LinePool) {
         let s = f.game.state, c = s.config, dt = Cycler.engine.dt
-        guard probe.seed == nil else { return }
+        guard probe.isProbe else { return }
         let reach = probe.reach(c), far = place.length
         for k in s.rocks.indices {
             guard abs(s.rocks[k].track.radius - far) < reach, s.rocks[k].ore > 0 else { continue }
@@ -166,6 +167,10 @@ final class CyclerProbes {
             for station in s.stations where station.kind == .relay {
                 let relay = station.orbit.position(atStep: f.now, dt: dt)
                 if (relay - place).length < c.relayRadius { haven = relay }
+            }
+            // (straight across to the panel it is beside; with a relay in reach it is that which takes it)
+            if haven == nil, let ring = s.rings.first(where: { $0.distance(to: place, atStep: f.now, dt: dt) != nil }) {
+                haven = place * (ring.track.radius / max(1, place.length))
             }
         }
         if let haven {

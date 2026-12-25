@@ -6,6 +6,8 @@ import SpriteKit
 /// What a spark flies to, or a ring rides on.
 enum SparkTarget: Equatable {
     case none, rock(Int), mote(Int), body(BodyID), station(StationID)
+    /// The panel this planet is the hub of, this far round from it, radians.
+    case panel(BodyID, along: Double)
 }
 
 /// Sparks and opening rings (web/src/app/particles.ts), in fixed arrays: a new
