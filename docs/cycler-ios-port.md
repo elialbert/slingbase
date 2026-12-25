@@ -267,6 +267,18 @@ How it looks and is played (0029):
   from frame to frame: what is drawn follows what is built by about a second, so bursts of ore lay tile steadily.
 - **In Debug.** `-SBStage 6`, `-SBRings "1,0.4"`, `-SBArrive Dune` and `-SBAimAt Dune`, `-SBOpen a.sav`: see `CyclerDemo`.
 
+The ending (0030). Picture and sound only: nothing in it changes a game.
+
+- **Driver.** `CyclerEnding` is a value the scene moves on in `update`: power up 3 s, fall 2.5 s, wink 0.6 s, grow 2 s, then the
+  curtain's 0.7 s under the black. The game stands still meanwhile and touches do nothing. Positions are drawn in toward the star by
+  `CyclerProjection.pull`; the black disc (`CyclerHole`) is a shader node over everything but the pill.
+- **Next game** goes by the start-over path: the finished one is on disk as finished when the ending begins and is kept as the
+  last game. An opened finished game plays the ending from the start. If the new one can't be saved, the screen stays black and it
+  is tried again every 4 s.
+- **Reduce Motion:** the rings brighten for 2.5 s, then the plain fade.
+- **Sound.** Panel deliveries are capped at six a second. The wink silences the bed. The starfield is not bent.
+- **In Debug.** `-SBEndingAt 5.7` holds the ending there.
+
 ## Not in scope
 
 The outer system (cycler-evolution.md part 3) is not built on the web. The numbers marked "not

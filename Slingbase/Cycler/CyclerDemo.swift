@@ -43,6 +43,8 @@ import UIKit
 /// - `-SBStartOver 3`: a finger holds the start-over button to the end, this many times, a few seconds apart.
 /// - `-SBStartingOver YES`: or for a good part of what it takes, over and over.
 /// - `-SBFresh YES`: starts over; the game there was is moved aside.
+/// - `-SBEndingAt 5.8`: a finished game's ending (0030) stops this many seconds in, for a picture
+///   of it. (`-SBOpen fixtures/cycler/saves/v3-finished.sav` is a finished game.)
 @MainActor
 struct CyclerDemo {
     private static let finger = ObjectIdentifier(CyclerDemo.self)
@@ -92,6 +94,7 @@ struct CyclerDemo {
     mutating func begin(_ scene: CyclerScene, isNext: Bool) {
         self.isNext = isNext
         guard !isNext else { return }
+        scene.endingHeldAt = defaults.object(forKey: "SBEndingAt") == nil ? nil : defaults.double(forKey: "SBEndingAt")
         let game = scene.game, second = Int(1 / game.dt)
         for item in (defaults.string(forKey: "SBThrows") ?? "").split(separator: ",") {
             let n = numbers(item, ":")

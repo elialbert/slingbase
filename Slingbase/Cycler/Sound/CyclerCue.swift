@@ -27,6 +27,23 @@ enum CyclerCue: Equatable, Sendable {
     /// Gone over the edge: the web says nothing.
     case escaped
 
+    // The endgame (0030).
+    case builderReady
+    case builderLaunch
+    /// The builder has arrived, and the planet unfolds.
+    case unfoldPlanet
+    case ringClosed
+    case homeRing
+    /// Home's ring closing: the ending, which follows, has its own.
+    case finished
+    // The ending's beats, told by the scene and not by a rules event.
+    case endingRise, endingFall, wink, endingGrow
+    /// The end of the Reduce Motion ending: silence, with no wink.
+    case endingQuiet
+
+    /// Everything stops at this one, and stays stopped until the next game.
+    var silences: Bool { self == .wink || self == .endingQuiet }
+
     // Not rules events: the hand's. A gate turned; a button that wouldn't;
     // (and `chip`, above, for a choice made on Tide's pill).
     case turn
@@ -45,7 +62,11 @@ enum CyclerCue: Equatable, Sendable {
                          rich: state.probe(id)?.isAttuned(state.config) ?? false, far: haven != .tide,
                          flow: min(1, state.flow.rate / Cycler.flowFull))
         case let .slingshot(_, _, closeness): self = .slingshot(closeness: closeness)
-        case let .launch(id, _):
+        case let .launch(id, load):
+            guard load != .builder else {
+                self = .builderLaunch
+                return
+            }
             var push = 0.0
             if let probe = world.body(id), let tide = world.body(Cycler.tide) {
                 push = min(1, (probe.velocity - tide.velocity).length / state.config.maxLaunchDv)
@@ -66,10 +87,11 @@ enum CyclerCue: Equatable, Sendable {
             case .escape: self = .escaped
             }
         case .slot: self = .slot
-        // (the endgame's own are to come: until then, those nearest)
-        case .builderReady: self = .chip(on: true)
-        case .convert: self = .deploy(gate: false, snapped: true)
-        case .ringClosed, .homeRing, .finished: self = .slot
+        case .builderReady: self = .builderReady
+        case .convert: self = .unfoldPlanet
+        case .ringClosed: self = .ringClosed
+        case .homeRing: self = .homeRing
+        case .finished: self = .finished
         }
     }
 }

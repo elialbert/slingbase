@@ -67,6 +67,16 @@ final class CyclerVoice {
     /// Called every frame.
     func update() {
         guard let scene, let view else { return }
+        // (the game is ending: there is nothing to do to it)
+        guard !scene.isEnding else {
+            if isListed {
+                isListed = false
+                scene.accessibilityElements = []
+                view.accessibilityElements = []
+                UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            }
+            return
+        }
         let state = scene.game.state, thing = scene.game.picked?.thing, now = thing.map { CyclerPill.buttons(for: $0, in: state) } ?? []
         guard !isListed || thing != picked || now != listed || !state.probes.elementsEqual(probes, by: { $0.id == $1.id })
             || !state.stations.elementsEqual(stations, by: { $0.id == $1.id }) || !state.rings.elementsEqual(rings, by: { $0.planet == $1.planet }) else { return }

@@ -104,6 +104,23 @@ final class CyclerScene: SKScene, CyclerHands {
     private let aimView: CyclerAimView
     private let reticle: CyclerReticle
     private let pillView: CyclerPillView
+    private let hole: CyclerHole
+    /// Everything that fades as the star draws the system in.
+    private var fading: [SKNode] = []
+
+    /// The finished game's end, once it has begun (0030): from then on touches do nothing.
+    private(set) var ending: CyclerEnding?
+    #if DEBUG
+    /// Holds the ending at this many seconds in, for a picture of it.
+    var endingHeldAt: Double?
+    #endif
+    var isEnding: Bool { ending != nil }
+    var reducesMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled }
+    /// The next game couldn't be saved: seconds until it is tried again.
+    private var retryAfter: Double?
+    /// Nothing to be seen: what comes next may take its place.
+    var isDark: Bool { curtain.act == .leaving && curtain.dark >= 1 }
+    private static let retrySeconds = 4.0
 
     #if DEBUG
     private var frameStats = FrameStats()
@@ -141,12 +158,15 @@ final class CyclerScene: SKScene, CyclerHands {
         aimView = CyclerAimView(textures, z: 17)
         reticle = CyclerReticle(textures, z: 15.4)
         pillView = CyclerPillView(textures, z: 20)
+        hole = CyclerHole(textures, z: 19.5)
         super.init(size: size)
         scaleMode = .resizeFill
         anchorPoint = CGPoint(x: 0.5, y: 0.5)
         backgroundColor = .rgb(5, 7, 18)
         for node in [backdrop.node, backLights.node, rockLights.node, frontLights.node, sparkLights.node, threads.node, darts.node, rings.node,
-                     rocks.node, panels.node, slingers.node, builder.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node, aimView.node, reticle.node, pillView.node, veil] { addChild(node) }
+                     rocks.node, panels.node, slingers.node, builder.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node, aimView.node, reticle.node, pillView.node, veil, hole.node] { addChild(node) }
+        fading = [rocks.node, slingers.node, builder.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node,
+                  rockLights.node, frontLights.node, threads.node, darts.node, sparkLights.node, rings.node]
         // (the pill is in front of it: the ring closes in full light)
         veil.zPosition = 19
         drawCurtain()
@@ -207,7 +227,8 @@ final class CyclerScene: SKScene, CyclerHands {
         veil.size = size
         let isAtHome = !framing.isActive && frameCamera == FrameCamera(frame: framing.home.frame, camera: framing.home.view)
         framing.open(at: openingCamera)
-        if isAtHome { frameCamera.set(framing.home.frame, camera: framing.home.view) }
+        if isAtHome, !isEnding { frameCamera.set(framing.home.frame, camera: framing.home.view) }
+        if isEnding { frameCamera.set(Cycler.star, camera: wholeCamera) }
         project()
         #if DEBUG
         statsLabel.position = CGPoint(x: -size.width / 2 + 12, y: -size.height / 2 + 10)
@@ -232,7 +253,7 @@ final class CyclerScene: SKScene, CyclerHands {
 
     /// Follows `id`: it eases to the middle and stays there. The zoom is left alone.
     func follow(_ id: BodyID) {
-        guard game.place(id) != nil else { return }
+        guard !isEnding, game.place(id) != nil else { return }
         frameCamera.switchTo(id, camera: Camera(scale: frameCamera.camera.scale))
         keepView()
     }
@@ -424,7 +445,7 @@ final class CyclerScene: SKScene, CyclerHands {
 
     func grab(at point: Vec2) -> Bool {
         // (this game is over)
-        guard curtain.act != .leaving else { return false }
+        guard curtain.act != .leaving, !isEnding else { return false }
         let picked = game.picked?.thing
         touch = (onPill: false, hasPicked: false, before: picked, near: nil)
         // The pill is on top of everything.
@@ -469,7 +490,7 @@ final class CyclerScene: SKScene, CyclerHands {
     /// What a button of the pill does, tapped, held for long enough, or through VoiceOver.
     func act(_ button: CyclerPill.Button) {
         // (this game is over, and saved as it is: VoiceOver could still ask)
-        guard curtain.act != .leaving else { return }
+        guard curtain.act != .leaving, !isEnding else { return }
         let thing = game.picked?.thing
         switch button {
         case .letGo: game.unpick()
@@ -496,6 +517,8 @@ final class CyclerScene: SKScene, CyclerHands {
 
     /// The game that was to end doesn't: there was no saving the next one.
     func goOn() {
+        // (a finished game has nothing to go on with: it stays dark, and tries again)
+        guard !isEnding else { return retryAfter = Self.retrySeconds }
         curtain.comeBack()
         game.slowing = 0
         onHand?(.deny)
@@ -511,7 +534,7 @@ final class CyclerScene: SKScene, CyclerHands {
         if holdTicks > before, holdTicks < 3 { onHand?(.detent) }
         isWindingDown = held > 0
         let isDark = curtain.frame(seconds, held: held)
-        game.slowing = curtain.act == .leaving ? 1 : held
+        game.slowing = isEnding || curtain.act == .leaving ? 1 : held
         if curtain.act == .leaving { game.unpick() }
         drawCurtain()
         if isDark { onDark?() }
@@ -562,7 +585,7 @@ final class CyclerScene: SKScene, CyclerHands {
     }
 
     func tap(at point: Vec2) -> Bool {
-        guard !touch.onPill else { return false }
+        guard !touch.onPill, !isEnding else { return false }
         stillUntil = game.time + CyclerTouch.doubleTapSeconds
         if !touch.hasPicked {
             if let near = touch.near { if near != game.picked?.thing { game.pick(near) } } else { game.unpick() }
@@ -571,18 +594,20 @@ final class CyclerScene: SKScene, CyclerHands {
     }
 
     func pan(by delta: Vec2) {
+        guard !isEnding else { return }
         frameCamera.pan(byScreen: delta)
         keepView()
     }
 
     func zoom(by factor: Double, about point: Vec2) {
+        guard !isEnding else { return }
         let scale = frameCamera.camera.scale, to = max(Self.zoom.lowerBound, min(Self.zoom.upperBound, scale * factor))
         frameCamera.zoom(by: to / scale, about: point)
         keepView()
     }
 
     func doubleTap(at point: Vec2) {
-        guard !touch.onPill else { return }
+        guard !touch.onPill, !isEnding else { return }
         let thing = under(point, within: CyclerTouch.on)?.thing
         // (a station isn't followed; nor is a double tap on one for the star)
         guard thing?.station == nil else { return }
@@ -606,6 +631,7 @@ final class CyclerScene: SKScene, CyclerHands {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         onTouch?()
+        guard !isEnding else { return }
         each(touches) { fingers.down($0, at: $1, time: $2) }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { each(touches) { id, at, _ in fingers.move(id, to: at) } }
@@ -846,7 +872,7 @@ final class CyclerScene: SKScene, CyclerHands {
                 sparks.ring(tide, from: 8 + 8 * n, to: 70 + 45 * n, life: 1.3 + 0.35 * n, i % 2 == 0 ? .sky : .white, on: home)
             }
 
-        // (told with the closing of Tide's ring, which is all there is to see here: the ending is 0030's)
+        // (the ending begins on the next frame, from the state: an opened game has no event)
         case .finished: break
         }
     }
@@ -872,10 +898,14 @@ final class CyclerScene: SKScene, CyclerHands {
         pill.layout(size, safeBottom: Double(view?.window?.safeAreaInsets.bottom ?? 0))
         // (A finger on the pill keeps the pick, as one aiming does.)
         if pill.press != nil || voice?.isOnPick == true { game.keepPick() }
+        beginEndingIfFinished()
         let played = game.frame(seconds: gap)
+        // (again: that frame may have finished it, and a hold on Start Over mustn't end it first)
+        beginEndingIfFinished()
         let picked = game.picked?.thing, handle = game.aim == nil ? picked : nil
         // A button held long enough.
         if let button = pill.frame(real, time: game.time, picked: handle, buttons: handle.map { CyclerPill.buttons(for: $0, in: game.state) } ?? []) { act(button) }
+        advanceEnding(real)
         dim(real)
         spot.frame(real, on: game.aim?.probe ?? picked?.probe)
         flow.frame(real, toward: game.state.flow.rate)
@@ -887,9 +917,11 @@ final class CyclerScene: SKScene, CyclerHands {
         if isSwitchingHome, fingers.areDown, frameCamera.isSwitching { stayPut() }
         frameCamera.advance(to: game.time)
         if !frameCamera.isSwitching { isSwitchingHome = false }
+        projection.pull = ending?.pull ?? 1
         project()
-        frameSubject(real)
-        draw(played: played)
+        if !isEnding { frameSubject(real) }
+        // (the sparks of the last ring closing play out, though the game stands still)
+        draw(played: isEnding ? real : played)
         onFrame?(real)
         keeper?.frame(real, hasActed: game.takeActed()) { save }
 
@@ -901,9 +933,79 @@ final class CyclerScene: SKScene, CyclerHands {
         #endif
     }
 
+    // MARK: The end
+
+    /// Looked for each frame, so it is the same for a game finished just now and one opened finished.
+    private func beginEndingIfFinished() {
+        // (without somebody to bring the next game, there is nothing to end into)
+        guard ending == nil, game.state.finished != nil, onStartOver != nil, curtain.act != .leaving, size.width > 0 else { return }
+        interrupt()
+        game.unpick()
+        game.slowing = 1
+        ending = CyclerEnding(reducesMotion: reducesMotion())
+        // (the app may be killed at any moment from here: the game is on disk as finished)
+        keeper?.keep(save)
+        onWindDown?()
+        stayPut()
+        project()
+        frameCamera.switchTo(Cycler.star, camera: wholeCamera, duration: ending?.reducesMotion == true ? CyclerFraming.Tuning.reducedEase : CyclerEnding.power * 0.8)
+        onHand?(.endingRise)
+        UIAccessibility.post(notification: .announcement, argument: "Game finished")
+    }
+
+    /// All of the system, either way up.
+    private var wholeCamera: Camera {
+        Camera(scale: max(Self.zoom.lowerBound, min(size.width, size.height) / 2 / (game.system.extent + 10)))
+    }
+
+    private func advanceEnding(_ seconds: Double) {
+        guard var now = ending else { return }
+        var seconds = seconds
+        #if DEBUG
+        if let endingHeldAt { seconds = max(0, min(seconds, endingHeldAt - now.time)) }
+        #endif
+        let changed = now.frame(seconds)
+        ending = now
+        if changed {
+            switch now.phase {
+            case .power: break
+            case .fall: onHand?(.endingFall)
+            case .wink: onHand?(.wink)
+            case .grow: onHand?(.endingGrow)
+            case .done:
+                // (there was no wink to cut the sound at)
+                if now.reducesMotion { onHand?(.endingQuiet) }
+                nextGame()
+            }
+        }
+        if let left = retryAfter {
+            retryAfter = left - seconds
+            if left <= seconds {
+                retryAfter = nil
+                onStartOver?()
+            }
+        }
+    }
+
+    /// The new game, by the way a start-over takes: the finished one is kept as the last game.
+    private func nextGame() {
+        curtain.leave()
+        onStartOver?()
+    }
+
+    /// The star's black hole, and everything that fades as it is drawn in.
+    private func drawEnding() {
+        let dim = ending?.dim ?? 1, isOut = ending?.isStarOut ?? false
+        for node in fading { node.alpha = dim }
+        backLights.node.alpha = isOut ? 0 : 1
+        let middle = projection.screen(.zero)
+        let far = Vec2(abs(middle.x) + size.width / 2, abs(middle.y) + size.height / 2).length
+        hole.show(ending?.hole(covering: far), at: CGPoint(middle), warm: isEnding)
+    }
+
     private func draw(played: Double) {
         let f = CyclerFrame(game: game, view: projection, size: size, now: game.now, time: game.time, spot: spot, flashes: flashes, flow: flow,
-                            rings: ringLight, build: CyclerBuild(game), pixels: Double(view?.contentScaleFactor ?? 3))
+                            rings: ringLight, build: CyclerBuild(game), pixels: Double(view?.contentScaleFactor ?? 3), ending: ending)
         for pool in worldPools { pool.begin() }
         backdrop.draw(f, glows: backLights)
         slingers.draw(f, glows: backLights)
@@ -928,6 +1030,7 @@ final class CyclerScene: SKScene, CyclerHands {
         reticle.draw(f)
         aimView.draw(f)
         pillView.draw(pill, f)
+        drawEnding()
 
         sparkLights.begin()
         rings.begin()
@@ -963,6 +1066,7 @@ final class CyclerScene: SKScene, CyclerHands {
     var subjectForTesting: CyclerFraming.Box? { subject(game.aim, game.picked?.thing)?.box }
     var fingersForTesting: CyclerFingers { fingers }
     var voiceForTesting: CyclerVoice? { voice }
+    var holeForTesting: (radius: Double, middle: Vec2)? { hole.radiusForTesting.map { ($0, projection.screen(.zero)) } }
     var projectionStorageForTesting: UnsafeRawPointer? { projection.storageForTesting }
     #endif
 }

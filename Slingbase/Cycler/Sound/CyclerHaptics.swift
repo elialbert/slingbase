@@ -22,7 +22,7 @@ extension Buzz {
             if i % 2 == 0 {
                 let tap = ms <= Self.longestTap
                 out.append(BuzzSegment(at: at, length: Double(ms) / 1000,
-                                       intensity: tap ? min(1, 0.25 + Double(ms) * 0.05) : 0.8, tap: tap))
+                                       intensity: levels.indices.contains(i / 2) ? levels[i / 2] : tap ? min(1, 0.25 + Double(ms) * 0.05) : 0.8, tap: tap))
             }
             at += Double(ms) / 1000
         }

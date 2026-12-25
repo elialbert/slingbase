@@ -474,6 +474,9 @@ final class CyclerStartOverTests {
         var p = CyclerPlayer.flying()
         let faults = Faults(), old = p.scene, view = SKView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         view.presentScene(old)
+        // (the view is only for VoiceOver's sake: left running it gives the scene frames of its own, on the wall
+        // clock, whenever this test waits, and a game that has just been called off takes steps)
+        view.isPaused = true
         var bad = files
         bad.onStep = { _ in try faults.step() }
         let keeper = CyclerKeeper(files: bad), games = CyclerGames(scene: old, keeper: keeper, feedback: nil, make: Self.next)
