@@ -419,10 +419,15 @@ struct CyclerCameraTests {
 @MainActor
 struct CyclerReachingTests {
     /// A pull of each kind, held with its road or arrow up.
-    enum Kind: CaseIterable { case launch, nudge, turn }
+    enum Kind: CaseIterable { case launch, nudge, turn, builderLaunch, builderNudge }
 
     private func pulling(_ kind: Kind) async throws -> CyclerPlayer {
-        var p = kind == .turn ? CyclerPlayer.staged() : CyclerPlayer.flying()
+        var p = switch kind {
+        case .launch, .nudge: CyclerPlayer.flying()
+        case .turn: CyclerPlayer.staged()
+        case .builderLaunch: CyclerPlayer.late()
+        case .builderNudge: try await CyclerPlayer.sending(short: 6)
+        }
         switch kind {
         case .launch: try await p.aim(Vec2(-90, 50))
         case .nudge:
@@ -435,6 +440,11 @@ struct CyclerReachingTests {
             p.move(from + Vec2(0, 80))
             p.frames(3)
             #expect(p.game.aim?.turn != nil)
+        case .builderLaunch:
+            #expect(p.game.choose(.builder))
+            try await p.aim(Vec2(-90, 50))
+            #expect(p.game.aim?.shown?.path.probe.isBuilder == true)
+        case .builderNudge: try await p.aim(from: p.empty, Vec2(-90, 50))
         }
         return p
     }

@@ -17,8 +17,10 @@ struct CyclerPill {
         case foldUp
         /// What Tide can fling: a probe,
         case dart
-        /// or a seed.
+        /// a seed,
         case seed(SeedKind)
+        /// or the builder.
+        case builder
         /// Held, ends this game and begins one in a new system.
         case startOver
 
@@ -28,7 +30,7 @@ struct CyclerPill {
             case .retire, .foldUp: CyclerTouch.retireHold
             case .unfold: CyclerTouch.unfoldHold
             case .startOver: CyclerTouch.startOverHold
-            case .letGo, .dart, .seed: nil
+            case .letGo, .dart, .seed, .builder: nil
             }
         }
     }
@@ -37,6 +39,8 @@ struct CyclerPill {
     /// How far either side of the middle the outer buttons are, and how far
     /// apart the rest: unfold is bigger, so it gets more room.
     static let outer = 116.0, gap = 48.0, wideGap = 72.0
+    /// With the builder on it Tide's has six buttons, and is this much wider at each end. (Still inside the narrowest phone.)
+    static let stretch = 24.0
     /// A button's disc, and unfold's. A finger this near its middle is on it, and has slid off it this far away.
     static let disc = 20.0, bigDisc = 24.0, reach = 32.0, slideOff = 46.0
     /// Fingers this far outside the pill are still on it.
@@ -48,6 +52,10 @@ struct CyclerPill {
     private(set) var thing: CyclerThing?
     /// and its buttons, left to right.
     private(set) var buttons: [Button] = []
+    /// It is the longer one, and how far either side of the middle its ends and its outer buttons are.
+    var isLong: Bool { buttons.contains(.builder) }
+    var halfWidth: Double { Self.width / 2 + (isLong ? Self.stretch : 0) }
+    var outer: Double { Self.outer + (isLong ? Self.stretch : 0) }
     /// How far in it is, 0...1.
     private(set) var shown = 0.0
     /// A finger on it: the button under it, if any, and since when.
@@ -62,14 +70,16 @@ struct CyclerPill {
     // (made once: they are asked for every frame)
     private static let probe: [Button] = [.letGo, .retire], seed: [Button] = [.letGo, .unfold, .retire], station: [Button] = [.letGo, .foldUp]
     private static let tide: [[Button]] = [[.letGo, .startOver], [.letGo, .dart, .startOver], [.letGo, .dart, .seed(.relay), .startOver],
-                                           [.letGo, .dart, .seed(.relay), .seed(.gate), .startOver]]
+                                           [.letGo, .dart, .seed(.relay), .seed(.gate), .startOver],
+                                           [.letGo, .dart, .seed(.relay), .seed(.gate), .builder, .startOver]]
 
-    /// The buttons a pill for `thing` has. Tide's has the dart only once there is something to choose between.
+    /// The buttons a pill for `thing` has. Tide's has the dart only once there is something to choose between,
+    /// and the builder only while there is a planet left for it.
     static func buttons(for thing: CyclerThing, in s: CyclerState) -> [Button] {
         switch thing {
-        case let .probe(id): s.probe(id)?.seed == nil ? probe : seed
+        case let .probe(id): s.probe(id)?.seed == nil ? probe : seed     // (the builder unfolds into nothing: as a probe's)
         case .station: station
-        case .tide: tide[s.seedsOwned(.gate) > 0 ? 3 : s.seedsOwned(.relay) > 0 ? 2 : s.stage >= Cycler.heavyStage ? 1 : 0]
+        case .tide: tide[s.hasBuilder ? 4 : s.seedsOwned(.gate) > 0 ? 3 : s.seedsOwned(.relay) > 0 ? 2 : s.stage >= Cycler.heavyStage ? 1 : 0]
         }
     }
 
@@ -82,8 +92,8 @@ struct CyclerPill {
     /// rest packed from the right. Nil if it isn't on it.
     func offset(of button: Button) -> Double? {
         guard let k = buttons.firstIndex(of: button) else { return nil }
-        if button == .letGo { return -Self.outer }
-        return Self.outer - Double(buttons.count - 1 - k) * (buttons.contains(.unfold) ? Self.wideGap : Self.gap)
+        if button == .letGo { return -outer }
+        return outer - Double(buttons.count - 1 - k) * (buttons.contains(.unfold) ? Self.wideGap : Self.gap)
     }
 
     /// How far a hold on `button` has got, 0...1.
@@ -99,7 +109,7 @@ struct CyclerPill {
     /// A finger down at `point`. False if that isn't on the pill.
     mutating func touch(_ point: Vec2, picked: CyclerThing?, time: Double) -> Bool {
         let d = point - middle
-        guard isUp(for: picked), abs(d.y) <= Self.height / 2 + Self.margin, abs(d.x) <= Self.width / 2 + Self.margin else { return false }
+        guard isUp(for: picked), abs(d.y) <= Self.height / 2 + Self.margin, abs(d.x) <= halfWidth + Self.margin else { return false }
         var best: Button?, near = Self.reach
         for button in buttons where away(button, point) < near { (best, near) = (button, away(button, point)) }
         press = (best, time)
@@ -152,6 +162,11 @@ struct CyclerPill {
         }
         return nil
     }
+}
+
+extension CyclerState {
+    /// Tide has a builder, at home or not: from its stage on, while there is a planet left for it.
+    var hasBuilder: Bool { stage >= Cycler.builderStage && hasPlanetToConvert }
 }
 
 /// Settling to a new value in about an eighth of a second, all the way.

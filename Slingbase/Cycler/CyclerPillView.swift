@@ -9,32 +9,39 @@ import UIKit
 ///   electric edge in overdrive) over its nudge fuel; a pip for each untouched
 ///   load on the way to attuning over the worth it has brought home; retire.
 /// - a seed's: itself, its fuel; unfold (dim where it can't settle); call home.
+/// - the builder's: the same without unfolding.
 /// - a station's: what a relay has sent home, or which way a gate pushes; fold up.
 /// - Tide's: what it takes in a minute, over how near that is to all its
 ///   light; a chip for each thing it can fling, the chosen one lit; start over.
 @MainActor
 final class CyclerPillView {
     let node = SKNode()
-    private let edge: SKSpriteNode
+    /// The pill itself, and the longer one Tide's is with the builder on it.
+    private let short: (back: SKSpriteNode, edge: SKSpriteNode), long: (back: SKSpriteNode, edge: SKSpriteNode)
     private let probe: ProbeFace, seed: SeedFace, relay: RelayFace, gate: GateFace, tide: TideFace
     private let letGo: SKSpriteNode
     private let retire: HoldButton, foldUp: HoldButton, startOver: HoldButton, unfold: UnfoldButton
-    private let dart: Chip, relaySeed: Chip, gateSeed: Chip
+    private let dart: Chip, relaySeed: Chip, gateSeed: Chip, builder: Chip
     private let hues = Glow.allCases.map(\.color)
 
     init(_ textures: CyclerTextures, z: Double) {
-        let w = CyclerPill.width, h = CyclerPill.height
-        let back = PillPaint.sprite(w + 4, h + 4, z: 0) { g in
-            g.setFillColor(SKColor.rgb(10, 15, 32, 0.86).cgColor)
-            PillPaint.capsule(g, w, h)
-            g.fillPath()
+        func body(_ w: Double) -> (SKSpriteNode, SKSpriteNode) {
+            let h = CyclerPill.height
+            let back = PillPaint.sprite(w + 4, h + 4, z: 0) { g in
+                g.setFillColor(SKColor.rgb(10, 15, 32, 0.86).cgColor)
+                PillPaint.capsule(g, w, h)
+                g.fillPath()
+            }
+            let edge = PillPaint.sprite(w + 4, h + 4, z: 0.1) { g in
+                g.setStrokeColor(SKColor.white.cgColor)
+                g.setLineWidth(1.2)
+                PillPaint.capsule(g, w, h)
+                g.strokePath()
+            }
+            return (back, edge)
         }
-        edge = PillPaint.sprite(w + 4, h + 4, z: 0.1) { g in
-            g.setStrokeColor(SKColor.white.cgColor)
-            g.setLineWidth(1.2)
-            PillPaint.capsule(g, w, h)
-            g.strokePath()
-        }
+        short = body(CyclerPill.width)
+        long = body(CyclerPill.width + 2 * CyclerPill.stretch)
         probe = ProbeFace(textures)
         seed = SeedFace(textures)
         relay = RelayFace(textures)
@@ -114,8 +121,13 @@ final class CyclerPillView {
             g.addLines(between: [CGPoint(x: -3.5, y: -4), CGPoint(x: 1.5, y: 0), CGPoint(x: -3.5, y: 4)])
             g.strokePath()
         })])
-        for child in [back, edge, letGo, probe.node, seed.node, relay.node, gate.node, tide.node,
-                      retire.node, foldUp.node, startOver.node, unfold.node, dart.node, relaySeed.node, gateSeed.node] { node.addChild(child) }
+        let warm = CyclerRingsView.color
+        builder = Chip([(warm, { g in
+            g.setStrokeColor(warm.cgColor)
+            CyclerTextures.paintBuilderGlyph(g, 12)
+        })])
+        for child in [short.back, short.edge, long.back, long.edge, letGo, probe.node, seed.node, relay.node, gate.node, tide.node,
+                      retire.node, foldUp.node, startOver.node, unfold.node, dart.node, relaySeed.node, gateSeed.node, builder.node] { node.addChild(child) }
         node.zPosition = z
         node.isHidden = true
     }
@@ -129,6 +141,10 @@ final class CyclerPillView {
         node.alpha = pill.shown
         // It rises into its place.
         node.position = CGPoint(x: pill.middle.x, y: pill.middle.y - (1 - pill.shown) * 26)
+        for (body, isUp) in [(short, !pill.isLong), (long, pill.isLong)] where body.back.isHidden == isUp {
+            body.back.isHidden = !isUp
+            body.edge.isHidden = !isUp
+        }
         drawFace(pill, f)
 
         let sway = pill.shake * 4 * sin(f.time * 55)
@@ -142,24 +158,26 @@ final class CyclerPillView {
             unfold.draw(at: x(.unfold), kind, can: f.build?.track != nil, held: pill.held(.unfold), time: f.time)
         } else { unfold.draw(at: x(.unfold), nil, can: false, held: 0, time: f.time) }
         guard pill.thing == .tide else {
-            for chip in [dart, relaySeed, gateSeed] { chip.hide() }
+            for chip in [dart, relaySeed, gateSeed, builder] { chip.hide() }
             return
         }
         let game = f.game, load = game.load, pulse = f.flashes.chip > 0 ? 0.5 + 0.5 * sin(f.time * 7) : 0, stage = game.state.stage
         // What the last stage brought pulses.
-        let new: CyclerPill.Button = stage == Cycler.heavyStage ? .dart : Cycler.seedStages(.gate).contains(stage) ? .seed(.gate) : .seed(.relay)
+        let new: CyclerPill.Button = stage == Cycler.builderStage ? .builder : stage == Cycler.heavyStage ? .dart : Cycler.seedStages(.gate).contains(stage) ? .seed(.gate) : .seed(.relay)
         func chip(_ chip: Chip, _ button: CyclerPill.Button, chosen: Bool, home: Bool, face: Int = 0) {
             chip.draw(at: x(button), face: face, chosen: chosen, home: home, pressed: pill.down == button, fresh: new == button ? pulse : 0)
         }
-        chip(dart, .dart, chosen: game.chosen == nil, home: game.probesReady > 0, face: load == .heavy ? 1 : 0)
-        chip(relaySeed, .seed(.relay), chosen: game.chosen == .relay, home: game.seedsReady(.relay) > 0)
-        chip(gateSeed, .seed(.gate), chosen: game.chosen == .gate, home: game.seedsReady(.gate) > 0)
+        chip(dart, .dart, chosen: game.chosen == nil, home: game.has(.light), face: load == .heavy ? 1 : 0)
+        chip(relaySeed, .seed(.relay), chosen: game.chosen == .seed(.relay), home: game.has(.seed(.relay)))
+        chip(gateSeed, .seed(.gate), chosen: game.chosen == .seed(.gate), home: game.has(.seed(.gate)))
+        chip(builder, .builder, chosen: game.chosen == .builder, home: game.has(.builder))
     }
 
     private func drawFace(_ pill: CyclerPill, _ f: CyclerFrame) {
         let state = f.game.state
         func show(_ face: SKNode, _ hue: Glow) {
             for other in [probe.node, seed.node, relay.node, gate.node, tide.node] where other.isHidden != (other !== face) { other.isHidden = other !== face }
+            let edge = pill.isLong ? long.edge : short.edge
             edge.color = hues[hue.rawValue]
             edge.alpha = 0.6
         }
@@ -168,12 +186,12 @@ final class CyclerPillView {
         case nil: break
         case .tide:
             show(tide.node, .sky)
-            tide.draw(f)
+            tide.draw(f, from: -pill.halfWidth)
         case let .probe(id):
             guard let p = state.probe(id) else { return }
             let hue = Glow.accent(of: p)
-            show(p.seed == nil ? probe.node : seed.node, hue)
-            if p.seed == nil { probe.draw(p, hues[hue.rawValue], f) } else { seed.draw(p, hues[hue.rawValue], f) }
+            show(p.isProbe ? probe.node : seed.node, hue)
+            if p.isProbe { probe.draw(p, hues[hue.rawValue], f) } else { seed.draw(p, hues[hue.rawValue], f) }
         case let .station(id):
             guard let station = state.station(id) else { return }
             show(station.kind == .gate ? gate.node : relay.node, station.kind == .gate ? .cyan : .gold)
@@ -388,6 +406,7 @@ private final class ProbeFace {
     }
 }
 
+/// A seed's, and the builder's.
 @MainActor
 private final class SeedFace {
     let node = SKNode()
@@ -401,9 +420,9 @@ private final class SeedFace {
     }
 
     func draw(_ probe: Probe, _ hue: SKColor, _ f: CyclerFrame) {
-        guard let kind = probe.seed else { return }
         mark.begin()
-        mark.mark(.seed(kind), Vec2(barFrom - 14, 0), angle: -f.time * 0.6, size: 8 / CyclerTextures.diamondRadius, 1)
+        if let kind = probe.seed { mark.mark(.seed(kind), Vec2(barFrom - 14, 0), angle: -f.time * 0.6, size: 8 / CyclerTextures.diamondRadius, 1) }
+        else { mark.mark(.builder, Vec2(barFrom - 16, 0), angle: f.time * 0.11, size: 14 / CyclerTextures.diamondRadius, color: CyclerRingsView.color, 1) }
         mark.end()
         let left = probe.fuel / probe.tank(f.game.state.config)
         fuel.fill(left, left < CyclerReticle.low ? CyclerReticle.lowFuel : hue)
@@ -489,8 +508,9 @@ private final class GateFace {
 @MainActor
 private final class TideFace {
     let node = SKNode()
-    private let flow = PillNumber(15, x: TideFace.from, y: 7), bar = PillBar(x: TideFace.from, y: -11, width: 44)
-    private static let from = -CyclerPill.width / 2 + 50
+    private let flow = PillNumber(15, x: TideFace.inset, y: 7), bar = PillBar(x: TideFace.inset, y: -11, width: 44)
+    /// From the pill's left end.
+    private static let inset = 50.0
 
     init() {
         node.addChild(flow.node)
@@ -499,7 +519,8 @@ private final class TideFace {
     }
 
     /// What Tide is taking in a minute: the only place it is a number.
-    func draw(_ f: CyclerFrame) {
+    func draw(_ f: CyclerFrame, from left: Double) {
+        node.position.x = left
         flow.show(f.flow.rate, time: f.time)
         bar.fill(f.flow.part, PillPaint.number)
     }

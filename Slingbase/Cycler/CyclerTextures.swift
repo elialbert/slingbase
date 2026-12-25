@@ -26,10 +26,10 @@ enum Glow: Int, CaseIterable, Sendable {
     var color: SKColor { SKColor.rgb(rgb.0, rgb.1, rgb.2) }
 
     /// Light probes take these in turn, so a loop can be told from another at a glance.
-    /// Heavy ones are gold; a seed is the colour of what it unfolds into.
+    /// Heavy ones are gold; a seed is the colour of what it unfolds into; the builder's edges catch the star's light.
     static let accents: [Glow] = [.cyan, .mint, .sky, .peri, .rose]
     static func accent(of probe: Probe) -> Glow {
-        probe.seed == .gate ? .cyan : probe.heavy || probe.seed != nil ? .gold : accents[probe.id.rawValue % accents.count]
+        probe.seed == .gate ? .cyan : probe.heavy || !probe.isProbe ? .gold : accents[probe.id.rawValue % accents.count]
     }
     /// By the worth of a rock's ore.
     static func grade(_ grade: Double) -> Glow {
@@ -76,6 +76,14 @@ struct CyclerTextures {
     static let stoneSpread = 2.6
     /// Rings from thick to hair-thin.
     let rings: [Ring]
+    /// The builder's body, and the star's light on it from +x. Half as big again as it is, across.
+    let builder: SKTexture, builderLight: SKTexture
+    static let builderSpread = 1.2
+    /// What a converted planet sits in, lit from +x: this many times the planet's radius to its corners.
+    let plate: SKTexture
+    static let plateSpread = 1.75
+    /// White, for a shader to paint on.
+    let blank: SKTexture
 
     enum Mark: Int, CaseIterable {
         case dartCyan, dartMint, dartSky, dartPeri, dartRose, dartHeavy
@@ -83,6 +91,8 @@ struct CyclerTextures {
         case bead, burst, disc, head
         /// Seeds in flight. An open diamond and a chevron pointing along +x, white, to be tinted.
         case seedRelay, seedGate, diamond, chevron
+        /// The builder, small: eight sides and the folds across them, white, to be tinted.
+        case builder
 
         static func dart(_ probe: Probe) -> Mark {
             probe.heavy ? .dartHeavy : Mark(rawValue: probe.id.rawValue % Glow.accents.count) ?? .dartCyan
@@ -140,6 +150,22 @@ struct CyclerTextures {
                 }
             }
             return Ring(texture: texture, thickness: t, spread: spread)
+        }
+        builder = Self.bake(384, mipmaps: true) { g in
+            g.translateBy(x: 192, y: 192)
+            Self.paintBuilder(g, 192 / Self.builderSpread)
+        }
+        builderLight = Self.bake(384, mipmaps: true) { g in
+            g.translateBy(x: 192, y: 192)
+            Self.paintBuilderLight(g, 192 / Self.builderSpread)
+        }
+        plate = Self.bake(256, mipmaps: true) { g in
+            g.translateBy(x: 128, y: 128)
+            Self.paintPlate(g, 122)
+        }
+        blank = Self.bake(4) { g in
+            g.setFillColor(SKColor.white.cgColor)
+            g.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
         }
     }
 
@@ -285,6 +311,115 @@ struct CyclerTextures {
             g.setLineWidth(2.2)
             g.addLines(between: [CGPoint(x: -h, y: -h), .zero, CGPoint(x: -h, y: h)])
             g.strokePath()
+        case .builder:
+            g.setStrokeColor(SKColor.white.cgColor)
+            paintBuilderGlyph(g, diamondRadius)
+        }
+    }
+
+    /// The corners of the builder: eight, not quite even.
+    private static func builderCorners(_ r: Double) -> [CGPoint] {
+        let far = [1, 0.93, 1, 0.95, 0.98, 0.92, 1, 0.95]
+        return far.indices.map { i in
+            let a = Double(i) * .pi / 4 + (i % 2 == 0 ? 0 : 0.07)
+            return CGPoint(x: r * far[i] * cos(a), y: r * far[i] * sin(a))
+        }
+    }
+
+    /// Its outline and folds, in whatever colour is set. Also the picture on its chip and its pill.
+    static func paintBuilderGlyph(_ g: CGContext, _ r: Double) {
+        let corners = builderCorners(r)
+        g.setLineJoin(.round)
+        g.setLineWidth(r * 0.17)
+        g.addLines(between: corners)
+        g.closePath()
+        g.strokePath()
+        g.setLineWidth(r * 0.11)
+        for (a, b) in [(0, 3), (3, 6), (6, 1), (4, 7)] { g.strokeLineSegments(between: [corners[a], corners[b]]) }
+    }
+
+    /// A dark body the size of a planet: facets round a flat face, each its own shade, some of
+    /// them cells of panel; and the edges of the panels folded against it, thin and warm.
+    private static func paintBuilder(_ g: CGContext, _ r: Double) {
+        let corners = builderCorners(r), n = corners.count
+        let face = (0..<n).map { i -> CGPoint in
+            let a = Double(i) * .pi / 4 + 0.42, far = r * (i % 2 == 0 ? 0.56 : 0.47)
+            return CGPoint(x: far * cos(a), y: far * sin(a))
+        }
+        func fill(_ points: [CGPoint], _ shade: Double, cells: Bool) {
+            g.saveGState()
+            g.addLines(between: points)
+            g.closePath()
+            g.clip()
+            g.setFillColor(SKColor.rgb(20 + 34 * shade, 24 + 36 * shade, 46 + 62 * shade).cgColor)
+            g.fill(CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r))
+            if cells {
+                // Along the facet, as it was folded.
+                g.rotate(by: atan2(points[1].y - points[0].y, points[1].x - points[0].x))
+                g.setStrokeColor(SKColor.rgb(120, 140, 220, 0.4).cgColor)
+                g.setLineWidth(r * 0.014)
+                for k in -12...12 {
+                    let x = Double(k) * r * 0.13
+                    g.strokeLineSegments(between: [CGPoint(x: x, y: -2 * r), CGPoint(x: x, y: 2 * r), CGPoint(x: -2 * r, y: x), CGPoint(x: 2 * r, y: x)])
+                }
+            }
+            g.restoreGState()
+        }
+        let shades = [0.55, 0.15, 0.75, 0.3, 0.05, 0.6, 0.2, 0.85]
+        for i in 0..<n {
+            let j = (i + 1) % n
+            fill([corners[i], corners[j], face[i]], shades[i], cells: i % 3 != 1)
+            fill([corners[j], face[j], face[i]], shades[(i + 3) % n] * 0.7, cells: i % 3 == 1)
+        }
+        fill(face, 0.32, cells: true)
+        g.setLineJoin(.round)
+        // Folds: dark in the depth of each, and a lit edge beside it.
+        for (color, width, shift) in [(SKColor.rgb(3, 5, 14, 0.9), 0.05, 0.0), (.rgb(255, 214, 140, 0.8), 0.02, 0.018)] {
+            g.saveGState()
+            g.translateBy(x: r * shift, y: -r * shift)
+            g.setStrokeColor(color.cgColor)
+            g.setLineWidth(r * width)
+            for i in 0..<n { g.strokeLineSegments(between: [face[i], face[(i + 1) % n], corners[i], face[i], corners[(i + 1) % n], face[i]]) }
+            g.restoreGState()
+        }
+        g.setStrokeColor(SKColor.rgb(196, 170, 128, 0.75).cgColor)
+        g.setLineWidth(r * 0.03)
+        g.addLines(between: corners)
+        g.closePath()
+        g.strokePath()
+    }
+
+    /// Added over it: a hard bright limb toward the star, thinning out along the sides.
+    private static func paintBuilderLight(_ g: CGContext, _ r: Double) {
+        let round = r * 0.95
+        g.addEllipse(in: CGRect(x: -round, y: -round, width: 2 * round, height: 2 * round))
+        g.clip()
+        g.drawRadialGradient(gradient([(0, .rgb(255, 222, 160, 0)), (0.74, .rgb(255, 205, 130, 0)), (0.93, .rgb(255, 214, 140, 0.55)), (1, .rgb(255, 240, 210, 0.95))]),
+                             startCenter: CGPoint(x: -r * 0.42, y: 0), startRadius: 0, endCenter: CGPoint(x: -r * 0.34, y: 0), endRadius: r * 1.29, options: [])
+        radial(g, at: CGPoint(x: r, y: 0), radius: r * 1.5, [(0, .rgb(255, 205, 130, 0.4)), (1, .rgb(255, 190, 110, 0))])
+    }
+
+    /// Eight-sided, of the same dark panel, bright along the edges that face the star.
+    private static func paintPlate(_ g: CGContext, _ r: Double) {
+        let corners = (0..<8).map { i in CGPoint(x: r * cos(Double(i) * .pi / 4 + .pi / 8), y: r * sin(Double(i) * .pi / 4 + .pi / 8)) }
+        g.setLineJoin(.round)
+        g.addLines(between: corners)
+        g.closePath()
+        g.setFillColor(SKColor.rgb(24, 28, 58, 0.96).cgColor)
+        g.fillPath()
+        g.setStrokeColor(SKColor.rgb(110, 124, 190, 0.45).cgColor)
+        g.setLineWidth(r * 0.025)
+        for corner in corners { g.strokeLineSegments(between: [.zero, corner]) }
+        for far in [0.68, 0.84] {
+            g.addLines(between: corners.map { CGPoint(x: $0.x * far, y: $0.y * far) })
+            g.closePath()
+            g.strokePath()
+        }
+        for i in 0..<8 {
+            let a = corners[i], b = corners[(i + 1) % 8], facing = max(0, (a.x + b.x) / 2 / r)
+            g.setStrokeColor(SKColor.rgb(255, 214 + 20 * facing, 140 + 60 * facing, 0.25 + 0.75 * facing).cgColor)
+            g.setLineWidth(r * (0.03 + 0.05 * facing))
+            g.strokeLineSegments(between: [CGPoint(x: a.x * 0.96, y: a.y * 0.96), CGPoint(x: b.x * 0.96, y: b.y * 0.96)])
         }
     }
 

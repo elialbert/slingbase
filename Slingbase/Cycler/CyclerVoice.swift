@@ -4,7 +4,7 @@ import SpriteKit
 import UIKit
 
 /// What VoiceOver finds in cycler: the pill's buttons while it is up, each
-/// probe and station, Tide, and the scene behind them. (Of two under a finger, the first
+/// probe, station and ring, Tide, and the scene behind them. (Of two under a finger, the first
 /// in the list is found.) The list is made again only when what is in it changes,
 /// and an element stays the same one for as long as its probe is there.
 @MainActor
@@ -18,6 +18,7 @@ final class CyclerVoice {
     private var listed: [CyclerPill.Button] = []
     private var probes: [(id: BodyID, element: LiveElement)] = []
     private var stations: [(id: StationID, element: LiveElement)] = []
+    private var rings: [(planet: BodyID, element: LiveElement)] = []
     private var picked: CyclerThing?, isListed = false
     /// The game's end has been asked for once, and is waiting to be asked for again, from and until then.
     private var asked: ClosedRange<ContinuousClock.Instant>?
@@ -49,7 +50,7 @@ final class CyclerVoice {
         whole.accessibilityHint = "A star, \(Self.count(scene.game.system.planets.count)) planets and belts of ore. Probes flung from Tide skim the belts and bring the ore home. "
             + "Drag to look around, pinch to zoom, double-tap a planet or a probe to follow it."
         whole.value = { [weak scene] in
-            guard let n = scene?.game.state.probes.count else { return nil }
+            guard let n = scene?.game.state.probes.count(where: { !$0.isBuilder }) else { return nil }
             return n == 0 ? "No probes flying" : n == 1 ? "1 probe flying" : "\(n) probes flying"
         }
         whole.frame = { [weak view] in view?.bounds ?? .null }
@@ -68,7 +69,7 @@ final class CyclerVoice {
         guard let scene, let view else { return }
         let state = scene.game.state, thing = scene.game.picked?.thing, now = thing.map { CyclerPill.buttons(for: $0, in: state) } ?? []
         guard !isListed || thing != picked || now != listed || !state.probes.elementsEqual(probes, by: { $0.id == $1.id })
-            || !state.stations.elementsEqual(stations, by: { $0.id == $1.id }) else { return }
+            || !state.stations.elementsEqual(stations, by: { $0.id == $1.id }) || !state.rings.elementsEqual(rings, by: { $0.planet == $1.planet }) else { return }
         isListed = true
         if thing != picked { asked = nil }
         picked = thing
@@ -79,9 +80,10 @@ final class CyclerVoice {
             let old = stations.first { $0.id == station.id }?.element, name = Self.name(station, among: state.stations)
             return (station.id, old?.accessibilityLabel == name ? old! : element(for: station, name, in: view))
         }
+        rings = state.rings.map { ring in (ring.planet, rings.first { $0.planet == ring.planet }?.element ?? element(for: ring, in: view)) }
         // On the scene and not only the view: SpriteKit asks the scene, and left
         // to itself offers every sprite of every pool.
-        let elements = now.map { button(for: $0, in: view) } + probes.map(\.element) + stations.map(\.element) + [tide, whole]
+        let elements = now.map { button(for: $0, in: view) } + probes.map(\.element) + stations.map(\.element) + [tide] + rings.map(\.element) + [whole]
         scene.accessibilityElements = elements
         view.accessibilityElements = elements
         UIAccessibility.post(notification: .layoutChanged, argument: nil)
@@ -98,14 +100,15 @@ final class CyclerVoice {
         }
         element.frame = { [weak self] in self?.box(round: self?.scene?.pill.place(of: button), 24) ?? .null }
         element.accessibilityTraits = .button
-        let isSeed = listed.contains(.unfold)
+        let isSeed = listed.contains(.unfold), isBuilder = picked?.probe.flatMap { scene?.game.state.probe($0) }?.isBuilder == true
+        let name = isSeed ? "seed" : isBuilder ? "builder" : "probe"
         switch button {
         case .letGo:
             element.accessibilityLabel = "Let go"
-            element.accessibilityHint = picked?.probe == nil ? "Puts this away." : "Stops steering the \(isSeed ? "seed" : "probe"). It flies on."
+            element.accessibilityHint = picked?.probe == nil ? "Puts this away." : "Stops steering the \(name). It flies on."
         case .retire:
-            element.accessibilityLabel = isSeed ? "Call home" : "Retire"
-            element.accessibilityHint = (isSeed ? "Calls the seed back to Tide, to be flung again." : "Gives the probe up for good, so that Tide can fling another.")
+            element.accessibilityLabel = isSeed || isBuilder ? "Call home" : "Retire"
+            element.accessibilityHint = (isSeed || isBuilder ? "Calls the \(name) back to Tide, to be flung again." : "Gives the probe up for good, so that Tide can fling another.")
                 + " By touch, hold the button."
         case .unfold:
             element.accessibilityLabel = "Unfold"
@@ -132,7 +135,15 @@ final class CyclerVoice {
             element.accessibilityHint = kind == .gate ? "Tide flings it next. Unfolded, it is a gate that pushes whatever goes through it."
                 : "Tide flings it next. Unfolded, it is a station that takes ore and recharges probes, far from home."
             element.value = { [weak scene] in scene.map { "\(max(0, $0.game.seedsReady(kind))) at home" } }
-            element.traits = { [weak scene] in scene?.game.chosen == kind ? [.button, .selected] : .button }
+            element.traits = { [weak scene] in scene?.game.chosen == .seed(kind) ? [.button, .selected] : .button }
+        case .builder:
+            element.accessibilityLabel = "Builder"
+            element.accessibilityHint = "Tide flings it next. The first planet it touches becomes the hub of a panel, that ore grows into a ring round the star."
+            element.value = { [weak scene] in
+                guard let game = scene?.game else { return nil }
+                return game.isBuilderReady ? "At home" : game.state.builderBack != nil ? "On its way back" : "Away"
+            }
+            element.traits = { [weak scene] in scene?.game.chosen == .builder ? [.button, .selected] : .button }
         case .startOver:
             element.accessibilityLabel = "Start over"
             element.accessibilityHint = "Hold to end this game and begin in a new system"
@@ -201,14 +212,31 @@ final class CyclerVoice {
         return "Pushes " + ["ahead", inward, "back", outward][((quarter % 4) + 4) % 4]
     }
 
+    /// A ring is only looked at: where its hub is, and how much of it there is.
+    private func element(for ring: Ring, in view: SKView) -> LiveElement {
+        let id = ring.planet, element = LiveElement(in: view)
+        element.accessibilityLabel = "\(scene?.game.system.planet(id)?.name ?? "A planet")'s ring"
+        element.accessibilityHint = "Panel round the star, that takes ore and recharges probes. Ore brought home, anywhere, grows it."
+        element.accessibilityTraits = .staticText
+        element.value = { [weak scene] in scene?.game.state.rings[id].map(Self.describe) }
+        element.frame = { [weak self] in self?.box(round: self?.scene?.screenPoint(of: id), 24) ?? .null }
+        return element
+    }
+
+    static func describe(_ ring: Ring) -> String {
+        // (not a hundred before it is)
+        ring.isClosed ? "Closed" : "\(Int(showing: (100 * ring.built / ring.length).rounded(.down), in: 0...99)) percent"
+    }
+
     private func element(for probe: Probe, in view: SKView) -> LiveElement {
         let id = probe.id, element = LiveElement(in: view)
         element.accessibilityLabel = switch probe.seed {
         case .gate: "Gate seed in flight"
         case .relay: "Relay seed in flight"
+        case nil where probe.isBuilder: "Builder in flight"
         case nil: (probe.heavy ? "Heavy probe " : "Probe ") + String(id.rawValue - Cycler.firstProbe + 1)
         }
-        element.accessibilityHint = "Picks it. Then double-tap and hold, and pull back, to bend its orbit the other way."
+        element.accessibilityHint = (probe.isBuilder ? "Converts the first planet it touches. " : "") + "Picks it. Then double-tap and hold, and pull back, to bend its orbit the other way."
         element.traits = { [weak scene] in scene?.game.picked?.probe == id ? [.button, .selected] : .button }
         element.value = { [weak scene] in
             guard let state = scene?.game.state, let probe = state.probe(id) else { return nil }
@@ -224,7 +252,7 @@ final class CyclerVoice {
 
     static func describe(_ probe: Probe, _ config: CyclerConfig) -> String {
         func percent(_ part: Double) -> String { "\(Int(showing: 100 * part, in: 0...100)) percent" }
-        guard probe.seed == nil else { return "fuel \(percent(probe.fuel / probe.tank(config)))" }
+        guard probe.isProbe else { return "fuel \(percent(probe.fuel / probe.tank(config)))" }
         var words = ["hold \(percent(probe.cargo / probe.hold(config)))", "fuel \(percent(probe.fuel / probe.tank(config)))",
                      "\(Int(showing: probe.brought)) brought home"]
         if probe.isAttuned(config) { words.append("attuned") }

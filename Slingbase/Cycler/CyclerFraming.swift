@@ -98,7 +98,10 @@ struct CyclerFraming {
 
     /// The camera is this one's to move, and not the player's.
     private(set) var isActive = false
-    /// A launch was let go of: its road is fitted once, and watched for a while.
+    /// The player's hand put the view where it is, and nothing has come to hand and no pull has begun since. It is
+    /// still theirs once what was in hand is let go of.
+    private var isTheirs = false
+    /// A launch was let go of: its road is fitted once, and watched for a while. Or the builder has arrived, and the planet is (`behold`).
     private(set) var isLastLook = false
     /// How much of that is left, s, and whether its road has been fitted.
     private var look = (left: 0.0, isFitted: false)
@@ -119,7 +122,7 @@ struct CyclerFraming {
     /// What is held has changed, or a pull on it is over: its view is looked at afresh.
     private var isFresh = false
     /// The pull there is: whether the player had the camera when it began, and the view then.
-    private var pull: (wasByHand: Bool, view: Camera?)?
+    private var pull: (wasByHand: Bool, wasTheirs: Bool, view: Camera?)?
     /// It did something.
     private var hasActed = false
     /// The view before a pull that was called off, until it is back there.
@@ -144,6 +147,8 @@ struct CyclerFraming {
     /// Goes on with what was `kept`.
     mutating func restore(home: Home?, followed: Home?) {
         if let home { (starHome, hasChosen) = (home, true) }
+        // (it opens at the view they chose)
+        isTheirs = home != nil || followed != nil
         self.followed = followed
     }
 
@@ -154,8 +159,8 @@ struct CyclerFraming {
     /// neither, it goes home.
     mutating func attend(pick now: CyclerThing?, isPulling: Bool, isTouching: Bool? = nil) {
         let isTouching = isTouching ?? isPulling, isNew = now != nil && now != pick
-        if isPulling, pull == nil { (pull, before) = ((!isActive && now != nil && !isNew, nil), nil) }
-        if isPulling || isNew { (isActive, isComingHome, waited) = (true, false, 0) }
+        if isPulling, pull == nil { (pull, before) = ((!isActive && now != nil && !isNew, isTheirs, nil), nil) }
+        if isPulling || isNew { (isActive, isTheirs, isComingHome, waited) = (true, false, false, 0) }
         // (Tide in hand has nothing more to show than what it has just launched)
         if isPulling || (isNew && now != .tide) { isLastLook = false }
         if isNew { (isFresh, before) = (true, nil) }
@@ -165,6 +170,7 @@ struct CyclerFraming {
         } else {
             if let pull {
                 isFresh = true
+                if !hasActed { isTheirs = pull.wasTheirs }
                 if !hasActed { if pull.wasByHand { isActive = false } else { before = pull.view } }
             }
             (pull, hasActed) = (nil, false)
@@ -176,7 +182,7 @@ struct CyclerFraming {
     /// theirs until the pick is no longer `pick`, or a pull begins.
     mutating func letGo(pick now: CyclerThing?, at home: Home) {
         pick = now
-        (isActive, isLastLook, isComingHome, waited) = (false, false, false, 0)
+        (isActive, isTheirs, isLastLook, isComingHome, waited) = (false, true, false, false, 0)
         (pull, before) = (nil, nil)
         stop()
         if home.frame == starHome.frame {
@@ -205,6 +211,15 @@ struct CyclerFraming {
         guard isActive else { return }
         isLastLook = true
         look = (Tuning.look, false)
+    }
+
+    /// What was in hand is gone, and what it became is worth a look, for as long as the road of a launch
+    /// is. Not if the player has moved the camera, or has something else in hand. True: it will look, at what it is given while `isLastLook`.
+    mutating func behold(after gone: CyclerThing) -> Bool {
+        guard !isTheirs, pick == nil || (pick == gone && isActive), pull == nil else { return false }
+        (isActive, isLastLook, isComingHome, waited) = (true, true, false, 0)
+        look = (Tuning.look, false)
+        return true
     }
 
     /// The camera's coordinates are other ones now.

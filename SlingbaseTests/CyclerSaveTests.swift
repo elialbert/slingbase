@@ -43,7 +43,7 @@ final class CyclerSaveTests {
         _ = try await p.build(.relay)
         p.scene.zoom(by: 1.4, about: Vec2(30, 40))
         p.scene.pan(by: Vec2(-25, 60))
-        #expect(p.game.choose(.gate))
+        #expect(p.game.choose(.seed(.gate)))
         p.frames(40)
         let home = p.scene.framingForTesting.home
         keep(p)
@@ -53,7 +53,7 @@ final class CyclerSaveTests {
         var again = try reopen()
         expectSame(again, p)
         #expect(!again.game.state.stations.isEmpty && !again.game.state.probes.isEmpty && again.game.state.stage == Cycler.stages.count)
-        #expect(again.game.chosen == .gate)
+        #expect(again.game.chosen == .seed(.gate))
         #expect(again.game.picked == nil && again.game.aim == nil)
         #expect(again.scene.framingForTesting.home == home)
         #expect(again.scene.frameCamera == FrameCamera(frame: home.frame, camera: home.view))
