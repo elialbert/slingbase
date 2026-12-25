@@ -104,6 +104,8 @@ final class CyclerScene: SKScene, CyclerHands {
     private let aimView: CyclerAimView
     private let reticle: CyclerReticle
     private let pillView: CyclerPillView
+    private var builderCall = CyclerBuilderCall()
+    private let builderBloom: CyclerBuilderBloom
     private let hole: CyclerHole
     /// Everything that fades as the star draws the system in.
     private var fading: [SKNode] = []
@@ -159,14 +161,16 @@ final class CyclerScene: SKScene, CyclerHands {
         reticle = CyclerReticle(textures, z: 15.4)
         pillView = CyclerPillView(textures, z: 20)
         hole = CyclerHole(textures, z: 19.5)
+        // (over everything on the table, under the pill)
+        builderBloom = CyclerBuilderBloom(textures, z: 16.5)
         super.init(size: size)
         scaleMode = .resizeFill
         anchorPoint = CGPoint(x: 0.5, y: 0.5)
         backgroundColor = .rgb(5, 7, 18)
         for node in [backdrop.node, backLights.node, rockLights.node, frontLights.node, sparkLights.node, threads.node, darts.node, rings.node,
-                     rocks.node, panels.node, slingers.node, builder.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node, aimView.node, reticle.node, pillView.node, veil, hole.node] { addChild(node) }
+                     rocks.node, panels.node, slingers.node, builder.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node, aimView.node, reticle.node, builderBloom.node, pillView.node, veil, hole.node] { addChild(node) }
         fading = [rocks.node, slingers.node, builder.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node,
-                  rockLights.node, frontLights.node, threads.node, darts.node, sparkLights.node, rings.node]
+                  rockLights.node, frontLights.node, threads.node, darts.node, sparkLights.node, rings.node, builderBloom.node]
         // (the pill is in front of it: the ring closes in full light)
         veil.zPosition = 19
         drawCurtain()
@@ -837,8 +841,17 @@ final class CyclerScene: SKScene, CyclerHands {
 
         // MARK: The endgame
         case .builderReady:
+            let isLast = CyclerBuilderCall.isLast(state)
+            builderCall.ready(isLast: isLast)
+            // Light going out across the system: further and brighter for the last there will be.
+            guard !reducesMotion() else { break }
             sparks.ring(tide, from: 44, to: 10, life: 1.1, .gold, on: home)
             sparks.ring(tide, from: 30, to: 8, life: 0.8, .white, on: home)
+            for q in 0..<(isLast ? 7 : 4) {
+                let n = Double(q), across = game.system.extent
+                sparks.ring(tide, from: 20 + 8 * n, to: across * (isLast ? 0.55 + 0.14 * n : 0.45 + 0.17 * n), life: 1.3 + 0.28 * n,
+                            isLast ? (q % 2 == 0 ? .sky : .white) : (q % 2 == 0 ? .gold : .white), on: home)
+            }
 
         case let .convert(id, planet, position):
             lastDelivery[id] = nil
@@ -912,6 +925,7 @@ final class CyclerScene: SKScene, CyclerHands {
         ringLight.frame(real, game.state.rings)
         voice?.update()
         flashes.fade(real)
+        builderCall.frame(real, isChipUp: pill.shown > 0.5 && pill.thing == .tide, isTouched: pill.press?.button == .builder, isHome: game.has(.builder))
         glitter(played)
         // (the way back to a probe that is followed stops under a finger, too, before it moves again)
         if isSwitchingHome, fingers.areDown, frameCamera.isSwitching { stayPut() }
@@ -1029,7 +1043,10 @@ final class CyclerScene: SKScene, CyclerHands {
         if let road = game.aim?.shown { ahead.draw(road, alpha: 1, aiming: true, f) } else { ahead.hide() }
         reticle.draw(f)
         aimView.draw(f)
-        pillView.draw(pill, f, reducesMotion: reducesMotion())
+        let isReduced = reducesMotion()
+        pillView.draw(pill, f, calling: builderCall.chip(time: game.time, reducesMotion: isReduced), isLast: builderCall.isLast, reducesMotion: isReduced)
+        builderBloom.draw(builderCall, tide: projection.screen(game.place(Cycler.tide) ?? .zero), aura: game.state.aura * projection.scale,
+                          size: size, reducesMotion: isReduced)
         drawEnding()
 
         sparkLights.begin()
@@ -1060,6 +1077,10 @@ final class CyclerScene: SKScene, CyclerHands {
     func chipForTesting(_ button: CyclerPill.Button) -> CyclerChip? { pillView.chip(button) }
     var chevronsForTesting: (count: Int, newest: Double) { pillView.chevrons }
     var pillNumbersForTesting: (probe: Int, relay: Int, tide: Int) { pillView.numbers }
+    var builderCallForTesting: CyclerBuilderCall { builderCall }
+    var bloomForTesting: [(glow: Glow, at: Vec2, radius: Double, alpha: Double)] { builderBloom.shownForTesting }
+    /// Tests: rings of light begun (round and round).
+    var ringsLitForTesting: Int { sparks.ringsLitForTesting }
     var seedsForTesting: (marks: Int, rings: Int) { tide.seedsShown }
     var beheldForTesting: BodyID? { framing.isLastLook ? beheld : nil }
     var isReticleShowingForTesting: Bool { reticle.isShowing }

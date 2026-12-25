@@ -151,7 +151,8 @@ final class CyclerPillView {
     /// Tests: the numbers on the probe's, relay's and Tide's faces.
     var numbers: (probe: Int, relay: Int, tide: Int) { (PillNumber.count(in: probe.node), PillNumber.count(in: relay.node), PillNumber.count(in: tide.node)) }
 
-    func draw(_ pill: CyclerPill, _ f: CyclerFrame, reducesMotion isReduced: Bool) {
+    /// `calling`: how hard the builder's chip is calling for notice, 0...1.
+    func draw(_ pill: CyclerPill, _ f: CyclerFrame, calling: Double, isLast: Bool, reducesMotion isReduced: Bool) {
         guard pill.shown > 0.01 else {
             if !node.isHidden {
                 node.isHidden = true
@@ -196,6 +197,7 @@ final class CyclerPillView {
         chip(relaySeed, .seed(.relay), chosen: game.chosen == .seed(.relay), home: game.has(.seed(.relay)))
         chip(gateSeed, .seed(.gate), chosen: game.chosen == .seed(.gate), home: game.has(.seed(.gate)))
         chip(builder, .builder, chosen: game.chosen == .builder, home: game.has(.builder))
+        builder.call(calling, isLast: isLast, reducesMotion: isReduced)
     }
 
     private func drawFace(_ pill: CyclerPill, _ f: CyclerFrame, reducesMotion: Bool) {
@@ -257,6 +259,17 @@ private enum PillPaint {
         s.zPosition = z
         s.colorBlendFactor = 1
         s.color = .white
+        return s
+    }
+
+    /// A soft light, brightest in the middle, added to what is under it.
+    static func halo(_ radius: Double) -> SKSpriteNode {
+        let s = sprite(2 * radius, 2 * radius, z: 0.1) { g in
+            let colors = [SKColor.white.cgColor, SKColor(white: 1, alpha: 0.55).cgColor, SKColor(white: 1, alpha: 0).cgColor]
+            guard let fade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 0.45, 1]) else { return }
+            g.drawRadialGradient(fade, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: radius, options: [])
+        }
+        s.blendMode = .add
         return s
     }
 
@@ -703,6 +716,17 @@ final class CyclerChip {
     private let disc: SKSpriteNode, ring: CircleNode, thick: CircleNode
     private let faces: [(color: SKColor, glyph: SKSpriteNode)]
     private var light = CyclerChipLight()
+    /// The light round one that is calling: the builder's, when it is ready.
+    private lazy var halo: SKSpriteNode = {
+        let s = PillPaint.halo(CyclerPill.disc * 2)
+        s.zPosition = 0.1
+        node.addChild(s)
+        return s
+    }()
+    private(set) var calling = 0.0
+    /// Tests: how bright the light round it is, and its colour.
+    var glow: (alpha: Double, color: SKColor) { calling > 0 ? (halo.alpha, halo.color) : (0, .clear) }
+
     /// What is drawn: how bright the whole chip is, its disc, and its thin and thick rings (0 if hidden).
     var look: (chip: Double, disc: Double, thin: Double, thick: Double) {
         (node.alpha, disc.alpha, ring.node.isHidden ? 0 : ring.node.alpha, thick.node.isHidden ? 0 : thick.node.alpha)
@@ -722,7 +746,25 @@ final class CyclerChip {
         for face in self.faces { node.addChild(face.glyph) }
     }
 
+    /// Over what `draw` has drawn: `strength` 0...1. It swells with each beat unless motion is reduced.
+    func call(_ strength: Double, isLast: Bool, reducesMotion: Bool) {
+        let strength = node.isHidden ? 0 : strength
+        guard strength > 0 || calling > 0 else { return }
+        calling = strength
+        halo.isHidden = strength <= 0
+        halo.alpha = strength
+        halo.color = isLast ? Glow.sky.color : CyclerRingsView.color
+        halo.setScale(reducesMotion ? 1 : 0.75 + 0.45 * strength)
+        guard strength > 0 else { return }
+        disc.alpha = max(disc.alpha, 0.5 * strength)
+        thick.node.isHidden = false
+        thick.node.alpha = max(thick.node.alpha, strength)
+        thick.node.setScale(reducesMotion ? 1.15 : 1 + 0.3 * strength)
+    }
+
     func hide() {
+        calling = 0
+        if halo.parent != nil { halo.isHidden = true }
         light = CyclerChipLight()
         if !node.isHidden { node.isHidden = true }
     }

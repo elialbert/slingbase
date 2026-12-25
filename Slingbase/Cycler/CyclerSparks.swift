@@ -45,6 +45,7 @@ struct CyclerSparks {
     #if DEBUG
     /// Tests: how many have been lit (round and round).
     var countForTesting: Int { nextSpark }
+    var ringsLitForTesting: Int { nextRing }
     #endif
 
     private mutating func add(_ s: Spark) {

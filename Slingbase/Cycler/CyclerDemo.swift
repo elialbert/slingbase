@@ -40,6 +40,7 @@ import UIKit
 /// - `-SBHideStats YES`: no frame-rate line.
 /// - `-SBSave YES`: the game is loaded and saved as ever. With any other of these it is neither (`CyclerKeeper`).
 /// - `-SBSeed 7`: in the system of this seed, and not the classic one.
+/// - `-SBBuilderAt 4`: this many real seconds in, a builder is said to be ready (0035), for a picture of it.
 /// - `-SBStartOver 3`: a finger holds the start-over button to the end, this many times, a few seconds apart.
 /// - `-SBStartingOver YES`: or for a good part of what it takes, over and over.
 /// - `-SBFresh YES`: starts over; the game there was is moved aside.
@@ -52,7 +53,7 @@ struct CyclerDemo {
     private var pull: Vec2?
     private var start: Vec2?
     /// When the finger last did something for `-SBPick`.
-    private var touched = 0.0, isPressing = false, hasChosen = false, hasPinched = false, hasTurned = false
+    private var touched = 0.0, isPressing = false, hasChosen = false, hasPinched = false, hasTurned = false, hasCalled = false
 
     nonisolated static func config() -> CyclerConfig {
         var c = CyclerConfig()
@@ -207,6 +208,11 @@ struct CyclerDemo {
         }
         if defaults.bool(forKey: "SBStartingOver") { startOver(scene, toTheEnd: false) }
         guard !isNext else { return }
+        let callAt = defaults.double(forKey: "SBBuilderAt")
+        if callAt > 0, !hasCalled, scene.game.time > callAt {
+            scene.game.onEvent?(.builderReady)
+            hasCalled = true
+        }
         if defaults.bool(forKey: "SBLandscape"), !hasTurned {
             scene.view?.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
             hasTurned = true
