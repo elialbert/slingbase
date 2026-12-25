@@ -1029,7 +1029,7 @@ final class CyclerScene: SKScene, CyclerHands {
         if let road = game.aim?.shown { ahead.draw(road, alpha: 1, aiming: true, f) } else { ahead.hide() }
         reticle.draw(f)
         aimView.draw(f)
-        pillView.draw(pill, f)
+        pillView.draw(pill, f, reducesMotion: reducesMotion())
         drawEnding()
 
         sparkLights.begin()
@@ -1058,6 +1058,8 @@ final class CyclerScene: SKScene, CyclerHands {
     var panelsForTesting: (shown: Int, nodes: Int) { (panels.shown, panels.nodeCount) }
     var isBuilderShowingForTesting: Bool { builder.isShowing }
     func chipForTesting(_ button: CyclerPill.Button) -> CyclerChip? { pillView.chip(button) }
+    var chevronsForTesting: (count: Int, newest: Double) { pillView.chevrons }
+    var pillNumbersForTesting: (probe: Int, relay: Int, tide: Int) { pillView.numbers }
     var seedsForTesting: (marks: Int, rings: Int) { tide.seedsShown }
     var beheldForTesting: BodyID? { framing.isLastLook ? beheld : nil }
     var isReticleShowingForTesting: Bool { reticle.isShowing }

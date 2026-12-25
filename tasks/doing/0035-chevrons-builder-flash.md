@@ -1,7 +1,7 @@
 ---
 id: 0035
 title: Rank chevrons on a probe's pill; a builder's arrival at Tide that can't be missed
-owner: slingbase-0035 worker (sonnet) (coordinator t18f) (coordinator t18f)
+owner: slingbase-0035 worker (sonnet) (coordinator t18f)
 depends-on: 0033
 model: sonnet
 branch: task/0035-chevrons-builder-flash
