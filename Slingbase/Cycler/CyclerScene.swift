@@ -1058,6 +1058,7 @@ final class CyclerScene: SKScene, CyclerHands {
     var panelsForTesting: (shown: Int, nodes: Int) { (panels.shown, panels.nodeCount) }
     var isBuilderShowingForTesting: Bool { builder.isShowing }
     func chipForTesting(_ button: CyclerPill.Button) -> CyclerChip? { pillView.chip(button) }
+    var seedsForTesting: (marks: Int, rings: Int) { tide.seedsShown }
     var beheldForTesting: BodyID? { framing.isLastLook ? beheld : nil }
     var isReticleShowingForTesting: Bool { reticle.isShowing }
     var framingForTesting: CyclerFraming { framing }

@@ -5,28 +5,28 @@ import Testing
 
 /// The endgame (0028): the builder, the panels it makes of planets, the rings those grow into, and the end.
 struct EndgameTests {
-    /// A game at stage 6.
+    /// A game at the builder's stage.
     static func late(_ system: CyclerSystem = .classic) -> CyclerSession {
         var s = CyclerSession(system: system)
         s.state.stage = Cycler.builderStage
         return s
     }
 
-    // MARK: Stage 6
+    // MARK: The last stage
 
-    @Test func theSixthStageGivesTideOneBuilder() throws {
+    @Test func theLastStageGivesTideOneBuilder() throws {
         var s = CyclerSession()
-        s.state.stage = 5
+        s.state.stage = 7
         #expect(!s.state.isBuilderReady && !s.state.canLaunch(.builder))
         try s.launch(0, 6, .builder)
         s.advance(steps: 1)
         #expect(s.state.probes.isEmpty)
         s.state.total = 4999
         s.advance(steps: 1)
-        #expect(s.state.stage == 5)
+        #expect(s.state.stage == 7)
         s.state.total = 5000
         s.advance(steps: 1)
-        #expect(s.state.stage == 6 && s.takeEvents().contains(.stage(6)))
+        #expect(s.state.stage == 8 && s.takeEvents().contains(.stage(8)))
         #expect(s.state.isBuilderReady && s.state.canLaunch(.builder))
 
         // It takes no slot, and there is no second one.
@@ -46,16 +46,16 @@ struct EndgameTests {
     /// Or in one great minute.
     @Test func aPeakOfFlowBringsTheBuilderToo() {
         var s = CyclerSession()
-        s.state.stage = 5
+        s.state.stage = 7
         s.state.flow.peak = 1400
         s.advance(steps: 1)
-        #expect(s.state.stage == 6)
+        #expect(s.state.stage == 8)
     }
 
-    /// The golden game (`GoldenTests`) is the web's to the end: it never comes to the stage the web hasn't got.
+    /// The golden game (`GoldenTests`) is the web's to the end: it never comes to the endgame, which the web hasn't got.
     @Test func theGoldenGameNeverReachesTheEndgame() throws {
         let golden = try Golden.load(), last = try #require(golden.game.minutes.last)
-        #expect(last.stage < Cycler.builderStage && last.total < Cycler.stages[5].total && last.peak < Cycler.stages[5].flow!)
+        #expect(last.total < Cycler.stages[Cycler.builderStage - 1].total && last.peak < Cycler.stages[Cycler.builderStage - 1].flow!)
     }
 
     // MARK: In flight
@@ -189,7 +189,7 @@ struct EndgameTests {
                 s.advance(steps: 1300)
             }
             #expect(s.state.rings.map(\.planet) == system.slingers.reversed().map(\.id))
-            #expect(s.state.stage == 6 && !s.state.isBuilderReady && s.state.builderBack == nil && !s.state.hasPlanetToConvert)
+            #expect(s.state.stage == Cycler.builderStage && !s.state.isBuilderReady && s.state.builderBack == nil && !s.state.hasPlanetToConvert)
         }
     }
 
@@ -215,7 +215,7 @@ struct EndgameTests {
 
     // MARK: Panels
 
-    /// A game at stage 6 with planets converted, the first `closed` of their rings closed.
+    /// A game at the builder's stage with planets converted, the first `closed` of their rings closed.
     static func ringed(_ system: CyclerSystem = .classic, closed: Int = 0, open: Int = 1) -> CyclerSession {
         var s = late(system)
         for (k, planet) in system.slingers.prefix(closed + open).enumerated() {
