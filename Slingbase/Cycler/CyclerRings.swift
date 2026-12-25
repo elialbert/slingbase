@@ -5,11 +5,11 @@ import SpriteKit
 
 /// How the rings look as they grow (0029): each a little behind what the rules say is built, so
 /// that ore handed over in bursts lays tile steadily; how far one just begun has
-/// folded open; and the light that runs round one as it closes. It only reads the
+/// folded open. (The light of one that closes is `CyclerFrenzy`'s.) It only reads the
 /// rules' rings, so a game that is opened again looks as it did.
 struct CyclerRingLight {
-    /// How long a planet takes to fold open into its first arc, s, and the light to run round a ring that has closed.
-    static let openSeconds = 1.5, pulseSeconds = 1.8
+    /// How long a planet takes to fold open into its first arc, s.
+    static let openSeconds = 1.5
     /// What is built shows this soon, s; and what closes a ring, sooner.
     static let laySeconds = 1.2, closeSeconds = 0.25
 
@@ -22,8 +22,6 @@ struct CyclerRingLight {
         fileprivate(set) var open = 1.0
         /// The light of its ends as they lay tile, 0...1.
         fileprivate(set) var glint = 0.0
-        /// How far the light of its closing has got, 0 at the seam and 1 at the hub. Nil: there is none.
-        fileprivate(set) var pulse: Double?
         /// Where the builder was as it touched, from the planet's middle.
         fileprivate(set) var touch = Vec2.zero
 
@@ -55,7 +53,7 @@ struct CyclerRingLight {
                 touched = nil
             }
             rings[k].open = min(1, rings[k].open + seconds / Self.openSeconds)
-            let was = rings[k].laid, wasWhole = rings[k].isWhole
+            let was = rings[k].laid
             var laid = was + (ring.built - was) * (1 - exp(-seconds / (ring.isClosed ? Self.closeSeconds : Self.laySeconds)))
             // (the last of it at once: a seam as narrow as a thread is no seam)
             if ring.built - laid < (ring.isClosed ? 0.3 : 0.01) { laid = ring.built }
@@ -63,8 +61,6 @@ struct CyclerRingLight {
             // All of its light at a few units a second, and it stays a moment.
             let pace = seconds > 0 ? min(1, (laid - was) / seconds / 4) : 0
             rings[k].glint = max(pace, max(0, rings[k].glint - seconds / 0.8))
-            if let pulse = rings[k].pulse { rings[k].pulse = pulse < 1 ? min(1, pulse + seconds / Self.pulseSeconds) : nil }
-            if rings[k].isWhole, !wasWhole { rings[k].pulse = 0 }
         }
     }
 
@@ -85,7 +81,7 @@ final class CyclerRingsView {
 
     private struct Look {
         let band: SKSpriteNode
-        /// Radius of the track, half the square's side, half angle, units a pixel; half the band's width, pulse, glint, time.
+        /// Radius of the track, half the square's side, half angle, units a pixel; half the band's width, how far a flare's wave has run, glint, time.
         let shape: SKUniform, light: SKUniform
         /// How many tiles go round; the light its sun side catches; the cells' own colour.
         let tiles: SKUniform, lit: SKUniform, cell: SKUniform
@@ -165,7 +161,7 @@ final class CyclerRingsView {
                 band.size = CGSize(width: side, height: side)
                 band.zRotation = hub
                 looks[k].shape.vectorFloat4Value = vector_float4(Float(R), Float(R + out), Float(drawn.halfAngle), Float(1 / (scale * f.pixels)))
-                looks[k].light.vectorFloat4Value = vector_float4(Float(half), Float(drawn.pulse ?? -1), Float(drawn.isWhole ? 0 : max(drawn.glint, 1 - drawn.open)),
+                looks[k].light.vectorFloat4Value = vector_float4(Float(half), Float(f.frenzy.rings[k].flare.flatMap { $0.shock == nil ? $0.wave : nil } ?? -1), Float(drawn.isWhole ? 0 : max(drawn.glint, 1 - drawn.open)),
                                                                  Float((f.time * 0.5).truncatingRemainder(dividingBy: 2 * .pi)))
             }
             // Its ends flash as they lay tile.

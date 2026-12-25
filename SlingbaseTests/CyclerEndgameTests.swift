@@ -205,7 +205,7 @@ struct CyclerEndgameTests {
     /// Ore comes in bursts; tile is laid all the time, and what is drawn is never more than there is.
     @Test func aRingIsLaidSteadilyAndClosesOnce() {
         var session = CyclerSession(stage: 6, rings: [0.5]), light = CyclerRingLight(session.state.rings)
-        #expect(light.rings[0].laid == session.state.rings[0].built && light.rings[0].open == 1 && light.rings[0].pulse == nil)
+        #expect(light.rings[0].laid == session.state.rings[0].built && light.rings[0].open == 1)
         let more = CyclerSession(stage: 6, rings: [0.52]).state.rings, closed = CyclerSession(stage: 6, rings: [1]).state.rings
         var last = light.rings[0].laid, still = 0
         for _ in 0..<120 {
@@ -219,19 +219,13 @@ struct CyclerEndgameTests {
         for _ in 0..<900 { light.frame(1 / 60, more) }
         #expect(light.rings[0].laid == more[0].built && light.rings[0].glint == 0)
 
-        var begun = 0, seconds = 0.0
-        for _ in 0..<600 {
-            let was = light.rings[0].pulse
-            light.frame(1 / 60, closed)
-            if was == nil, light.rings[0].pulse != nil { begun += 1 }
-            if light.rings[0].pulse != nil { seconds += 1 / 60 }
-        }
-        #expect(begun == 1 && abs(seconds - CyclerRingLight.pulseSeconds) < 0.1 && light.rings[0].isWhole && light.rings[0].halfAngle == .pi)
+        for _ in 0..<600 { light.frame(1 / 60, closed) }
+        #expect(light.rings[0].isWhole && light.rings[0].halfAngle == .pi)
         // One that was closed when the game was opened is only there.
         session = CyclerSession(stage: 6, rings: [1])
         light = CyclerRingLight(session.state.rings)
         light.frame(1 / 60, session.state.rings)
-        #expect(light.rings[0].pulse == nil && light.rings[0].isWhole)
+        #expect(light.rings[0].isWhole)
     }
 
     /// In the scene, by ore a probe brings: the ring closes, the next one is home's, and the last ends the game with nothing left to fling.
@@ -248,7 +242,7 @@ struct CyclerEndgameTests {
         #expect(p.game.state.finished != nil && events.contains(.ringClosed(Cycler.tide)) && events.contains(.finished))
         #expect(p.scene.panelsForTesting.shown == 3)
         p.frames(300)
-        #expect(p.scene.ringLight.rings.allSatisfy { $0.isWhole && $0.pulse == nil })
+        #expect(p.scene.ringLight.rings.allSatisfy(\.isWhole) && p.scene.frenzy.rings.allSatisfy { $0.flare == nil })
         #expect(!p.game.canLaunch && !p.game.has(.light))
         #expect(CyclerPill.buttons(for: .tide, in: p.game.state).contains(.builder) == false)
     }
@@ -334,7 +328,7 @@ struct CyclerEndgameTests {
         let rings = save.session.state.rings
         #expect(rings.count == 2)
         for (ring, drawn) in zip(rings, p.scene.ringLight.rings) {
-            #expect(drawn.planet == ring.planet && abs(drawn.halfAngle - ring.halfAngle) < 1e-12 && drawn.open == 1 && drawn.pulse == nil && drawn.glint == 0)
+            #expect(drawn.planet == ring.planet && abs(drawn.halfAngle - ring.halfAngle) < 1e-12 && drawn.open == 1 && drawn.glint == 0)
         }
         let builder = try #require(save.session.state.probes.first { $0.isBuilder }), body = try #require(save.session.world.body(builder.id))
         #expect((try #require(p.game.place(builder.id)) - body.position).length < 1 && p.scene.isBuilderShowingForTesting)

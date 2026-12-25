@@ -93,6 +93,8 @@ struct CyclerFrame {
     let flow: CyclerFlowLight
     /// The rings as they look: how far each is laid, open and lit.
     let rings: CyclerRingLight
+    /// And the light of those that are closed.
+    let frenzy: CyclerFrenzy
     /// A seed in hand or about to be flung.
     let build: CyclerBuild?
     /// Of the screen, in a point.
@@ -195,7 +197,7 @@ final class CyclerBackdrop {
         }
 
         let middle = f.view.screen(.zero), at = CGPoint(middle), scale = f.view.scale
-        let dim = f.ending?.dim ?? 1, swell = f.ending?.swell ?? 1, isOut = f.ending?.isStarOut ?? false
+        let dim = f.ending?.dim ?? 1, swell = (f.ending?.swell ?? 1) * (1 + 0.5 * f.frenzy.kick), isOut = f.ending?.isStarOut ?? false
         for belt in belts {
             belt.sprite.alpha = 0.9 * dim
             belt.sprite.position = at
