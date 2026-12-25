@@ -1,10 +1,10 @@
 ---
 id: 0030
 title: The ending: rings power up, fall into the sun, a black hole, and a new game
-owner:
+owner: slingbase-0030 worker (sonnet) (coordinator t18f)
 depends-on: 0029
 model: sonnet
-branch:
+branch: task/0030-endgame-ending
 ---
 
 # 0030: The ending
