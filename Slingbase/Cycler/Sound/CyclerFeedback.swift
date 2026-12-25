@@ -35,7 +35,8 @@ final class CyclerFeedback {
         self.init(speaker: speaker, haptics: haptics, sound: CyclerSound(
             note: { [synth = speaker.synth] in synth.post($0) },
             buzz: { haptics.play($0) },
-            pad: { [synth = speaker.synth] in synth.setPad($0) }))
+            pad: { [synth = speaker.synth] in synth.setPad($0) },
+            cut: { [synth = speaker.synth] in synth.cut($0) }))
     }
 
     /// Tests pass their own `sound`, to hear what is asked for.

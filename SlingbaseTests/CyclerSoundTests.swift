@@ -39,11 +39,11 @@ struct CyclerSoundTests {
             (.lost(probe: probe, reason: .retired, position: at, velocity: at), .dissolve),
             (.lost(probe: probe, reason: .escape, position: at, velocity: at), .escaped),
             (.slot(1), .slot),
-            (.builderReady, .chip(on: true)),
-            (.convert(probe: probe, planet: BodyID(3), position: at), .deploy(gate: false, snapped: true)),
-            (.ringClosed(BodyID(3)), .slot),
-            (.homeRing, .slot),
-            (.finished, .slot),
+            (.builderReady, .builderReady),
+            (.convert(probe: probe, planet: BodyID(3), position: at), .unfoldPlanet),
+            (.ringClosed(BodyID(3)), .ringClosed),
+            (.homeRing, .homeRing),
+            (.finished, .finished),
         ]
     }
 
@@ -56,7 +56,7 @@ struct CyclerSoundTests {
             var sound = heard.sound()
             sound.play(cue, at: 10)
             // (the web says nothing for a probe gone over the edge)
-            #expect(heard.notes.isEmpty == (cue == .escaped), "\(event)")
+            #expect(heard.notes.isEmpty == (cue == .escaped || cue == .finished), "\(event)")
             #expect(heard.buzzes.count <= 1)
         }
     }

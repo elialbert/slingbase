@@ -16,6 +16,8 @@ struct SynthNote: Equatable, Sendable {
     var delay = 0.0
     /// The pitch glides to `hz × glide` over the note; 1 stays.
     var glide = 1.0
+    /// Seconds a tone takes to come in.
+    var attack = 0.01
 }
 
 /// The sound itself: a fixed pool of `voices` voices, the ambient bed and the
@@ -34,6 +36,7 @@ final class CyclerSynth: Sendable {
         var pad = 0.0
         /// Drop everything sounding (coming back from the background).
         var hush = false
+        var isBedOff = false
     }
 
     private let inbox = Mutex(Inbox())
@@ -50,6 +53,12 @@ final class CyclerSynth: Sendable {
 
     /// The pad's level, which it eases to.
     func setPad(_ level: Double) { inbox.withLock { $0.pad = level } }
+
+    /// The end of a game (0030): silence, the bed too; false brings the bed back.
+    func cut(_ isOff: Bool) {
+        if isOff { hush() }
+        inbox.withLock { $0.isBedOff = isOff }
+    }
 
     func hush() {
         inbox.withLock {
@@ -70,6 +79,7 @@ final class CyclerSynth: Sendable {
                 for i in 0..<box.count { bank.start(box.notes[i]) }
                 box.count = 0
                 bank.padTarget = box.pad
+                bank.isBedOff = box.isBedOff
             }
             bank.render(into: out)
         }
@@ -133,7 +143,6 @@ private struct Voice {
 
     /// Where an exponential fade ends, as the web's does.
     static let floor = 0.0001
-    static let attackSeconds = 0.01
 
     init() {}
 
@@ -143,8 +152,8 @@ private struct Voice {
         wave = note.wave
         wait = Int(note.delay * rate)
         left = max(1, Int(note.length * rate))
-        // Noise comes in at once; a tone over 10 ms.
-        attack = note.wave == .noise ? 0 : min(left - 1, Int(Self.attackSeconds * rate))
+        // Noise comes in at once; a tone over its attack, 10 ms if not said.
+        attack = note.wave == .noise ? 0 : min(left - 1, Int(note.attack * rate))
         level = note.level
         envelope = note.level
         decay = pow(Self.floor / max(Self.floor, note.level), 1 / Double(max(1, left - attack)))
@@ -203,6 +212,8 @@ private struct VoiceBank {
     /// as statics, which would be made on the render thread when first read.
     private let padHz = [587.33, 880, 1479.98, 1174.66], padWaver = [0.13, 0.19, 0.11, 0.07]
     var padTarget = 0.0
+    var isBedOff = false
+    private var bedGain = 1.0
     private(set) var padGain = 0.0
     private var seed: UInt32 = 0x9E37_79B9
     private var samples = 0
@@ -252,10 +263,12 @@ private struct VoiceBank {
             bedPhase.0 = (bedPhase.0 + 55 / rate).truncatingRemainder(dividingBy: 1)
             bedPhase.1 = (bedPhase.1 + 55.4 / rate).truncatingRemainder(dividingBy: 1)
             bedPhase.2 = (bedPhase.2 + 82.5 / rate).truncatingRemainder(dividingBy: 1)
-            var mix = Double(out[i]) + bedFilter.run(raw).low * Self.bedLevel * bedFade
+            // (cut at once, back over a second or so)
+            bedGain += ((isBedOff ? 0 : 1) - bedGain) * (isBedOff ? 0.002 : 0.00003)
+            var mix = Double(out[i]) + bedFilter.run(raw).low * Self.bedLevel * bedFade * bedGain
 
             // The pad: only ever fades.
-            padGain += (padTarget - padGain) * ease
+            padGain += (padTarget - padGain) * (isBedOff ? 0.002 : ease)
             if padGain > 1e-6 {
                 var pad = 0.0
                 for k in 0..<4 {
