@@ -12,7 +12,8 @@ import UIKit
 /// - the builder's: the same without unfolding.
 /// - a station's: what a relay has sent home, or which way a gate pushes; fold up.
 /// - Tide's: what it takes in a minute, over how near that is to all its
-///   light; a chip for each thing it can fling, the chosen one lit; start over.
+///   light; a chip for each thing it can fling, the chosen one lit while there
+///   is one to fling; start over.
 @MainActor
 final class CyclerPillView {
     let node = SKNode()
@@ -21,7 +22,8 @@ final class CyclerPillView {
     private let probe: ProbeFace, seed: SeedFace, relay: RelayFace, gate: GateFace, tide: TideFace
     private let letGo: SKSpriteNode
     private let retire: HoldButton, foldUp: HoldButton, startOver: HoldButton, unfold: UnfoldButton
-    private let dart: Chip, relaySeed: Chip, gateSeed: Chip, builder: Chip
+    private let dart: CyclerChip, relaySeed: CyclerChip, gateSeed: CyclerChip, builder: CyclerChip
+    private var chips: [CyclerChip] { [dart, relaySeed, gateSeed, builder] }
     private let hues = Glow.allCases.map(\.color)
 
     init(_ textures: CyclerTextures, z: Double) {
@@ -106,15 +108,15 @@ final class CyclerPillView {
         }
         unfold = UnfoldButton()
         let pale = SKColor.rgb(190, 236, 255), gold = SKColor.rgb(255, 208, 120), cyan = SKColor.rgb(125, 243, 255)
-        dart = Chip([(pale, { PillPaint.chipDart($0, heavy: false, pale) }), (gold, { PillPaint.chipDart($0, heavy: true, gold) })])
-        relaySeed = Chip([(gold, { g in
+        dart = CyclerChip([(pale, { PillPaint.chipDart($0, heavy: false, pale) }), (gold, { PillPaint.chipDart($0, heavy: true, gold) })])
+        relaySeed = CyclerChip([(gold, { g in
             g.setFillColor(SKColor.rgb(255, 241, 207).cgColor)
             g.setStrokeColor(gold.cgColor)
             g.setLineWidth(1.5)
             PillPaint.diamond(g, 8.5)
             g.drawPath(using: .fillStroke)
         })])
-        gateSeed = Chip([(cyan, { g in
+        gateSeed = CyclerChip([(cyan, { g in
             g.setStrokeColor(cyan.cgColor)
             g.setLineWidth(1.5)
             g.strokeEllipse(in: CGRect(x: -8, y: -8, width: 16, height: 16))
@@ -122,7 +124,7 @@ final class CyclerPillView {
             g.strokePath()
         })])
         let warm = CyclerRingsView.color
-        builder = Chip([(warm, { g in
+        builder = CyclerChip([(warm, { g in
             g.setStrokeColor(warm.cgColor)
             CyclerTextures.paintBuilderGlyph(g, 12)
         })])
@@ -132,9 +134,24 @@ final class CyclerPillView {
         node.isHidden = true
     }
 
+    /// Tests: the chip of one of Tide's buttons.
+    func chip(_ button: CyclerPill.Button) -> CyclerChip? {
+        switch button {
+        case .dart: dart
+        case .seed(.relay): relaySeed
+        case .seed(.gate): gateSeed
+        case .builder: builder
+        default: nil
+        }
+    }
+
     func draw(_ pill: CyclerPill, _ f: CyclerFrame) {
         guard pill.shown > 0.01 else {
-            if !node.isHidden { node.isHidden = true }
+            if !node.isHidden {
+                node.isHidden = true
+                // (when it is next up, what is ready is so at once)
+                for chip in chips { chip.hide() }
+            }
             return
         }
         node.isHidden = false
@@ -158,14 +175,16 @@ final class CyclerPillView {
             unfold.draw(at: x(.unfold), kind, can: f.build?.track != nil, held: pill.held(.unfold), time: f.time)
         } else { unfold.draw(at: x(.unfold), nil, can: false, held: 0, time: f.time) }
         guard pill.thing == .tide else {
-            for chip in [dart, relaySeed, gateSeed, builder] { chip.hide() }
+            for chip in chips { chip.hide() }
             return
         }
         let game = f.game, load = game.load, pulse = f.flashes.chip > 0 ? 0.5 + 0.5 * sin(f.time * 7) : 0, stage = game.state.stage
         // What the last stage brought pulses.
         let new: CyclerPill.Button = stage == Cycler.builderStage ? .builder : stage == Cycler.heavyStage ? .dart : Cycler.seedStages(.gate).contains(stage) ? .seed(.gate) : .seed(.relay)
-        func chip(_ chip: Chip, _ button: CyclerPill.Button, chosen: Bool, home: Bool, face: Int = 0) {
-            chip.draw(at: x(button), face: face, chosen: chosen, home: home, pressed: pill.down == button, fresh: new == button ? pulse : 0)
+        let isReduced = UIAccessibility.isReduceMotionEnabled
+        func chip(_ chip: CyclerChip, _ button: CyclerPill.Button, chosen: Bool, home: Bool, face: Int = 0) {
+            chip.draw(at: x(button), face: face, chosen: chosen, home: home, pressed: pill.down == button, fresh: new == button ? pulse : 0,
+                      time: f.time, reducesMotion: isReduced)
         }
         chip(dart, .dart, chosen: game.chosen == nil, home: game.has(.light), face: load == .heavy ? 1 : 0)
         chip(relaySeed, .seed(.relay), chosen: game.chosen == .seed(.relay), home: game.has(.seed(.relay)))
@@ -610,12 +629,20 @@ private final class UnfoldButton {
     }
 }
 
-/// One of the things Tide can fling. The chosen one is lit; one with nothing at home is dim; a new one pulses.
+/// One of the things Tide can fling. One with nothing at home is dim, chosen
+/// or not. The chosen one is lit while it is at home, and keeps a thin ring
+/// while it isn't; a new one pulses.
 @MainActor
-private final class Chip {
+final class CyclerChip {
     let node = SKNode()
     private let disc: SKSpriteNode, ring: CircleNode, thick: CircleNode
     private let faces: [(color: SKColor, glyph: SKSpriteNode)]
+    private var light = CyclerChipLight()
+
+    /// What is drawn: how bright the whole chip is, its disc, and its thin and thick rings (0 if hidden).
+    var look: (chip: Double, disc: Double, thin: Double, thick: Double) {
+        (node.alpha, disc.alpha, ring.node.isHidden ? 0 : ring.node.alpha, thick.node.isHidden ? 0 : thick.node.alpha)
+    }
 
     init(_ faces: [(SKColor, (CGContext) -> Void)]) {
         disc = PillPaint.disc(CyclerPill.disc, faces[0].0)
@@ -631,20 +658,27 @@ private final class Chip {
         for face in self.faces { node.addChild(face.glyph) }
     }
 
-    func hide() { if !node.isHidden { node.isHidden = true } }
+    func hide() {
+        light = CyclerChipLight()
+        if !node.isHidden { node.isHidden = true }
+    }
 
-    func draw(at x: Double?, face: Int, chosen: Bool, home: Bool, pressed: Bool, fresh: Double) {
-        node.isHidden = x == nil
-        guard let x else { return }
+    /// `x`: nil if the pill hasn't got it. `home`: there is one to fling. `time`: the game's.
+    func draw(at x: Double?, face: Int, chosen: Bool, home: Bool, pressed: Bool, fresh: Double, time: Double, reducesMotion: Bool) {
+        guard let x else { return hide() }
+        node.isHidden = false
         node.position.x = x
-        node.alpha = home || chosen ? 1 : 0.4
+        let ready = light.frame(home: home, time: time, reducesMotion: reducesMotion)
+        node.alpha = 0.4 + 0.6 * ready
         for (k, each) in faces.enumerated() { each.glyph.isHidden = k != face }
         disc.color = faces[face].color
-        disc.alpha = chosen ? 0.26 : pressed ? 0.18 : 0.06 + 0.12 * fresh
-        for (c, on) in [(ring, !chosen), (thick, chosen)] {
-            c.node.isHidden = !on
+        let resting = pressed ? 0.18 : 0.06 + 0.12 * fresh
+        disc.alpha = chosen ? resting + (0.26 - resting) * ready : resting
+        // The chosen one's thin ring gives way to the thick one as it comes ready.
+        for (c, alpha) in [(ring, chosen ? 0.95 * (1 - ready) : 0.3 + 0.6 * fresh), (thick, chosen ? 0.95 * ready : 0)] {
+            c.node.isHidden = alpha <= 0
             c.tint(faces[face].color)
-            c.node.alpha = chosen ? 0.95 : 0.3 + 0.6 * fresh
+            c.node.alpha = alpha
             c.node.setScale(1 + 0.15 * fresh)
         }
     }

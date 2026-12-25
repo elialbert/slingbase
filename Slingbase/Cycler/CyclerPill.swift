@@ -177,6 +177,27 @@ enum CyclerEase {
     }
 }
 
+/// How far one of Tide's chips has come up, 0...1: none while there is nothing
+/// to fling, then up over a short ease when there is. One first seen with
+/// something there is up already.
+struct CyclerChipLight {
+    /// How long the ease takes, s.
+    static let rise = 0.2
+    private var wasEmpty = false
+    /// When the last ease began.
+    private var since: Double?
+
+    mutating func frame(home: Bool, time: Double, reducesMotion: Bool) -> Double {
+        guard home else {
+            wasEmpty = true
+            return 0
+        }
+        if wasEmpty { (wasEmpty, since) = (false, time) }
+        guard !reducesMotion, let since else { return 1 }
+        return min(1, max(0, (time - since) / Self.rise))
+    }
+}
+
 /// The probe that stands in the light while the others are dimmed.
 struct CyclerSpot {
     private(set) var probe: BodyID?
