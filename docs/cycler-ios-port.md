@@ -22,7 +22,8 @@ written for a canvas and a JS heap, and the app has its own architecture (AGENTS
 
 The app opens into cycler. No menus, no words. Tide (blue) is home; pull back from it to fling a
 probe; probes never stop, skim ore off rocks they pass, and hand it over each time they swing
-through Tide's aura. Ore lights more slots (up to ten probes) and wakes the system in five stages.
+through Tide's aura. Ore lights more slots (up to ten probes) and wakes the system in stages
+(five on the web, eight here: "The ladder" below).
 From stage 2 the player builds: seeds flung from Tide and unfolded into relay stations and a sling
 gate. Tide's light and sound follow what it takes in a minute. Pictures: `docs/cycler-shots/`.
 
@@ -192,18 +193,44 @@ reboot, an update, a phone restored from its backup.
 - **The format, for ever.** A line `cycler-save <version> <checksum>`, then JSON with every number
   that isn't whole as its bit pattern in hex. `CyclerSave` reads and writes it; `SaveV1` is version
   1, `SaveV2` version 2 (0027: the system is in it, whole, and not only its seed),
-  `SaveV3` version 3 (0028: the builder, the rings, the end).
+  `SaveV3` version 3 (0028: the builder, the rings, the end), `SaveV4` version 4 (0033: the same
+  fields, with the stage counted on the ladder of eight).
   **A save made by any build opens in every later one.** So a version that has shipped is never
   edited. A change of what is saved adds a version (new types beside `SaveV1`), keeps reading the
   older ones, and adds fixtures of the new one to `fixtures/cycler/saves/`
   (`CYCLER_WRITE_SAVES=1 swift test --package-path SlingCore --filter writeTheFixtures`, then what it
   prints goes in `SaveFixtures.swift`). `everySaveEverMadeOpens` is the promise. A version 1 save is of
-  the classic system, and is brought up to version 2 as it is read (`SaveV1.upgraded`), as one of version 2 is to 3: with no builder out and no rings.
+  the classic system, and is brought up to version 2 as it is read (`SaveV1.upgraded`), as one of version 2 is to 3: with no builder out and no rings. One of version 3 is brought to 4
+  by its stage (`SaveV3.upgraded`): see "The ladder".
 - **In Debug.** A launch with an `-SB…` argument, or for unit tests, neither loads nor saves, unless
   `-SBSave YES`. `-SBFresh YES` moves the game aside and starts over.
 - **Long games.** A step is an `Int`; a time is `step·dt`. After a hundred years without a pause the
   angles' last bit is 1e-4 units at the system's edge, and nothing shows. The session's log of done
   actions is trimmed (`trimLog`); nothing else grows but the numbers.
+
+## The ladder
+
+(0033; the web has five of these, 1, 2, 4, 5 and 6 here, and `golden.json` is about those.) What Tide earns, by all it has
+ever banked or by its best minute, whichever comes first (`Cycler.stages`, `Cycler.seedStages`):
+
+| Stage | Gives | Total | Flow |
+| --- | --- | --- | --- |
+| 1 | a wider aura | 120 | |
+| 2 | a relay seed | 400 | |
+| 3 | a gate seed | 650 | |
+| 4 | heavy probes | 900 | |
+| 5 | a second gate seed | 1800 | 700 |
+| 6 | a second relay seed | 3200 | 1100 |
+| 7 | a third gate seed | 4000 | 1250 |
+| 8 | the builder | 5000 | 1400 |
+
+- Three gates and two relays are five stations; there is room for six (`Cycler.stationSlots`).
+- **Older games.** Up to save version 3 there were six stages, without 3 and 7. A game from then opens at the stage where it has
+  all it had: 3 is 4 now, 4 is 5, 5 is 6 and 6 is 8. So a gate seed from below that stage is simply at Tide as the game opens. One
+  from above it, that the game's total or best minute has already earned, comes with the first step, told as any stage is.
+- **The golden games** are played on this ladder as it is: what the web has costs and gives the same here, and the test counts
+  only the web's stages (`GoldenTests.webStage`).
+- If the ladder changes again, the number in a save means something else: that takes a new save version.
 
 ## Systems, and starting over
 
@@ -239,7 +266,7 @@ is every game from before 0027.
 
 ## The endgame
 
-(0028: the rules; the web has none of it, and `golden.json` never comes to it.) Stage 6 (5000 banked, or a peak
+(0028: the rules; the web has none of it, and `golden.json` never comes to it.) Stage 8 (5000 banked, or a peak
 flow of 1400) gives Tide one **builder**, a `Load` of its own with no slot. `EndgameTests` is the specification.
 
 - **The builder** flies as a ship does, slow to turn (12 u/s², a tank of 30). It skims nothing, gates and slingshots do
@@ -265,7 +292,7 @@ How it looks and is played (0029):
 - **Rings** are one sprite each with a shader (`CyclerRingsView`): the band is worked out in every pixel from the track's radius, how far it reaches and a
   rotation. So it is sharp at any zoom, and nothing is made or laid out as it grows, turns or is zoomed. `CyclerRingLight` is how they look
   from frame to frame: what is drawn follows what is built by about a second, so bursts of ore lay tile steadily.
-- **In Debug.** `-SBStage 6`, `-SBRings "1,0.4"`, `-SBArrive Dune` and `-SBAimAt Dune`, `-SBOpen a.sav`: see `CyclerDemo`.
+- **In Debug.** `-SBStage 8`, `-SBRings "1,0.4"`, `-SBArrive Dune` and `-SBAimAt Dune`, `-SBOpen a.sav`: see `CyclerDemo`.
 
 The ending (0030). Picture and sound only: nothing in it changes a game.
 
@@ -278,6 +305,17 @@ The ending (0030). Picture and sound only: nothing in it changes a game.
 - **Reduce Motion:** the rings brighten for 2.5 s, then the plain fade.
 - **Sound.** Panel deliveries are capped at six a second. The wink silences the bed. The starfield is not bent.
 - **In Debug.** `-SBEndingAt 5.7` holds the ending there.
+
+The light of closed rings (0034). Picture only.
+
+- **The level**, 0 to 1 (`CyclerFrenzy`): closed rings over all of them, and home's part built once the rest are closed. It drives the
+  rings' halos and running beads, the arcs, the sparkles, the star's size, the sky's glow, rays and shimmer. The ending's power-up adds to it.
+- **A flare** begins as a ring's seam is seen to close: a wave from the seam to the hub, then a shock across the system, and the
+  star's answer. An opened game has none; it comes up lit at its level.
+- **Drawn** by `CyclerFrenzyView` as one sheet with a shader and two fixed pools, all under the roads, stations and probes. It
+  draws back while a probe is in hand or a finger pulls.
+- **Reduce Motion:** a steady light, brighter with the level, and nothing that moves.
+- **In Debug.** `-SBRings "1,1,0.5"` sets the level, `-SBFlareAt 0.7` holds the last ring's flare there, `-SBCalm YES` is Reduce Motion.
 
 ## Not in scope
 

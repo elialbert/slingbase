@@ -1074,6 +1074,7 @@ final class CyclerScene: SKScene, CyclerHands {
     var blazeForTesting: CyclerFrenzyView { blaze }
     /// Tests: what a hand needs to see: roads, the reticle, what is aimed, probes and the pill.
     var handForTesting: [SKNode] { [look.node, ahead.node, reticle.node, aimView.node, probes.node, darts.node, pillView.node] }
+    var seedsForTesting: (marks: Int, rings: Int) { tide.seedsShown }
     var beheldForTesting: BodyID? { framing.isLastLook ? beheld : nil }
     var isReticleShowingForTesting: Bool { reticle.isShowing }
     var framingForTesting: CyclerFraming { framing }

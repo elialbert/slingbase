@@ -24,7 +24,7 @@ struct SessionTests {
     /// Everything a player can do, in one game that only the log holds.
     @Test func aWholeGameReplaysFromAnyCheckpoint() throws {
         var s = CyclerSession()
-        s.state.stage = 5
+        s.state.stage = Cycler.builderStage - 1
         var checkpoints = [s.checkpoint()]
         // A relay and a gate, flung and unfolded.
         for kind in SeedKind.allCases {
@@ -76,7 +76,7 @@ struct SessionTests {
 
     @Test func aNudgeThroughAGateAndPastARelayIsFlownAsPreviewed() throws {
         var s = CyclerSession()
-        s.state.stage = 5
+        s.state.stage = Cycler.builderStage - 1
         let gate = try s.putStation(.gate, radius: 240, angle: 0.9)
         let relay = try s.putStation(.relay, radius: 240, angle: 0.6)
         let id = try s.put(radius: 240, angle: 1.4, direction: -1, cargo: 4)
@@ -242,7 +242,7 @@ struct SessionTests {
 
     @Test func whatCannotBeDoneChangesNothing() throws {
         var s = CyclerSession()
-        s.state.stage = 5
+        s.state.stage = Cycler.builderStage - 1
         let relay = try s.putStation(.relay, radius: 240, angle: 0.6)
         try s.launch(1.2, 5)
         s.advance(steps: 10)
@@ -264,7 +264,7 @@ struct SessionTests {
 
     @Test func aReclaimedStationsSlotIsUsedAgainAndNobodyIsInsideTheNewGate() throws {
         var s = CyclerSession()
-        s.state.stage = 5
+        s.state.stage = Cycler.builderStage - 1
         let gate = try s.putStation(.gate, radius: 240, angle: 0.9)
         let id = try s.put(radius: 240, angle: 0.9)
         s.advance(steps: 1)

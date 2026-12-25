@@ -207,7 +207,7 @@ struct CyclerFrenzyTests {
         all.frames(10)
         let nodes = Self.nodes(all.scene), blaze = all.scene.blazeForTesting
         #expect(nodes == Self.nodes(none.scene))
-        #expect(Self.nodes(blaze.node) == 3 + CyclerFrenzyView.lightCount + CyclerFrenzyView.lineCount && Self.nodes(blaze.node) <= 300)
+        #expect(Self.nodes(blaze.node) == 3 + CyclerFrenzyView.lightCount + CyclerFrenzyView.lineCount && Self.nodes(blaze.node) <= 310)
         var lights = 0, lines = 0
         for _ in 0..<900 {
             all.frames(1)

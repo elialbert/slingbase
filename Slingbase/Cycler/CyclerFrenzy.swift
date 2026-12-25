@@ -274,7 +274,8 @@ final class CyclerFrenzyView {
     /// Frames for which the sheet is drawn with nothing to show: a shader's first use takes a while.
     private var warming = 4
 
-    static let lightCount = 96, lineCount = CyclerFrenzy.arcCount * pieces
+    /// (two for each arc, the sparkles, two for each thing a shock passes, and the heads of a wave)
+    static let lightCount = 120, lineCount = CyclerFrenzy.arcCount * pieces
 
     /// `z`: over the bands of the rings and under everything else but the sky.
     init(_ textures: CyclerTextures, z: Double) {

@@ -8,7 +8,7 @@ struct BenchmarkTests {
     /// Ten probes, three stations and a comet in the system.
     static func busy() throws -> CyclerSession {
         var s = CyclerSession()
-        s.state.stage = 5
+        s.state.stage = Cycler.builderStage - 1
         s.advance(steps: Int(Comet(number: 0, config: s.state.config, system: .classic).periapsisTime / dt) - 600)
         _ = try s.putStation(.gate, radius: 240, angle: 0.9)
         _ = try s.putStation(.relay, radius: 240, angle: 0.6)

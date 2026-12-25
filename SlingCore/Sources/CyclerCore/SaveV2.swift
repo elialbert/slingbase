@@ -6,8 +6,8 @@ import SlingCore
 ///
 /// **Never change what is in the JSON**, nor of the types of version 1 that it
 /// is made of: see `SaveV1`. A version 1 game becomes one of these on its way
-/// in (`SaveV1.upgraded`), and one of these a version 3 game (`upgraded`): that makes
-/// the live types, and no build writes this one any more.
+/// in (`SaveV1.upgraded`), and one of these a version 3 game (`upgraded`), and so on to
+/// the version that makes the live types. No build writes this one any more.
 ///
 /// Version 3 has this one's `System`, whose ways from and to the live type are below.
 struct SaveV2: SaveForm {

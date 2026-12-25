@@ -8,18 +8,18 @@ import Testing
 /// bring nothing; and sends the builder to the nearest planet left whenever it is home.
 struct EndgameBot {
     var game: CyclerSession
-    /// The step stage 6 began at.
+    /// The step the builder's stage began at.
     private(set) var begun: Int
     /// What each probe had brought when it was last looked at.
     private var brought: [BodyID: (step: Int, worth: Double)] = [:]
     /// The step each ring closed at, and each planet was converted at.
     private(set) var closed: [Int] = [], converted: [Int] = []
 
-    /// At stage 6 with every slot lit, two relays unfolded out among the other planets, and its loops
+    /// At the builder's stage with every slot lit, two relays unfolded out among the other planets, and its loops
     /// flown for two minutes: what it takes to have come so far.
     init(in system: CyclerSystem) throws {
         game = CyclerSession(system: system)
-        game.state.stage = 5
+        game.state.stage = Cycler.builderStage - 1
         game.state.slots = game.state.config.maxProbes
         for k in 0..<2 { _ = try game.putStation(.relay, radius: system.planets[1].orbitRadius * 0.85, angle: Double(k) * .pi) }
         begun = game.step
@@ -80,7 +80,7 @@ struct EndgameBot {
 
 #if !DEBUG
 extension SystemTests {
-    /// From stage 6 to the end, in the classic system and in a few from seeds, with two other planets, three and
+    /// From the builder's stage to the end, in the classic system and in a few from seeds, with two other planets, three and
     /// four; and the whole of it again from the log. (Optimised only: it is hours of play.)
     @Test(.timeLimit(.minutes(5))) func aBotPlaysTheEndgameToTheEnd() async throws {
         try await withThrowingTaskGroup(of: String.self) { group in

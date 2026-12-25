@@ -77,7 +77,7 @@ struct SaveTests {
                 saves.append(read)
             }
         }
-        for kind in ["burning", "to burn", "asked for", "in a gate", "handing over", "passing a planet", "comet", "seed", "stage 0", "stage 6"] {
+        for kind in ["burning", "to burn", "asked for", "in a gate", "handing over", "passing a planet", "comet", "seed", "stage 0", "stage 8"] {
             #expect(seen.contains(kind), "\(kind) never came up")
         }
         #expect(whole.state.stations.count == 3)
@@ -90,6 +90,22 @@ struct SaveTests {
             let mark = marks.first { $0.step >= save.step + 2400 } ?? whole
             s.advance(steps: mark.step - s.step)
             expectSame(s, mark)
+        }
+    }
+
+    /// At each stage, on its own: it comes back at that one and goes on the same. (The game above leaps over some.)
+    @Test func everyStageComesBack() throws {
+        for stage in 0...Cycler.stages.count {
+            var s = CyclerSession()
+            s.state.stage = stage
+            for kind in SeedKind.allCases where s.state.seedsReady(kind) > 0 { try s.launch(kind == .gate ? 0.4 : 1.2, 7, .seed(kind)) }
+            s.advance(steps: 200)
+            var read = try again(s).session
+            #expect(read.state.stage == stage && SeedKind.allCases.allSatisfy { read.state.seedsReady($0) == s.state.seedsReady($0) })
+            expectSameMoment(read, s)
+            read.advance(steps: 600)
+            s.advance(steps: 600)
+            expectSame(read, s)
         }
     }
 
@@ -163,11 +179,12 @@ struct SaveTests {
     static func fixture(_ name: String) throws -> CyclerSave { try CyclerSave(data: Data(contentsOf: fixtures.appending(path: name))) }
 
     /// What a save holds, for a glance: every number that isn't whole to six places.
-    static func describe(_ save: CyclerSave) -> [String] {
+    /// `stage`: as the file has it, which in an older one is on the ladder there was then.
+    static func describe(_ save: CyclerSave, stage: Int? = nil) -> [String] {
         func n(_ value: Double) -> String { String(format: "%.6f", value) }
         func at(_ v: Vec2) -> String { "(\(n(v.x)), \(n(v.y)))" }
         let s = save.session.state, w = save.session.world
-        var lines = ["step \(w.step), stage \(s.stage), \(s.slots) slots, next \(s.nextID), cooling \(s.cooling), stages at \(n(s.config.stageScale))"]
+        var lines = ["step \(w.step), stage \(stage ?? s.stage), \(s.slots) slots, next \(s.nextID), cooling \(s.cooling), stages at \(n(s.config.stageScale))"]
         // (a line version 1 had no need of; what is said of those files stays as it was)
         if s.system != .classic {
             let y = s.system
@@ -196,13 +213,25 @@ struct SaveTests {
         return lines
     }
 
+    /// What a fixture is, as the JSON it is: its version, and what is in it.
+    static func form(_ name: String) throws -> (version: Int, tree: [String: Any]) {
+        let data = try Data(contentsOf: fixtures.appending(path: name)), end = try #require(data.firstIndex(of: UInt8(ascii: "\n")))
+        let version = try #require(Int(String(decoding: data[..<end], as: UTF8.self).split(separator: " ")[1]))
+        return (version, try #require(JSONSerialization.jsonObject(with: data[(end + 1)...]) as? [String: Any]))
+    }
+
+    static func stage(in tree: [String: Any]) throws -> Int { try #require((tree["rules"] as? [String: Any])?["stage"] as? Int) }
+
     /// **The promise: every save ever made by a build that was out opens in this
     /// one.** If a change makes this fail, the change is wrong, not the test:
     /// add a version and a way to it from the older ones (`CyclerSave`). Never
     /// change or drop a file here, nor what is said of it below.
     @Test(arguments: SaveFixtures.held.keys.sorted()) func everySaveEverMadeOpens(name: String) throws {
         let save = try Self.fixture(name)
-        #expect(Self.describe(save) == SaveFixtures.held[name])
+        // What it holds is what was said of it; and it has come to the stage where it has all that.
+        let (version, tree) = try Self.form(name), said = try Self.stage(in: tree)
+        #expect(Self.describe(save, stage: said) == SaveFixtures.held[name])
+        #expect(save.session.state.stage == (version < 4 ? Self.sixStages[said].now : said))
         // It can be played on, looked ahead in, and saved.
         var s = save.session
         for probe in s.state.probes.prefix(2) {
@@ -226,6 +255,89 @@ struct SaveTests {
             #expect(save.session.state.system == .classic && save.session.state.system.seed == nil)
             #expect(try again(save.session).session.state == save.session.state)
         }
+    }
+
+    // MARK: From the ladder of six stages
+
+    /// What Tide had at each of the six stages of versions 1 to 3 (from none on), written out as it was
+    /// then; and the stage a game is at now that had come to it.
+    static let sixStages: [(now: Int, aura: Double, relays: Int, gates: Int, heavy: Bool, builder: Bool)] = [
+        (0, 50, 0, 0, false, false), (1, 62.5, 0, 0, false, false), (2, 62.5, 1, 0, false, false), (4, 62.5, 1, 0, true, false),
+        (5, 62.5, 1, 1, true, false), (6, 62.5, 2, 1, true, false), (8, 62.5, 2, 1, true, true),
+    ]
+
+    /// Nothing that an older game had earned is taken from it: not as it opens, and not in its first step.
+    func expectNothingLost(_ s: CyclerSession, from old: Int, _ what: Comment, sourceLocation: SourceLocation = #_sourceLocation) {
+        let had = Self.sixStages[old], now = s.state
+        #expect(now.aura == had.aura && now.seedsOwned(.relay) == had.relays && now.seedsOwned(.gate) >= had.gates, what, sourceLocation: sourceLocation)
+        #expect((now.stage >= Cycler.heavyStage) == had.heavy && (now.stage >= Cycler.builderStage) == had.builder, what, sourceLocation: sourceLocation)
+        #expect(SeedKind.allCases.allSatisfy { now.seedsReady($0) >= 0 }, what, sourceLocation: sourceLocation)
+    }
+
+    /// Every way an older game can stand on the ladder: `then` is its stage, with its total and its best minute;
+    /// `opens` the stage it opens at; `told` what its first step brings it, as any stage is brought.
+    @Test(arguments: [
+        (then: 0, total: 119.0, peak: 0.0, opens: 0, told: []), (1, 399, 0, 1, []), (2, 400, 0, 2, []), (2, 649, 0, 2, []), (2, 650, 0, 2, [3]), (2, 899, 0, 2, [3]),
+        // (a minute this good before the heavy probes counts only once they have come: as it did)
+        (2, 649, 1300, 2, []), (3, 900, 0, 4, []), (3, 1799, 699, 4, []), (4, 1800, 0, 5, []), (4, 1000, 700, 5, []), (5, 3200, 0, 6, []), (5, 3999, 1249, 6, []),
+        (5, 4000, 0, 6, [7]), (5, 3200, 1250, 6, [7]), (5, 4999, 1399, 6, [7]), (6, 5000, 0, 8, []), (6, 2000, 1400, 8, []),
+    ] as [(then: Int, total: Double, peak: Double, opens: Int, told: [Int])])
+    func anOlderGameHasWhatItHadAndGetsTheGatesItHasEarned(then: Int, total: Double, peak: Double, opens: Int, told: [Int]) throws {
+        for name in ["v1-early.sav", "v2-early.sav", "v3-early.sav"] {
+            let (version, form) = try Self.form(name)
+            var tree: Any = form
+            tree = Self.setting(["rules", "stage"], in: tree, to: then)
+            tree = Self.setting(["rules", "total"], in: tree, to: SaveBits.hex(total.bitPattern))
+            tree = Self.setting(["rules", "flowPeak"], in: tree, to: SaveBits.hex(peak.bitPattern))
+            var s = try CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: tree), version: version)).session
+            #expect(s.state.stage == opens && s.state.total == total && s.state.flow.peak == peak, "\(name)")
+            expectNothingLost(s, from: then, "\(name)")
+            s.stepOnce()
+            #expect(s.takeEvents().filter { $0.kind == "stage" } == told.map { .stage($0) }, "\(name)")
+            #expect(s.state.stage == told.last ?? opens, "\(name)")
+            expectNothingLost(s, from: then, "\(name), a step on")
+            // All of the gates its total or its best minute has earned, and no others.
+            let earned = [650 <= total || then >= 3, then >= 4, then >= 6 || (then == 5 && (4000 <= total || 1250 <= peak))].count { $0 }
+            #expect(s.state.seedsReady(.gate) == earned, "\(name)")
+        }
+    }
+
+    /// The games there are: with what is out in them, out.
+    @Test func everyOlderFixtureKeepsWhatItHad() throws {
+        for name in SaveFixtures.held.keys.sorted() {
+            let (version, tree) = try Self.form(name)
+            guard version < 4 else { continue }
+            var s = try Self.fixture(name).session
+            let old = try Self.stage(in: tree), opened = s.state
+            expectNothingLost(s, from: old, "\(name)")
+            s.stepOnce()
+            // (one at the second relay seed with the best minute for all the rest goes straight on to the builder: that was due it anyway)
+            #expect(s.state.stage >= opened.stage && s.state.stations == opened.stations && s.state.rings.map(\.planet) == opened.rings.map(\.planet), "\(name)")
+        }
+    }
+
+    /// A stage that the older ladder hadn't got is no stage of this one's.
+    @Test(arguments: ["v1-early.sav", "v2-early.sav", "v3-early.sav"]) func aStageThereWasNotIsRefused(name: String) throws {
+        let (version, tree) = try Self.form(name)
+        for stage in [-1, 7, 8, Int.max, Int.min] {
+            let data = try sealed(JSONSerialization.data(withJSONObject: Self.setting(["rules", "stage"], in: tree, to: stage)), version: version)
+            #expect(throws: CyclerSaveError.self, "\(stage)") { try CyclerSave(data: data) }
+        }
+    }
+
+    /// An endgame under way goes on under way: its ring is as it was to the bit, and grows.
+    @Test func anOldRingUnderWayGoesOn() throws {
+        let (_, tree) = try Self.form("v3-endgame.sav"), old = try #require((tree["rules"] as? [String: Any])?["rings"] as? [[String: Any]])
+        var s = try Self.fixture("v3-endgame.sav").session
+        #expect(try Self.stage(in: tree) == 6 && s.state.stage == 8 && Cycler.builderStage == 8)
+        #expect(old.count == 2 && s.state.rings.map { SaveBits.hex($0.built.bitPattern) } == old.map { $0["built"] as? String })
+        #expect(s.state.rings.map(\.planet.rawValue) == old.map { $0["planet"] as? Int } && s.state.rings.map(\.born) == old.map { $0["born"] as? Int })
+        #expect(s.state.probes.contains { $0.isBuilder } && s.state.rings[0].isClosed && !s.state.rings[1].isClosed)
+        // Both of the new gates are at home, beside whatever is out.
+        #expect(s.state.seedsOwned(.gate) == 3 && s.state.seedsReady(.gate) == 2 && s.state.stations.count { $0.kind == .gate } == 1)
+        let built = s.state.rings[1].built
+        try EndgameTests.deliver(&s, worth: 50)
+        #expect(s.state.rings[1].built > built && !s.takeEvents().contains { if case .stage = $0 { true } else { false } })
     }
 
     /// What a game has come to, in a few numbers: total, banked, the ore left, and where each probe is.
@@ -281,7 +393,7 @@ struct SaveTests {
         var built: CyclerSession?, comet: CyclerSession?
         let last = try Self.play(steps: 14_400) { s in
             if built == nil, s.state.stations.count == 3, !s.world.activeBurns.isEmpty { built = s }
-            if comet == nil, s.state.stage >= 3, s.state.comet.ore.contains(where: { $0 > 0 && $0 < Cycler.cometMoteOre }) { comet = s }
+            if comet == nil, s.state.stage >= Cycler.heavyStage, s.state.comet.ore.contains(where: { $0 > 0 && $0 < Cycler.cometMoteOre }) { comet = s }
         }
         try write("built", CyclerSave(session: built ?? last, table: .init(home: .init(frame: Cycler.star, center: Vec2(40, -25), scale: 0.8), prefersLight: true)))
         // One in a system from a seed with as many planets as there can be, everything built and a slingshot under way.
@@ -296,6 +408,10 @@ struct SaveTests {
         let endgame = try EndgameTests.inTheMiddle(), finished = try EndgameTests.finished()
         try write("endgame", CyclerSave(session: endgame, table: .init(home: .init(frame: Cycler.star, center: Vec2(3, 4), scale: 0.6))))
         try write("finished", CyclerSave(session: finished))
+        // Every station there are seeds for, and a probe on its way through the gates (from version 4 on).
+        var gates = try LadderTests.threeGates(relays: 2).session
+        gates.advance(steps: 150)
+        try write("gates", CyclerSave(session: gates, table: .init(chosen: .gate)))
     }
 
     // MARK: Bad files
@@ -325,8 +441,8 @@ struct SaveTests {
     }
 
     @Test func aNewerBuildsFileIsAnErrorAndNotAGuess() throws {
-        let form = SaveV3(CyclerSave(session: CyclerSession()))
-        #expect(throws: CyclerSaveError.newer(version: 4)) { try CyclerSave(data: sealed(form.json(), version: 4)) }
+        let form = SaveV4(CyclerSave(session: CyclerSession()))
+        #expect(throws: CyclerSaveError.newer(version: 5)) { try CyclerSave(data: sealed(form.json(), version: 5)) }
         var tree = try #require(JSONSerialization.jsonObject(with: form.json()) as? [String: Any])
         #expect(throws: Never.self) { try CyclerSave(data: sealed(JSONSerialization.data(withJSONObject: tree))) }
         tree["weather"] = ["wind": 7]
@@ -336,7 +452,7 @@ struct SaveTests {
     /// Files that are whole and say absurd things: refused, or a game that can be played.
     @Test func anAbsurdFileNeverCrashes() throws {
         let game = try Self.play(steps: 3000)
-        let body = try SaveV3(CyclerSave(session: game, table: .init(home: .init(frame: Cycler.star, center: .zero, scale: 1), chosen: .relay))).json()
+        let body = try SaveV4(CyclerSave(session: game, table: .init(home: .init(frame: Cycler.star, center: .zero, scale: 1), chosen: .relay))).json()
         var random = Mulberry32(seed: 11), refused = 0, played = 0
         func pick(_ n: Int) -> Int { min(n - 1, Int(random.next() * Double(n))) }
         let odd: [Double] = [0, -0.0, 1, -1, 1e-300, 1e8, 1e15, 1e300, .infinity, -.infinity, .nan], hexes = odd.map { SaveBits.hex($0.bitPattern) }
@@ -393,7 +509,7 @@ struct SaveTests {
         try s.commit(.nudge(Nudge(probe: s.state.probes[2].id, deltaV: Vec2(1, 1), startStep: s.step + 2)))
         save.session = s
         save.table.followed = .init(frame: Cycler.dune, center: .zero, scale: 1)
-        return try #require(JSONSerialization.jsonObject(with: SaveV3(save).json()) as? [String: Any])
+        return try #require(JSONSerialization.jsonObject(with: SaveV4(save).json()) as? [String: Any])
     }
 
     /// The ways to every number, text and flag in `value`, and to every list. (Of a list, its first and last will do.)
