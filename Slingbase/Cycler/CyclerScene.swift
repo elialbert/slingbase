@@ -336,18 +336,30 @@ final class CyclerScene: SKScene, CyclerHands {
             (place, reach) = (at, station.kind == .gate ? config.gateRadius * 1.5 : config.relayRadius)
             out.isFromHome = true
         }
-        let at = projection.inFrame(place, atStep: game.now)
-        out.box.add(at, radius: reach)
+        // Nothing past the edge of the system is followed (0031): what is out there is held at the edge,
+        let isBeyond = place.length > edge
+        let at = projection.inFrame(isBeyond ? place * (edge / place.length) : place, atStep: game.now)
+        out.box.add(at, radius: isBeyond ? 0 : reach)
+        // and what is leaving is held from home, or the view would close in on the edge as the road left to hold shortens.
+        if isBeyond || road.map(leaves) == true { out.isFromHome = true }
         if aim != nil { out.pulled = at }
         if let road { add(road, to: &out.box) }
         return out
     }
 
+    /// How far from the star the camera holds anything.
+    private var edge: Double { game.system.extent * CyclerFraming.Tuning.edge }
+
+    private func leaves(_ road: CyclerRoad) -> Bool {
+        road.path.end?.reason == .escape || (road.path.positions.last?.length ?? 0) > edge
+    }
+
     /// A road from now on, as `CyclerRoadView` draws it, with Tide and the
-    /// stations where it meets them and the planets that bend it.
+    /// stations where it meets them and the planets that bend it. Its places past
+    /// the edge of the system are left out.
     private func add(_ road: CyclerRoad, to box: inout CyclerFraming.Box) {
-        let steps = road.path.steps, places = road.path.positions, read = road.reading, now = game.now
-        for j in road.joints where Double(steps[j]) >= now {
+        let steps = road.path.steps, places = road.path.positions, read = road.reading, now = game.now, edge = edge
+        for j in road.joints where Double(steps[j]) >= now && places[j].length <= edge {
             let step = Double(steps[j])
             box.add(projection.inFrame(places[j], atStep: step))
             if let planet = read.sling[j], let body = game.system.planet(planet) {
@@ -356,7 +368,7 @@ final class CyclerScene: SKScene, CyclerHands {
         }
         if let end = road.path.end {
             let step = Double(end.step)
-            box.add(projection.inFrame(end.position, atStep: step))
+            if end.position.length <= edge { box.add(projection.inFrame(end.position, atStep: step)) }
             if let planet = road.path.converts.flatMap(game.system.planet) {
                 box.add(projection.inFrame(planet.position(atStep: step), atStep: step), radius: planet.drawnRadius + Cycler.builderRadius)
             }
@@ -375,7 +387,9 @@ final class CyclerScene: SKScene, CyclerHands {
 
     private func add(_ id: StationID, atStep step: Double, to box: inout CyclerFraming.Box) {
         guard let station = game.state.station(id) else { return }
-        box.add(projection.inFrame(station.orbit.position(atStep: step, dt: game.dt), atStep: step),
+        let place = station.orbit.position(atStep: step, dt: game.dt)
+        guard place.length <= edge else { return }
+        box.add(projection.inFrame(place, atStep: step),
                 radius: station.kind == .gate ? game.state.config.gateRadius : 0)
     }
 
