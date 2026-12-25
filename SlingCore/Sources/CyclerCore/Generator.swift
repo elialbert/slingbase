@@ -146,6 +146,8 @@ extension CyclerSystem {
             case sling
             /// The simplest play is too slow to the first stage.
             case stage
+            /// There is a planet that no launch takes the builder to.
+            case builder
         }
 
         /// Skims and comes home.
@@ -154,6 +156,8 @@ extension CyclerSystem {
         let sling: Throw, planet: BodyID
         /// Seconds `loop`, thrown whenever there is a probe, takes to the first stage.
         let stageSeconds: Double
+        /// Take the builder to each planet but home, in their order.
+        let arrivals: [Throw]
 
         static func of(_ system: CyclerSystem) -> Result<Proof, Failure> {
             guard system.hasRoom else { return .failure(.room) }
@@ -161,7 +165,12 @@ extension CyclerSystem {
             guard let loop = game.findLoop() else { return .failure(.loop) }
             guard let sling = game.findSling() else { return .failure(.sling) }
             guard let seconds = game.secondsToFirstStage(throwing: loop) else { return .failure(.stage) }
-            return .success(Proof(loop: loop, sling: sling.0, planet: sling.1, stageSeconds: seconds))
+            var arrivals: [Throw] = []
+            for planet in system.slingers {
+                guard let arrival = game.findArrival(at: planet) else { return .failure(.builder) }
+                arrivals.append(arrival)
+            }
+            return .success(Proof(loop: loop, sling: sling.0, planet: sling.1, stageSeconds: seconds, arrivals: arrivals))
         }
 
         /// A probe thrown on the loop is home this often in `loopSeconds`, with this much ore skimmed.
@@ -170,6 +179,8 @@ extension CyclerSystem {
         static let mostStageSeconds = 180.0
         /// After the slingshot the probe flies on for this long.
         static let slingSeconds = 20.0
+        /// The builder is at any planet this soon, the wait for the moment to launch it included.
+        static let arrivalSeconds = 180.0
     }
 
     /// Everything has its place: tracks, zones and belts apart, and the whole of it on a phone.
@@ -186,9 +197,9 @@ extension CyclerSystem {
 }
 
 extension CyclerSession {
-    func launch(_ t: CyclerSystem.Proof.Throw) -> Launch {
+    func launch(_ t: CyclerSystem.Proof.Throw, _ load: Load = .light) -> Launch {
         let v = state.system.home.rail.state(atStep: t.step, dt: world.config.dt).velocity, a = atan2(v.y, v.x) + t.angle
-        return Launch(direction: Vec2(cos(a), sin(a)), dv: t.dv, load: .light)
+        return Launch(direction: Vec2(cos(a), sin(a)), dv: t.dv, load: load)
     }
 
     /// The road of a throw, `seconds` long, and what is on it.
@@ -244,6 +255,33 @@ extension CyclerSession {
                       // (it whips round once it is past the nearest)
                       read.sling[into...].contains(where: { $0 == nil }) else { continue }
                 return (t, met)
+            }
+        }
+        return nil
+    }
+
+    /// A throw straight ahead of the builder that converts `planet`, without a nudge: by the
+    /// shape of the orbit that touches its track, and then flown, as `findSling`.
+    /// The first that does, within `Proof.arrivalSeconds`.
+    func findArrival(at planet: CyclerSystem.Planet) -> CyclerSystem.Proof.Throw? {
+        let system = state.system, mu = system.starMass, r = system.home.orbitRadius, dt = world.config.dt, now = Double(world.step) * dt
+        let speed = (mu / r).squareRoot(), rail = planet.rail, touch = Cycler.builderRadius + planet.drawnRadius
+        let closing = system.home.rail.angularSpeed - rail.angularSpeed
+        for lap in 0..<8 {
+            // Out to its track, a little beyond or short of it, and a little before or after it is there.
+            for (beyond, late) in [(0.0, 0.0), (0.5, 0), (-0.5, 0), (0, 0.5), (0, -0.5), (1.5, 0), (1.5, 0.7), (1.5, -0.7)] {
+                let far = rail.radius + beyond * touch, a = (r + far) / 2, dv = (mu * (2 / r - 1 / a)).squareRoot() - speed
+                guard dv > 0, dv <= state.config.maxLaunchDv else { continue }
+                let half = Double.pi * (a * a * a / mu).squareRoot()
+                let ahead = (rail.phase + rail.angularSpeed * (now + half)) - (system.home.rail.phase + system.home.rail.angularSpeed * now) - .pi
+                var wait = (ahead / closing).truncatingRemainder(dividingBy: 2 * .pi / closing)
+                if wait < 0.2 { wait += 2 * .pi / closing }
+                wait += Double(lap) * 2 * .pi / closing + late * touch / (rail.angularSpeed * rail.radius)
+                guard wait >= Double(Cycler.lead) * dt, wait + half + 5 <= CyclerSystem.Proof.arrivalSeconds else { continue }
+                let t = CyclerSystem.Proof.Throw(angle: 0, dv: dv, step: world.step + CyclerRules.steps(wait, dt))
+                guard var road = predictor(launch: launch(t, .builder), atStep: t.step),
+                      (try? road.run(toStep: t.step + CyclerRules.steps(half + 5, dt))) != nil, road.path.converts == planet.id else { continue }
+                return t
             }
         }
         return nil

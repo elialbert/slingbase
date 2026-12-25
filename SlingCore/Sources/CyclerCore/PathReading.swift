@@ -20,7 +20,7 @@ public struct PathReading: Equatable, Sendable {
     public internal(set) var rich: [Bool]
     /// The planet whose slingshot zone each sample is in, if any.
     public internal(set) var sling: [BodyID?]
-    /// Each pass through Tide's aura or a relay's reach, at its nearest.
+    /// Each pass through Tide's aura, a relay's reach or by a panel, at its nearest.
     public internal(set) var returns: [Pass<Haven>] = []
     /// Each gate it threads, at the sample nearest the gate's middle.
     public internal(set) var gates: [Pass<StationID>] = []
@@ -28,6 +28,8 @@ public struct PathReading: Equatable, Sendable {
     public internal(set) var rocks: [RockPass] = []
     /// The sample at which most comet dust is skimmed, if any is.
     public internal(set) var cometSample: Int?
+    /// The planet the builder converts, if it does: at the last sample, where the road ends.
+    public internal(set) var converts: Pass<BodyID>?
 }
 
 extension CyclerState {
@@ -96,9 +98,12 @@ private struct PathReader {
         let span = Double(path.steps[next] - path.steps[j]) * dt
         let velocity = span > 0 ? (path.positions[next] - path.positions[j]) * (1 / span) : .zero
 
+        // Neither gates nor slingshots do anything to the builder, and it takes nothing.
+        guard !probe.isBuilder else { return }
         thread(i, step, position)
-        // A seed takes nothing and brings nothing: its road is only a road.
-        if probe.seed == nil {
+        // A seed takes nothing and brings nothing: its road is only a road. So is every road once the game is finished.
+        guard state.finished == nil else { return }
+        if probe.isProbe {
             let boost = overdriveEnd > step ? config.overdriveBoost : 1
             skimRocks(i, step, position, velocity, span: span, boost: boost)
             skimDust(i, step, position, velocity, span: span, boost: boost)
@@ -157,7 +162,7 @@ private struct PathReader {
     }
 
     private mutating func comeHome(_ i: Int, _ step: Int, _ position: Vec2, span: Double) {
-        guard let at = CyclerRules.haven(at: position, system: state.system, stations: state.stations, aura: aura, born: probe.born, step: step, config: config, dt: dt) else {
+        guard let at = CyclerRules.haven(at: position, system: state.system, stations: state.stations, rings: state.rings, aura: aura, born: probe.born, step: step, config: config, dt: dt) else {
             endVisit()
             return
         }
@@ -174,6 +179,7 @@ private struct PathReader {
 
     mutating func finish() -> PathReading {
         endVisit()
+        if let planet = path.converts, !path.steps.isEmpty { out.converts = .init(sample: path.steps.count - 1, place: planet) }
         for (k, pass) in threading.enumerated() {
             if let pass { out.gates.append(.init(sample: pass.sample, place: state.stations[k].id)) }
         }

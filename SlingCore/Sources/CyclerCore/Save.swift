@@ -8,10 +8,10 @@ import SlingCore
 /// ## The promise
 /// A save made by any build opens in every later one. So the file says which
 /// version of the format it is in, each version is a set of types of its own
-/// that is never changed once it has shipped (`SaveV1`, `SaveV2`), and
+/// that is never changed once it has shipped (`SaveV1`, `SaveV2`, `SaveV3`), and
 /// fixtures/cycler/saves/ holds saves of every version that a test opens. What
 /// is saved changes by adding a version: a new set of types, `version` one
-/// higher, and a way from the one before to it (`SaveV1.upgraded`).
+/// higher, and a way from the one before to it (`SaveV2.upgraded`).
 ///
 /// ## The file
 /// One line, `cycler-save <version> <checksum>`, then JSON. The checksum
@@ -23,7 +23,7 @@ import SlingCore
 /// lost at the next save.
 public struct CyclerSave: Sendable {
     /// The version this build writes.
-    public static let version = 2
+    public static let version = 3
 
     /// A camera, in the frame of a body.
     public struct View: Equatable, Sendable {
@@ -78,7 +78,7 @@ public struct CyclerSave: Sendable {
     }
 
     public func encoded() throws -> Data {
-        let body = try SaveV2(self).json()
+        let body = try SaveV3(self).json()
         return Data(Self.header(version: Self.version, body: body).utf8) + body
     }
 
@@ -93,8 +93,9 @@ public struct CyclerSave: Sendable {
         let body = Data(data[(end + 1)...])
         guard line == Self.header(version: version, body: body) else { throw .damaged }
         switch version {
-        case 1: self = try SaveV1.read(body).upgraded.save()
-        case 2: self = try SaveV2.read(body).save()
+        case 1: self = try SaveV1.read(body).upgraded.upgraded.save()
+        case 2: self = try SaveV2.read(body).upgraded.save()
+        case 3: self = try SaveV3.read(body).save()
         default: throw .newer(version: version)
         }
     }
