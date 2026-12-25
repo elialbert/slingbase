@@ -1,10 +1,10 @@
 ---
 id: 0032
 title: Tide's pill: a chip with nothing to launch is grey, the chosen one too
-owner:
+owner: slingbase-0032 worker (sonnet) (coordinator t18f)
 depends-on: 0029
 model: sonnet
-branch:
+branch: task/0032-pill-grey-when-empty
 ---
 
 # 0032: Grey the chosen chip when there is nothing to fling
