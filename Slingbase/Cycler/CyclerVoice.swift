@@ -264,7 +264,7 @@ final class CyclerVoice {
         func percent(_ part: Double) -> String { "\(Int(showing: 100 * part, in: 0...100)) percent" }
         guard probe.isProbe else { return "fuel \(percent(probe.fuel / probe.tank(config)))" }
         var words = ["hold \(percent(probe.cargo / probe.hold(config)))", "fuel \(percent(probe.fuel / probe.tank(config)))",
-                     "\(Int(showing: probe.brought)) brought home"]
+                     CyclerRank.words(probe.brought)]
         if probe.isAttuned(config) { words.append("attuned") }
         return words.joined(separator: ", ")
     }

@@ -7,7 +7,8 @@ import UIKit
 ///
 /// - a probe's: its dart; its hold (brighter the richer the ore, with an
 ///   electric edge in overdrive) over its nudge fuel; a pip for each untouched
-///   load on the way to attuning over the worth it has brought home; retire.
+///   load on the way to attuning over its rank, chevrons for what it has
+///   brought home; retire.
 /// - a seed's: itself, its fuel; unfold (dim where it can't settle); call home.
 /// - the builder's: the same without unfolding.
 /// - a station's: what a relay has sent home, or which way a gate pushes; fold up.
@@ -145,12 +146,19 @@ final class CyclerPillView {
         }
     }
 
-    func draw(_ pill: CyclerPill, _ f: CyclerFrame) {
+    /// Tests: how many chevrons the probe's pill shows, and how far the newest is in.
+    var chevrons: (count: Int, newest: Double) { probe.shownChevrons }
+    /// Tests: the numbers on the probe's, relay's and Tide's faces.
+    var numbers: (probe: Int, relay: Int, tide: Int) { (PillNumber.count(in: probe.node), PillNumber.count(in: relay.node), PillNumber.count(in: tide.node)) }
+
+    /// `calling`: how hard the builder's chip is calling for notice, 0...1.
+    func draw(_ pill: CyclerPill, _ f: CyclerFrame, calling: Double, isLast: Bool, reducesMotion isReduced: Bool) {
         guard pill.shown > 0.01 else {
             if !node.isHidden {
                 node.isHidden = true
                 // (when it is next up, what is ready is so at once)
                 for chip in chips { chip.hide() }
+                probe.forget()
             }
             return
         }
@@ -162,7 +170,7 @@ final class CyclerPillView {
             body.back.isHidden = !isUp
             body.edge.isHidden = !isUp
         }
-        drawFace(pill, f)
+        drawFace(pill, f, reducesMotion: isReduced)
 
         let sway = pill.shake * 4 * sin(f.time * 55)
         func x(_ button: CyclerPill.Button) -> Double? { pill.offset(of: button).map { $0 + (pill.refused == button ? sway : 0) } }
@@ -181,7 +189,6 @@ final class CyclerPillView {
         let game = f.game, load = game.load, pulse = f.flashes.chip > 0 ? 0.5 + 0.5 * sin(f.time * 7) : 0, stage = game.state.stage
         // What the last stage brought pulses.
         let new: CyclerPill.Button = stage == Cycler.builderStage ? .builder : stage == Cycler.heavyStage ? .dart : Cycler.seedStages(.gate).contains(stage) ? .seed(.gate) : .seed(.relay)
-        let isReduced = UIAccessibility.isReduceMotionEnabled
         func chip(_ chip: CyclerChip, _ button: CyclerPill.Button, chosen: Bool, home: Bool, face: Int = 0) {
             chip.draw(at: x(button), face: face, chosen: chosen, home: home, pressed: pill.down == button, fresh: new == button ? pulse : 0,
                       time: f.time, reducesMotion: isReduced)
@@ -190,9 +197,10 @@ final class CyclerPillView {
         chip(relaySeed, .seed(.relay), chosen: game.chosen == .seed(.relay), home: game.has(.seed(.relay)))
         chip(gateSeed, .seed(.gate), chosen: game.chosen == .seed(.gate), home: game.has(.seed(.gate)))
         chip(builder, .builder, chosen: game.chosen == .builder, home: game.has(.builder))
+        builder.call(calling, isLast: isLast, reducesMotion: isReduced)
     }
 
-    private func drawFace(_ pill: CyclerPill, _ f: CyclerFrame) {
+    private func drawFace(_ pill: CyclerPill, _ f: CyclerFrame, reducesMotion: Bool) {
         let state = f.game.state
         func show(_ face: SKNode, _ hue: Glow) {
             for other in [probe.node, seed.node, relay.node, gate.node, tide.node] where other.isHidden != (other !== face) { other.isHidden = other !== face }
@@ -204,15 +212,21 @@ final class CyclerPillView {
         switch pill.thing {
         case nil: break
         case .tide:
+            probe.forget()
             show(tide.node, .sky)
             tide.draw(f, from: -pill.halfWidth)
         case let .probe(id):
             guard let p = state.probe(id) else { return }
             let hue = Glow.accent(of: p)
             show(p.isProbe ? probe.node : seed.node, hue)
-            if p.isProbe { probe.draw(p, hues[hue.rawValue], f) } else { seed.draw(p, hues[hue.rawValue], f) }
+            if p.isProbe { probe.draw(p, hues[hue.rawValue], f, reducesMotion: reducesMotion) }
+            else {
+                probe.forget()
+                seed.draw(p, hues[hue.rawValue], f)
+            }
         case let .station(id):
             guard let station = state.station(id) else { return }
+            probe.forget()
             show(station.kind == .gate ? gate.node : relay.node, station.kind == .gate ? .cyan : .gold)
             if station.kind == .gate { gate.draw(station, f) } else { relay.draw(station, f) }
         }
@@ -245,6 +259,17 @@ private enum PillPaint {
         s.zPosition = z
         s.colorBlendFactor = 1
         s.color = .white
+        return s
+    }
+
+    /// A soft light, brightest in the middle, added to what is under it.
+    static func halo(_ radius: Double) -> SKSpriteNode {
+        let s = sprite(2 * radius, 2 * radius, z: 0.1) { g in
+            let colors = [SKColor.white.cgColor, SKColor(white: 1, alpha: 0.55).cgColor, SKColor(white: 1, alpha: 0).cgColor]
+            guard let fade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 0.45, 1]) else { return }
+            g.drawRadialGradient(fade, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: radius, options: [])
+        }
+        s.blendMode = .add
         return s
     }
 
@@ -291,6 +316,8 @@ private enum PillPaint {
 private final class PillNumber {
     let node = SKLabelNode(fontNamed: "Menlo-Bold")
     private var shown = -1, changed = -1.0
+
+    static func count(in node: SKNode) -> Int { node.children.count { $0 is SKLabelNode } }
 
     init(_ size: Double, x: Double, y: Double) {
         node.fontSize = size
@@ -358,7 +385,8 @@ private final class ProbeFace {
     private let dart: MarkPool, pips: [SKSpriteNode]
     private let cargo = PillBar(x: barFrom, y: 8, width: ProbeFace.barWidth), fuel = PillBar(x: barFrom, y: -8, width: ProbeFace.barWidth)
     private let overdrive: SKSpriteNode
-    private let worth = PillNumber(12, x: barFrom + ProbeFace.barWidth + 10, y: -9)
+    private let chevrons: [SKSpriteNode], glint: SKSpriteNode
+    private var rank = CyclerRankLight()
     private let full: SKTexture, hollow: SKTexture
     private static let barWidth = 74.0
     /// The most pips there is room for.
@@ -395,12 +423,43 @@ private final class ProbeFace {
             s.colorBlendFactor = 1
             return s
         }
+        // Stacked from the bottom up, where the bars end.
+        let chevron = PillPaint.texture(14, 8) { g in
+            g.setStrokeColor(SKColor.white.cgColor)
+            g.setLineWidth(1.8)
+            g.setLineCap(.round)
+            g.setLineJoin(.round)
+            g.addLines(between: [CGPoint(x: -5, y: 2), CGPoint(x: 0, y: -2), CGPoint(x: 5, y: 2)])
+            g.strokePath()
+        }
+        chevrons = (0..<CyclerRank.marks.count).map { i in
+            let s = SKSpriteNode(texture: chevron)
+            s.size = CGSize(width: 14, height: 8)
+            s.position = CGPoint(x: barFrom + wide + 16, y: -14 + 5 * Double(i))
+            s.zPosition = 0.2
+            s.colorBlendFactor = 1
+            s.color = PillPaint.number
+            s.isHidden = true
+            return s
+        }
+        glint = PillPaint.disc(5, .rgb(255, 243, 208))
+        glint.blendMode = .add
+        glint.zPosition = 0.3
+        glint.isHidden = true
         dart = MarkPool(1, textures, z: 0.2)
-        for child in [cargo.node, fuel.node, overdrive, worth.node, dart.node] + pips { node.addChild(child) }
+        for child in [cargo.node, fuel.node, overdrive, glint, dart.node] + pips + chevrons { node.addChild(child) }
         node.isHidden = true
     }
 
-    func draw(_ probe: Probe, _ hue: SKColor, _ f: CyclerFrame) {
+    var shownChevrons: (count: Int, newest: Double) {
+        let shown = chevrons.filter { !$0.isHidden }
+        return (shown.count, shown.last.map { Double($0.alpha) } ?? 0)
+    }
+
+    /// Its face is off the pill: the next one seen is just there.
+    func forget() { rank = CyclerRankLight() }
+
+    func draw(_ probe: Probe, _ hue: SKColor, _ f: CyclerFrame, reducesMotion: Bool) {
         let c = f.game.state.config
         dart.begin()
         dart.mark(.dart(probe), Vec2(barFrom - 14, -1), angle: .pi / 2, size: probe.heavy ? 0.92 : 1.07, 1)
@@ -421,7 +480,26 @@ private final class ProbeFace {
             pip.color = lit ? (attuned ? tuned : gold) : faint
             pip.alpha = lit ? 1 : 0.4
         }
-        worth.show(probe.brought, time: f.time)
+        show(CyclerRank.of(probe.brought), of: probe.id, time: f.time, reducesMotion: reducesMotion)
+    }
+
+    private func show(_ count: Int, of id: BodyID, time: Double, reducesMotion: Bool) {
+        let (old, rising) = rank.frame(id, rank: count, time: time, reducesMotion: reducesMotion)
+        let eased = rising * rising * (3 - 2 * rising)
+        for (i, chevron) in chevrons.enumerated() {
+            chevron.isHidden = i >= count
+            let part = i < old ? 1 : eased
+            chevron.alpha = part
+            chevron.setScale(1 + 0.6 * (1 - part))
+        }
+        // The glint comes and goes over the top one as it lands.
+        let isGlinting = count > old && rising < 1
+        glint.isHidden = !isGlinting
+        if isGlinting {
+            glint.position = chevrons[count - 1].position
+            glint.alpha = 0.8 * sin(.pi * rising)
+            glint.setScale(0.6 + 0.9 * rising)
+        }
     }
 }
 
@@ -638,6 +716,18 @@ final class CyclerChip {
     private let disc: SKSpriteNode, ring: CircleNode, thick: CircleNode
     private let faces: [(color: SKColor, glyph: SKSpriteNode)]
     private var light = CyclerChipLight()
+    /// The light round one that is calling: the builder's, when it is ready.
+    private lazy var halo: SKSpriteNode = {
+        let s = PillPaint.halo(CyclerPill.disc * 2)
+        s.zPosition = 0.1
+        node.addChild(s)
+        return s
+    }()
+    private(set) var calling = 0.0
+    /// The last builder's light (made once: `Glow.color` is a new colour each time).
+    private static let lastHue = Glow.sky.color
+    /// Tests: how bright the light round it is, and its colour.
+    var glow: (alpha: Double, color: SKColor) { calling > 0 ? (halo.alpha, halo.color) : (0, .clear) }
 
     /// What is drawn: how bright the whole chip is, its disc, and its thin and thick rings (0 if hidden).
     var look: (chip: Double, disc: Double, thin: Double, thick: Double) {
@@ -658,7 +748,25 @@ final class CyclerChip {
         for face in self.faces { node.addChild(face.glyph) }
     }
 
+    /// Over what `draw` has drawn: `strength` 0...1. It swells with each beat unless motion is reduced.
+    func call(_ strength: Double, isLast: Bool, reducesMotion: Bool) {
+        let strength = node.isHidden ? 0 : strength
+        guard strength > 0 || calling > 0 else { return }
+        calling = strength
+        halo.isHidden = strength <= 0
+        halo.alpha = strength
+        halo.color = isLast ? Self.lastHue : CyclerRingsView.color
+        halo.setScale(reducesMotion ? 1 : 0.75 + 0.45 * strength)
+        guard strength > 0 else { return }
+        disc.alpha = max(disc.alpha, 0.5 * strength)
+        thick.node.isHidden = false
+        thick.node.alpha = max(thick.node.alpha, strength)
+        thick.node.setScale(reducesMotion ? 1.15 : 1 + 0.3 * strength)
+    }
+
     func hide() {
+        calling = 0
+        if halo.parent != nil { halo.isHidden = true }
         light = CyclerChipLight()
         if !node.isHidden { node.isHidden = true }
     }
