@@ -83,7 +83,7 @@ struct CyclerChipTests {
     }
 
     @Test func aSeedInFlightIsGreyAndComesBackUp() async throws {
-        var p = CyclerPlayer.staged()
+        var p = CyclerPlayer.at(stage: 3)
         try await p.flingSeed(.gate)
         let seed = try #require(p.seeds.first).id
         p.tap(p.pill(.letGo))

@@ -7,7 +7,7 @@ import Testing
 
 extension CyclerPlayer {
     /// A game where the first ore home brings every stage: Tide has two relay
-    /// seeds and a gate seed, and has just come to hand.
+    /// seeds, three gate seeds and the builder, and has just come to hand.
     static func staged(slots: Int = 3) -> CyclerPlayer {
         var config = CyclerConfig()
         config.stageScale = 0.001
@@ -19,8 +19,17 @@ extension CyclerPlayer {
             p.game.skip(steps: 180)
         }
         for _ in 0..<20_000 where p.game.state.stage == 0 { p.game.skip(steps: 1) }
-        for _ in 0..<600 where p.game.state.stage < 5 { p.frames(1) }
+        for _ in 0..<600 where p.game.state.stage < Cycler.stages.count { p.frames(1) }
         p.frames(30)
+        return p
+    }
+
+    /// A game that has just come to `stage`, with Tide in hand and nothing flying. (At 3 there is one seed of each kind.)
+    static func at(stage: Int) -> CyclerPlayer {
+        var p = CyclerPlayer(scene: CyclerScene(game: CyclerGame(session: CyclerSession(stage: stage))))
+        p.frames(2)
+        p.game.onEvent?(.stage(stage))
+        p.frames(40)
         return p
     }
 
@@ -138,7 +147,7 @@ struct CyclerBuildingTests {
     }
 
     @Test func aSeedFlungIsInHandAndTheNextLaunchIsAProbeAgain() async throws {
-        var p = CyclerPlayer.staged()
+        var p = CyclerPlayer.at(stage: 3)
         p.tap(p.pill(.seed(.gate)))
         let start = p.tide
         p.down(start)
@@ -229,11 +238,11 @@ struct CyclerBuildingTests {
     @Test func holdingRetireCallsASeedHome() async throws {
         var p = CyclerPlayer.staged()
         try await p.flingSeed(.gate)
-        #expect(p.game.seedsReady(.gate) == 0)
+        #expect(p.game.seedsReady(.gate) == 2)
         p.hold(.retire, frames: 40)
         #expect(p.seeds.isEmpty && p.thing == nil && p.game.state.returningSeeds.count == 1)
         p.frames(4 * 60)
-        #expect(p.game.seedsReady(.gate) == 1)
+        #expect(p.game.seedsReady(.gate) == 3)
     }
 
     @Test func aPullAnywhereTurnsThePickedGateAndNothingElse() async throws {
@@ -293,7 +302,7 @@ struct CyclerBuildingTests {
         #expect(p.game.state.stations.isEmpty && p.thing == nil)
         #expect(p.game.state.returningSeeds.map(\.kind) == [.gate])
         p.frames(9 * 60)
-        #expect(p.game.state.returningSeeds.isEmpty && p.game.seedsReady(.gate) == 1)
+        #expect(p.game.state.returningSeeds.isEmpty && p.game.seedsReady(.gate) == 3)
     }
 
     /// A relay is only picked; a pull with it in hand moves the camera.
@@ -441,7 +450,7 @@ struct CyclerBuildingTests {
 
     /// Chips, refusals and a turned gate are heard, each once, and only when they happen.
     @Test func choosingRefusingAndTurningAreHeard() async throws {
-        var p = CyclerPlayer.staged()
+        var p = CyclerPlayer.at(stage: 3)
         let feedback = CyclerFeedback(speaker: CyclerSpeaker(), haptics: CyclerHaptics(), sound: CyclerSound(note: { _ in }, buzz: { _ in }, pad: { _ in }))
         feedback.attach(to: p.scene)
         var cues: [CyclerCue] = []
@@ -515,7 +524,7 @@ struct CyclerBuildingTests {
         #expect(elements().prefix(4).map(\.accessibilityLabel) == ["Let go", "Probe", "Relay seed", "Gate seed"])
         check()
         #expect(try named("Tide").accessibilityValue?.contains("a minute") == true)
-        #expect(try named("Gate seed").accessibilityValue == "1 at home")
+        #expect(try named("Gate seed").accessibilityValue == "3 at home")
         #expect(try named("Gate seed").accessibilityActivate())
         #expect(p.game.chosen == .seed(.gate))
         #expect(try named("Gate seed").accessibilityTraits.contains(.selected))

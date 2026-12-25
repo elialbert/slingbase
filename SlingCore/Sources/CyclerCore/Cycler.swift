@@ -41,7 +41,7 @@ public enum Cycler {
     public static let heavyReach = 1.5
     /// One slot in this many can fly a heavy probe, from `heavyStage` on.
     static let heavyShare = 4
-    public static let heavyStage = 3
+    public static let heavyStage = 4
 
     // MARK: Slingshots
 
@@ -57,17 +57,19 @@ public enum Cycler {
         public let flow: Double?
     }
 
-    /// 1: a wider aura; 2: a relay seed; 3: every fourth slot can fly a heavy
-    /// probe; 4: a gate seed; 5: a second relay seed; 6: the builder. (The web has the first five.)
+    /// 1: a wider aura; 2: a relay seed; 3: a gate seed; 4: every fourth slot can fly a heavy
+    /// probe; 5: a second gate seed; 6: a second relay seed; 7: a third gate seed; 8: the builder.
+    /// (The web has neither 3, 7 nor 8.) A saved game holds its stage as a number of these: if they
+    /// move, that takes a new version of the save format (`SaveV3.upgraded`).
     public static let stages = [
-        Stage(total: 120, flow: nil), Stage(total: 400, flow: nil), Stage(total: 900, flow: nil),
-        Stage(total: 1800, flow: 700), Stage(total: 3200, flow: 1100), Stage(total: 5000, flow: 1400),
+        Stage(total: 120, flow: nil), Stage(total: 400, flow: nil), Stage(total: 650, flow: nil), Stage(total: 900, flow: nil),
+        Stage(total: 1800, flow: 700), Stage(total: 3200, flow: 1100), Stage(total: 4000, flow: 1250), Stage(total: 5000, flow: 1400),
     ]
     /// Tide has one more seed of the kind from each of these stages on.
     public static func seedStages(_ kind: SeedKind) -> [Int] {
         switch kind {
-        case .relay: [2, 5]
-        case .gate: [4]
+        case .relay: [2, 6]
+        case .gate: [3, 5, 7]
         }
     }
     /// How many times wider Tide's aura is from stage 1.
@@ -96,7 +98,7 @@ public enum Cycler {
 
     /// From this stage on Tide has a builder: a ship the size of a planet. The first planet it
     /// touches is converted, and becomes the hub of a panel that ore grows into a ring.
-    public static let builderStage = 6
+    public static let builderStage = 8
     /// How big it is: it touches a planet this far, and the planet's drawn radius, from its middle.
     /// (To crash it is as small as a probe, `probeRadius`: what it can crash into is all cores.)
     public static let builderRadius = 10.0
@@ -108,7 +110,7 @@ public enum Cycler {
     public static let firstArc = 40.0
     /// Worth handed over that all the rings of a system take together, whatever its size: so the
     /// endgame is about as long with four other planets as with two (`CyclerSystem.ringCost`).
-    /// In classic, 10 to 15 minutes from stage 6 for a practised player (`EndgameBot`).
+    /// In classic, 10 to 15 minutes from then for a practised player (`EndgameBot`).
     public static let ringsWorth = 13_000.0
     /// A panel takes ore, and recharges, this far to either side of its track.
     public static let panelReach = 12.0

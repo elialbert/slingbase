@@ -23,7 +23,7 @@ import UIKit
 /// - `-SBRich 6`: probes skim, hold and hand over this many times as fast.
 /// - `-SBBuild "relay:30:6:8,gate:0:9:10"`: once those stages have come, seeds flung
 ///   (angle, speed) and unfolded this many game seconds later; without the last number, left flying.
-/// - `-SBStage 6`: the game begins at this stage.
+/// - `-SBStage 8`: the game begins at this stage (`Cycler.stages`: at 3 with the first gate seed, at 7 with all three, at 8 with the builder).
 /// - `-SBRings "1,0.4"`: and with rings of its first planets but home built this far (home's last, once they are all closed).
 /// - `-SBArrive Dune`: the builder is flung so that it converts that planet; `-SBArriveIn 4`: played on to this
 ///   many game seconds before it does.

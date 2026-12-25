@@ -292,7 +292,7 @@ struct CyclerTests {
         #expect(p.fuel == 10 + c.slingshotCharge)
     }
 
-    @Test("what Tide banks wakes the system in stages: a wider aura, a relay seed, heavy probes by choice, a gate seed")
+    @Test("what Tide banks wakes the system in stages: a wider aura, a relay seed, a gate seed, heavy probes by choice, more seeds")
     func stages() throws {
         var s = CyclerSession()
         #expect(s.state.aura == c.deliveryRadius)
@@ -304,10 +304,10 @@ struct CyclerTests {
         #expect(s.state.aura == c.deliveryRadius * Cycler.auraGrow)
         #expect(s.state.seedsReady(.relay) == 1)
         #expect(s.state.seedsReady(.gate) == 0)
-        // Every fourth slot can be a heavy probe from stage 3: flown unless a light one is asked for.
+        // Every fourth slot can be a heavy probe from stage 4: flown unless a light one is asked for.
         #expect(!s.state.nextIsHeavy)
         #expect(!s.state.canLaunch(.heavy))
-        s.state.total = Cycler.stages[2].total
+        s.state.total = Cycler.stages[3].total
         s.state.slots = 9
         s.advance(steps: 1)
         #expect(s.state.nextIsHeavy)
@@ -318,11 +318,11 @@ struct CyclerTests {
         s.advance(steps: 1)
         // (two of nine slots: a third heavy one is not to be had)
         #expect(s.state.probes.map(\.heavy) == [false, true, true])
-        s.state.total = Cycler.stages[4].total
+        s.state.total = Cycler.stages[6].total
         s.advance(steps: 1)
-        #expect(s.state.stage == 5)
+        #expect(s.state.stage == 7)
         #expect(s.state.seedsReady(.relay) == 2)
-        #expect(s.state.seedsReady(.gate) == 1)
+        #expect(s.state.seedsReady(.gate) == 3)
         // No stages at all with the scale at nothing.
         var config = c
         config.stageScale = 0
@@ -448,11 +448,11 @@ struct CyclerTests {
     @Test("a gate pushes whatever threads it, once a pass, for nothing; the preview bends exactly as the probe will")
     func gates() throws {
         var s = CyclerSession()
-        s.state.stage = 5
+        s.state.stage = 7
         let gate = try s.putStation(.gate, radius: 240, angle: 0.9), relay = try s.putStation(.relay, radius: 240, angle: 0.6)
         #expect(gate.kind == .gate)
         #expect(relay.kind == .relay)
-        #expect(s.state.seedsReady(.gate) == 0)
+        #expect(s.state.seedsReady(.gate) == 2)
         // Turned to push outward.
         try s.commit(.aimGate(gate.id, turn: -Double.pi / 2))
         s.advance(steps: 1)
@@ -535,13 +535,13 @@ struct CyclerTests {
         run(&again, seconds: 150)
         again.advance(steps: 120 * 62)
         expectSame(s, again)
-        // Stage 4 by its best minute, long before the total would do it.
+        // Stage 5 by its best minute, long before the total would do it.
         var q = CyclerSession()
-        q.state.total = Cycler.stages[2].total
-        q.advance(steps: 1)
-        #expect(q.state.stage == 3)
-        q.state.flow.peak = try #require(Cycler.stages[3].flow)
+        q.state.total = Cycler.stages[3].total
         q.advance(steps: 1)
         #expect(q.state.stage == 4)
+        q.state.flow.peak = try #require(Cycler.stages[4].flow)
+        q.advance(steps: 1)
+        #expect(q.state.stage == 5)
     }
 }

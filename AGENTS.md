@@ -64,7 +64,7 @@ opponents, menus or tutorials beyond what a ticket asks.
   the same rule function as the game.
 - **A save opens for ever.** The game on a phone is never lost: a save made
   by any build that was out opens in every later one. The file says its
-  version, and each version is its own frozen set of types (`SaveV1`, `SaveV2`, `SaveV3` in
+  version, and each version is its own frozen set of types (`SaveV1` to `SaveV4` in
   `CyclerCore`; never edit one that has shipped). Anything new that the rules
   need to go on (a field of `CyclerState`, a config number) means a new
   version, a way to it from every older one, and a fixture of it in
