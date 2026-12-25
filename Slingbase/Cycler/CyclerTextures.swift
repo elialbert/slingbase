@@ -500,6 +500,15 @@ struct CyclerTextures {
         }
     }
 
+    /// The light of the star once rings are closed: solid to its core's edge, at 0.4 of it.
+    static func heart() -> SKTexture {
+        bake(128) { g in
+            radial(g, at: CGPoint(x: 64, y: 64), radius: 64, [
+                (0, .rgb(255, 250, 238)), (0.42, .rgb(255, 244, 224)), (0.55, .rgb(255, 220, 160, 0.45)), (1, .rgb(255, 190, 110, 0)),
+            ])
+        }
+    }
+
     static func starCore() -> SKTexture {
         bake(128) { g in
             g.translateBy(x: 64, y: 64)

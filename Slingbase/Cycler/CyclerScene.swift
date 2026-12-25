@@ -77,6 +77,8 @@ final class CyclerScene: SKScene, CyclerHands {
     private(set) var flow = CyclerFlowLight()
     /// The rings as they look.
     private(set) var ringLight: CyclerRingLight
+    /// The light of the closed ones, and how wild it has all become (0034).
+    private(set) var frenzy: CyclerFrenzy
     /// The planet that has just been converted, for as long as the camera looks at it.
     private var beheld: BodyID?
     private(set) var sparks = CyclerSparks()
@@ -95,6 +97,7 @@ final class CyclerScene: SKScene, CyclerHands {
     private let rocks: CyclerRocks
     private let slingers: CyclerSlingers
     private let panels: CyclerRingsView
+    private let blaze: CyclerFrenzyView
     private let builder: CyclerBuilder
     private let tide: CyclerTide
     private let probes: CyclerProbes
@@ -115,6 +118,8 @@ final class CyclerScene: SKScene, CyclerHands {
     #if DEBUG
     /// Holds the ending at this many seconds in, for a picture of it.
     var endingHeldAt: Double?
+    /// The same for the flare of the last ring that closed, which begins again.
+    var flareHeldAt: Double? { didSet { frenzy.flareAgain() } }
     #endif
     var isEnding: Bool { ending != nil }
     var reducesMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled }
@@ -135,6 +140,7 @@ final class CyclerScene: SKScene, CyclerHands {
         self.game = game
         if isNext { curtain = .down }
         ringLight = CyclerRingLight(game.state.rings)
+        frenzy = CyclerFrenzy(ringLight, in: game.state)
         let system = game.system, stones = game.state.rocks, textures = CyclerTextures(rocks: stones)
         backdrop = CyclerBackdrop(system)
         backLights = GlowPool(16, textures, z: 5.4)
@@ -154,6 +160,8 @@ final class CyclerScene: SKScene, CyclerHands {
         probes = CyclerProbes(textures, wakes: game.wakes.count, z: 12)
         // (on the tracks, under everything that moves; each hub's plate just behind its planet)
         panels = CyclerRingsView(textures, z: 4.6, plateZ: 9.9)
+        // (over the rings, under the star's core, the stations, the roads and all that flies)
+        blaze = CyclerFrenzyView(textures, z: 4.7)
         builder = CyclerBuilder(textures, z: 11.8)
         look = CyclerRoadView(textures, tide: tide.ballTexture, balls: slingers.balls, z: 6)
         ahead = CyclerRoadView(textures, tide: tide.ballTexture, balls: slingers.balls, z: 7)
@@ -168,7 +176,7 @@ final class CyclerScene: SKScene, CyclerHands {
         anchorPoint = CGPoint(x: 0.5, y: 0.5)
         backgroundColor = .rgb(5, 7, 18)
         for node in [backdrop.node, backLights.node, rockLights.node, frontLights.node, sparkLights.node, threads.node, darts.node, rings.node,
-                     rocks.node, panels.node, slingers.node, builder.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node, aimView.node, reticle.node, builderBloom.node, pillView.node, veil, hole.node] { addChild(node) }
+                     rocks.node, panels.node, blaze.node, slingers.node, builder.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node, aimView.node, reticle.node, builderBloom.node, pillView.node, veil, hole.node] { addChild(node) }
         fading = [rocks.node, slingers.node, builder.node, buildView.node, stations.node, tide.node, probes.node, look.node, ahead.node,
                   rockLights.node, frontLights.node, threads.node, darts.node, sparkLights.node, rings.node, builderBloom.node]
         // (the pill is in front of it: the ring closes in full light)
@@ -871,9 +879,9 @@ final class CyclerScene: SKScene, CyclerHands {
             }
 
         case let .ringClosed(planet):
-            // (the light that runs round it is `ringLight`'s) From the seam, which is across from the hub.
+            // (the flare is `frenzy`'s) From the seam, which is across from the hub.
             let isHome = planet == Cycler.tide
-            guard let seam = place(onPanel: planet, .pi) else { return }
+            guard !reducesMotion(), let seam = place(onPanel: planet, .pi) else { return }
             for i in 0..<3 {
                 let n = Double(i)
                 sparks.ring(seam, from: 4 + 4 * n, to: 40 + 26 * n, life: 0.9 + 0.3 * n, i % 2 == 0 ? .white : isHome ? .sky : .gold, on: .panel(planet, along: .pi))
@@ -923,6 +931,10 @@ final class CyclerScene: SKScene, CyclerHands {
         spot.frame(real, on: game.aim?.probe ?? picked?.probe)
         flow.frame(real, toward: game.state.flow.rate)
         ringLight.frame(real, game.state.rings)
+        frenzy.frame(real, ringLight, in: game.state, isInHand: game.aim != nil || picked?.probe != nil, reducesMotion: reducesMotion())
+        #if DEBUG
+        if let flareHeldAt { frenzy.hold(at: flareHeldAt) }
+        #endif
         voice?.update()
         flashes.fade(real)
         builderCall.frame(real, isChipUp: pill.shown > 0.5 && pill.thing == .tide, isTouched: pill.press?.button == .builder, isHome: game.has(.builder))
@@ -1019,11 +1031,12 @@ final class CyclerScene: SKScene, CyclerHands {
 
     private func draw(played: Double) {
         let f = CyclerFrame(game: game, view: projection, size: size, now: game.now, time: game.time, spot: spot, flashes: flashes, flow: flow,
-                            rings: ringLight, build: CyclerBuild(game), pixels: Double(view?.contentScaleFactor ?? 3), ending: ending)
+                            rings: ringLight, frenzy: frenzy, build: CyclerBuild(game), pixels: Double(view?.contentScaleFactor ?? 3), ending: ending)
         for pool in worldPools { pool.begin() }
         backdrop.draw(f, glows: backLights)
         slingers.draw(f, glows: backLights)
         panels.draw(f, glows: frontLights)
+        blaze.draw(f)
         builder.draw(f, glows: rockLights)
         buildView.draw(f)
         stations.draw(f)
@@ -1081,6 +1094,9 @@ final class CyclerScene: SKScene, CyclerHands {
     var bloomForTesting: [(glow: Glow, at: Vec2, radius: Double, alpha: Double)] { builderBloom.shownForTesting }
     /// Tests: rings of light begun (round and round).
     var ringsLitForTesting: Int { sparks.ringsLitForTesting }
+    var blazeForTesting: CyclerFrenzyView { blaze }
+    /// Tests: what a hand needs to see: roads, the reticle, what is aimed, probes and the pill.
+    var handForTesting: [SKNode] { [look.node, ahead.node, reticle.node, aimView.node, probes.node, darts.node, pillView.node] }
     var seedsForTesting: (marks: Int, rings: Int) { tide.seedsShown }
     var beheldForTesting: BodyID? { framing.isLastLook ? beheld : nil }
     var isReticleShowingForTesting: Bool { reticle.isShowing }

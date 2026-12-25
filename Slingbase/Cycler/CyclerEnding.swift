@@ -55,6 +55,8 @@ struct CyclerEnding {
     var pull: Double { 1 - pow(fallen, 2.2) }
     /// Probes, stations, rocks and planets against the rings.
     var dim: Double { (1 - 0.65 * Self.smooth(powered)) * (1 - Self.smooth((fallen - 0.6) / 0.4)) }
+    /// The light over the whole sky (0034), which goes only as the last of the rings reaches the star.
+    var light: Double { 1 - Self.smooth((fallen - 0.6) / 0.4) }
     /// The star's size as the light reaches it.
     var swell: Double { 1 + 2.2 * Self.smooth(fallen) * fallen }
     var isStarOut: Bool { phase >= .wink && !reducesMotion }
