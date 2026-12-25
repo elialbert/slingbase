@@ -207,8 +207,9 @@ struct CyclerCameraTests {
         let home = p.camera
         try await pullFar(&p)
         let wide = p.camera.scale
-        // (on its side the opening view is a wide one already)
-        #expect(wide < home.scale * (size.width < size.height ? 0.8 : 0.97), "\(wide) from \(home.scale)")
+        // (this road leaves, and is followed no further than the system's edge (0031):
+        // upright that is a little wider, on its side the opening view shows it already)
+        #expect(wide <= home.scale * (size.width < size.height ? 0.9 : 1), "\(wide) from \(home.scale)")
         p.up(try #require(p.game.aim?.finger))
         try await p.fly(1.5)
         #expect(p.camera.scale <= wide * 1.001, "it was not watched")
@@ -258,10 +259,11 @@ struct CyclerCameraTests {
         var p = CyclerPlayer()
         let home = p.camera, start = p.tide
         try await pullFar(&p)
-        #expect(p.camera.scale < home.scale * 0.8)
+        // (to the edge of the system and no further, 0031)
+        #expect(p.camera.scale < home.scale * 0.9)
         p.move(start + Vec2(3, 3))
         try await p.fly(1)
-        #expect(p.camera.scale < home.scale * 0.85, "it moved under a finger")
+        #expect(p.camera.scale < home.scale * 0.9, "it moved under a finger")
         p.up(start + Vec2(3, 3))
         #expect(p.launches.isEmpty)
         try await p.fly(3)

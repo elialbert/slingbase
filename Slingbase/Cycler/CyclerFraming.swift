@@ -42,6 +42,9 @@ struct CyclerFraming {
         static let slide = 40.0
         /// down to this part of the scale that would do.
         static let extraWide = 0.75
+        /// It holds nothing further from the star than this, in system extents:
+        /// a road that leaves runs off the edge of the view (0031).
+        static let edge = 1.06
     }
 
     /// The least box round some points.

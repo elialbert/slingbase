@@ -317,25 +317,37 @@ final class CyclerScene: SKScene, CyclerHands {
             (place, reach) = (at, station.kind == .gate ? config.gateRadius * 1.5 : config.relayRadius)
             out.isFromHome = true
         }
-        let at = projection.inFrame(place, atStep: game.now)
+        // Nothing past the edge of the system is followed (0031): what is out there is held at the edge,
+        let isBeyond = place.length > edge
+        let at = projection.inFrame(isBeyond ? place * (edge / place.length) : place, atStep: game.now)
         out.box.add(at, radius: reach)
+        // and what is leaving is held from home, or the view would close in on the edge as the road left to hold shortens.
+        if isBeyond || road.map(leaves) == true { out.isFromHome = true }
         if aim != nil { out.pulled = at }
         if let road { add(road, to: &out.box) }
         return out
     }
 
+    /// How far from the star the camera holds anything.
+    private var edge: Double { game.system.extent * CyclerFraming.Tuning.edge }
+
+    private func leaves(_ road: CyclerRoad) -> Bool {
+        road.path.end?.reason == .escape || (road.path.positions.last?.length ?? 0) > edge
+    }
+
     /// A road from now on, as `CyclerRoadView` draws it, with Tide and the
-    /// stations where it meets them and the planets that bend it.
+    /// stations where it meets them and the planets that bend it. Its places past
+    /// the edge of the system are left out.
     private func add(_ road: CyclerRoad, to box: inout CyclerFraming.Box) {
-        let steps = road.path.steps, places = road.path.positions, read = road.reading, now = game.now
-        for j in road.joints where Double(steps[j]) >= now {
+        let steps = road.path.steps, places = road.path.positions, read = road.reading, now = game.now, edge = edge
+        for j in road.joints where Double(steps[j]) >= now && places[j].length <= edge {
             let step = Double(steps[j])
             box.add(projection.inFrame(places[j], atStep: step))
             if let planet = read.sling[j], let body = game.system.planet(planet) {
                 box.add(projection.inFrame(body.position(atStep: step), atStep: step), radius: body.drawnRadius)
             }
         }
-        if let end = road.path.end { box.add(projection.inFrame(end.position, atStep: Double(end.step))) }
+        if let end = road.path.end, end.position.length <= edge { box.add(projection.inFrame(end.position, atStep: Double(end.step))) }
         for pass in read.returns where Double(steps[pass.sample]) >= now {
             let step = Double(steps[pass.sample])
             switch pass.place {
