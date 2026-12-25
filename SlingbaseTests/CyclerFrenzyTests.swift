@@ -80,6 +80,41 @@ struct CyclerFrenzyTests {
         }
     }
 
+    /// It goes into the star and its glow after it: nothing of it is cut off as the front arrives.
+    @Test func theShockGoesIntoTheStarSmoothly() {
+        var p = CyclerPlayer.late(rings: [1])
+        p.scene.reducesMotion = { false }
+        p.scene.flareHeldAt = 99
+        var last: Double?, crossed = false
+        for _ in 0..<400 {
+            p.frames(1, every: 1.0 / 120)
+            let (inward, strength) = p.scene.blazeForTesting.shockShown
+            guard strength > 0.01 else { if last == nil { continue } else { break } }
+            if let last {
+                #expect(inward < last && last - inward < 15)
+                if last > 0, inward <= 0 { crossed = true }
+            }
+            last = inward
+        }
+        #expect(crossed && last! < -100, "its front goes on past the star, and what follows it fades")
+    }
+
+    /// A ring that closes while another's shock is on its way takes nothing from that until it has one of its own.
+    @Test func aSecondFlareLeavesTheFirstItsShock() throws {
+        let (light, state) = Self.light([1, 1]), one = Self.light([1, 0.9])
+        var frenzy = CyclerFrenzy(one.light, in: one.state)
+        frenzy.flareAgain()
+        while frenzy.shocking == nil { frenzy.frame(1.0 / 120, one.light, in: one.state, reducesMotion: false) }
+        let first = try #require(frenzy.shocking), place = first.radius + 60
+        while frenzy.flash(at: place) == 0 { frenzy.frame(1.0 / 120, one.light, in: one.state, reducesMotion: false) }
+        let before = frenzy.flash(at: place)
+        frenzy.frame(1.0 / 120, light, in: state, reducesMotion: false)
+        #expect(frenzy.rings[1].flare != nil && frenzy.rings[1].flare?.shock == nil)
+        #expect(frenzy.shocking?.radius == first.radius && abs(frenzy.flash(at: place) - before) < 0.3 && frenzy.flash(at: place) > 0)
+        while frenzy.rings[1].flare?.shock == nil { frenzy.frame(1.0 / 120, light, in: state, reducesMotion: false) }
+        #expect(frenzy.shocking?.radius == state.rings[1].track.radius)
+    }
+
     // MARK: The level
 
     @Test func theLevelIsClosedRingsOverAllAndThenHomes() {
@@ -157,6 +192,13 @@ struct CyclerFrenzyTests {
             for radius in stride(from: 40.0, to: 700, by: 20) { #expect(frenzy.runRate(radius: radius) * Tuning.beads / (2 * .pi) < 2.5) }
         }
         #expect(Tuning.breathing.1 < 1 && 1 / Tuning.sparkleSeconds < 2 && 1 / Tuning.arcLife.0 <= 2)
+        // The shimmer: what its numbers allow, and what is seen in many places at the top, second by second.
+        for level in stride(from: 0.0, through: 1, by: 0.1) { #expect(CyclerFrenzy.seamsPassing(level: level) < 2.5) }
+        for n in 0..<40 {
+            let times = Self.seams(at: Vec2(900 * (CyclerFrenzy.chance(Double(n), 1) - 0.5), 900 * (CyclerFrenzy.chance(Double(n), 2) - 0.5)), seconds: 20)
+            #expect(Double(times.count) / 20 < 2.5)
+            for (i, time) in times.enumerated() { #expect(times[i...].count { $0 < time + 1 } <= 3) }
+        }
         // An arc is never switched on or off.
         let (light, state) = Self.light([1, 1, 1, 1, 0.99], Self.five)
         var frenzy = CyclerFrenzy(light, in: state), before = [Double](repeating: 0, count: CyclerFrenzy.arcCount), most = 0
@@ -168,6 +210,32 @@ struct CyclerFrenzyTests {
             most = max(most, now.count { $0 > 0 })
         }
         #expect(most > 5)
+    }
+
+    /// When a seam of the shimmer passes `place`, worked out as the shader does: it brightens and darkens again by enough to see.
+    private static func seams(at place: Vec2, seconds: Double) -> [Double] {
+        var times: [Double] = [], low = Double.infinity, high: Double?
+        for step in 0..<Int(seconds * 60) {
+            let t = Double(step) / 60, sweep = Tuning.sweep.1 * t, drift = Tuning.drift.1 * t
+            var q = place * 0.021, bent = q, way = 1.0, sum = 0.0
+            for _ in 0..<Tuning.layers {
+                let x = q.x + sin(bent.y * Tuning.bend.0 + drift) + Tuning.leaning * cos(bent.y * Tuning.lean.0 - drift)
+                let y = q.y + cos(bent.x * Tuning.bend.1 - drift) + Tuning.leaning * sin(bent.x * Tuning.lean.1 + drift)
+                bent = Vec2(x, y)
+                sum += 0.05 / (0.05 + abs(sin(x * Tuning.cut.0 + way * sweep) + cos(y * Tuning.cut.1)))
+                way = -way
+                q = Vec2(0.8 * q.x - 0.6 * q.y, 0.6 * q.x + 0.8 * q.y) * 1.23
+            }
+            let light = min(1.2, sum * 0.55)
+            if let top = high {
+                high = max(top, light)
+                if light < top - 0.15 { (high, low) = (nil, light); times.append(t) }
+            } else {
+                low = min(low, light)
+                if light > low + 0.15 { high = light }
+            }
+        }
+        return times
     }
 
     // MARK: What the hand needs, and what it costs
@@ -247,7 +315,31 @@ struct CyclerFrenzyTests {
         // Home's own flare is part of the power-up; one opened finished has none.
         #expect(isOpened ? star < 1.8 : star > 2)
         for _ in 0..<600 where p.scene.ending?.isStarOut != true { p.frames(1) }
-        #expect(p.scene.ending?.isStarOut == true && !p.scene.blazeForTesting.isSheetShowing && p.scene.blazeForTesting.lightsShown == 0)
+        #expect(p.scene.ending?.isStarOut == true && p.scene.blazeForTesting.isSheetHidden && p.scene.blazeForTesting.lightsShown == 0)
+    }
+
+    /// Home's ring is alight as it grows, and nowhere on it does that light go out or drop as it closes and the ending begins.
+    @Test(arguments: [false, true]) func homesLightGoesOnAsItCloses(reducesMotion: Bool) {
+        var p = CyclerPlayer.late(rings: [1, 1, 1], speed: 20), isWhole = false, after = 0
+        p.scene.reducesMotion = { reducesMotion }
+        p.scene.onStartOver = {}
+        for (degrees, dv) in [(30.0, 6.0), (90, 11)] {
+            let a = p.ahead + degrees * .pi / 180
+            p.game.commit(.launch(Launch(direction: Vec2(cos(a), sin(a)), dv: dv)))
+            p.game.skip(steps: 180)
+        }
+        p.frames(1)
+        var last = p.scene.blazeForTesting.homeShown
+        #expect(last > 0.7)
+        for _ in 0..<4000 where after < 140 {
+            p.frames(1)
+            let now = p.scene.blazeForTesting.homeShown
+            #expect(now > last * 0.97, "\(last) to \(now), \(after) frames after it closed")
+            last = now
+            isWhole = p.scene.ringLight.rings.last?.isWhole == true
+            if isWhole { after += 1 }
+        }
+        #expect(isWhole && p.scene.isEnding && last > 2)
     }
 
     /// It can end from any level there was: here with none of it ever seen.
