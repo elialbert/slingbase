@@ -22,6 +22,7 @@ struct CyclerEdgeTests {
     /// The box the camera is asked to hold reaches no further than the circle does.
     private func expectInside(_ p: CyclerPlayer, sourceLocation: SourceLocation = #_sourceLocation) throws {
         let box = try #require(p.scene.subjectForTesting, sourceLocation: sourceLocation), r = edge(p) + 1e-9
+        #expect(!box.isEmpty, sourceLocation: sourceLocation)
         #expect(box.low.x >= -r && box.low.y >= -r && box.high.x <= r && box.high.y <= r, "\(box) past \(r)", sourceLocation: sourceLocation)
     }
 
@@ -83,7 +84,7 @@ struct CyclerEdgeTests {
         for _ in 0..<20_000 where (away() ?? .infinity) < system.extent * 0.6 { p.game.skip(steps: 1) }
         p.frames(1)
         p.game.pick(.probe(id), for: 600)
-        var isBeyond = false, frames = 0
+        var isBeyond = false, frames = 0, heldAtTheEdge = 0
         while let far = away(), frames < 60 * 120 {
             try await p.fly(1.0 / 60)
             frames += 1
@@ -91,9 +92,87 @@ struct CyclerEdgeTests {
             try expectInside(p)
             #expect(p.camera.scale <= home.scale * 1.001, "it closed in: \(p.camera.scale) on \(home.scale)")
             #expect(p.camera.scale >= circleScale(p) - 1e-9)
-            isBeyond = isBeyond || far > edge(p)
+            guard let at = away(), at > edge(p), let road = p.game.look?.road else { continue }
+            isBeyond = true
+            // With none of its road left inside, the box is the one point on the circle nearest it.
+            let isRoadInside = road.joints.contains { Double(road.path.steps[$0]) >= p.game.now && road.path.positions[$0].length <= edge(p) }
+            guard !isRoadInside else { continue }
+            let box = try #require(p.scene.subjectForTesting)
+            #expect((box.high - box.low).length < 1e-9 && abs(box.low.length - edge(p)) < 1e-6, "\(box), not at \(edge(p))")
+            heldAtTheEdge += 1
         }
         #expect(isBeyond, "it never got past the edge")
+        #expect(heldAtTheEdge > 0, "its road never ran out inside")
+    }
+
+    /// A relay out past the edge, on a road that goes by it: the road is drawn there, the camera isn't taken there.
+    @Test func aRelayPastTheEdgeIsLeftOut() async throws {
+        var p = CyclerPlayer.staged()
+        let r = edge(p), config = p.game.state.config, dt = p.game.dt
+        // A seed flung out, and unfolded out there.
+        func flight(dv: Double, where wanted: (PredictedPath) -> Bool) throws -> (Double, PredictedPath)? {
+            for degrees in stride(from: 0.0, to: 360, by: 5) {
+                let a = p.ahead + degrees * .pi / 180
+                guard var predictor = p.game.session.predictor(launch: Launch(direction: Vec2(cos(a), sin(a)), dv: dv), atStep: p.game.session.step + 1) else { continue }
+                let path = try predictor.run()
+                if wanted(path) { return (a, path) }
+            }
+            return nil
+        }
+        /// The first sample of `path` where a seed could be unfolded onto an orbit that is out past the edge there.
+        func unfolding(_ path: PredictedPath) -> Int? {
+            path.positions.indices.dropLast().first { i in
+                let at = path.positions[i], next = path.positions[i + 1]
+                guard max(abs(at.x), abs(at.y)) > r + 20 else { return false }
+                let velocity = (next - at) * (1 / (Double(path.steps[i + 1] - path.steps[i]) * dt))
+                return deployOrbit(position: at, velocity: velocity, atStep: path.steps[i], config: config, system: p.game.system, dt: dt) != nil
+            }
+        }
+        var seed: (Double, Double, Int)?
+        for dv in stride(from: 7.0, through: config.maxLaunchDv, by: 0.25) where seed == nil {
+            if let (a, path) = try flight(dv: dv, where: { unfolding($0) != nil }), let i = unfolding(path) { seed = (a, dv, path.steps[i]) }
+        }
+        let (a, dv, step) = try #require(seed, "nowhere out there to unfold")
+        let id = p.game.state.nextID
+        p.game.commit(.launch(Launch(direction: Vec2(cos(a), sin(a)), dv: dv, load: .seed(.relay))))
+        p.game.skip(steps: step - p.game.session.step)
+        p.game.commit(.deploy(id))
+        p.game.skip(steps: 1)
+        let relay = try #require(p.game.state.stations.last, "it did not unfold")
+
+        /// Whether `road` goes by the relay while that is out past the edge.
+        func passes(_ path: PredictedPath) -> Bool {
+            p.game.state.readPath(path).returns.contains { pass in
+                guard pass.place == .relay(relay.id) else { return false }
+                let at = relay.orbit.position(atStep: Double(path.steps[pass.sample]), dt: dt)
+                return max(abs(at.x), abs(at.y)) > r + 1
+            }
+        }
+        var by: (Double, Double)?
+        for wait in 0..<40 where by == nil {
+            if wait > 0 { p.game.skip(steps: Int(5 / dt)) }
+            for dv in stride(from: config.maxLaunchDv, through: 8, by: -0.5) where by == nil {
+                by = try flight(dv: dv, where: passes).map { ($0.0, dv) }
+            }
+        }
+        let (b, speed) = try #require(by, "no road goes by it out there")
+        let probe = p.game.state.nextID
+        p.game.commit(.launch(Launch(direction: Vec2(cos(b), sin(b)), dv: speed)))
+        p.game.skip(steps: 2)
+        p.game.pick(.probe(probe), for: 600)
+        p.frames(1)
+        try await wait(&p)
+        let road = try #require(p.game.look?.road)
+        #expect(road.reading.returns.contains { pass in
+            let at = relay.orbit.position(atStep: Double(road.path.steps[pass.sample]), dt: dt)
+            return pass.place == .relay(relay.id) && Double(road.path.steps[pass.sample]) >= p.game.now && max(abs(at.x), abs(at.y)) > r
+        }, "its road does not go by the relay out there")
+        try expectInside(p)
+    }
+
+    private func wait(_ p: inout CyclerPlayer) async throws {
+        let game = p.game
+        try await p.wait("no road") { game.look?.road != nil && !game.isLookingAhead }
     }
 
     /// Out past the edge and back: held by the parts inside.

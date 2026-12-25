@@ -387,7 +387,9 @@ final class CyclerScene: SKScene, CyclerHands {
 
     private func add(_ id: StationID, atStep step: Double, to box: inout CyclerFraming.Box) {
         guard let station = game.state.station(id) else { return }
-        box.add(projection.inFrame(station.orbit.position(atStep: step, dt: game.dt), atStep: step),
+        let place = station.orbit.position(atStep: step, dt: game.dt)
+        guard place.length <= edge else { return }
+        box.add(projection.inFrame(place, atStep: step),
                 radius: station.kind == .gate ? game.state.config.gateRadius : 0)
     }
 

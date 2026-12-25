@@ -205,11 +205,18 @@ struct CyclerCameraTests {
         p.scene.size = size
         p.frames(2)
         let home = p.camera
-        try await pullFar(&p)
+        // Upright, a road that leaves: followed to the system's edge and no further (0031).
+        // On its side the opening view shows that already, so the pull there is one whose
+        // road goes down, under the pill.
+        let isUpright = size.width < size.height
+        if isUpright {
+            try await pullFar(&p)
+        } else {
+            try await p.aim(Vec2(-70, -121))
+            try await p.fly(1.3)
+        }
         let wide = p.camera.scale
-        // (this road leaves, and is followed no further than the system's edge (0031):
-        // upright that is a little wider, on its side the opening view shows it already)
-        #expect(wide <= home.scale * (size.width < size.height ? 0.9 : 1), "\(wide) from \(home.scale)")
+        #expect(wide < home.scale * 0.9, "\(wide) from \(home.scale)")
         p.up(try #require(p.game.aim?.finger))
         try await p.fly(1.5)
         #expect(p.camera.scale <= wide * 1.001, "it was not watched")
