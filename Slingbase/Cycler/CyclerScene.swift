@@ -1057,6 +1057,7 @@ final class CyclerScene: SKScene, CyclerHands {
     /// Tests: bands of ring showing, and the nodes all of them and their hubs are.
     var panelsForTesting: (shown: Int, nodes: Int) { (panels.shown, panels.nodeCount) }
     var isBuilderShowingForTesting: Bool { builder.isShowing }
+    func chipForTesting(_ button: CyclerPill.Button) -> CyclerChip? { pillView.chip(button) }
     var beheldForTesting: BodyID? { framing.isLastLook ? beheld : nil }
     var isReticleShowingForTesting: Bool { reticle.isShowing }
     var framingForTesting: CyclerFraming { framing }
