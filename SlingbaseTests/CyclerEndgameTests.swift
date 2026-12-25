@@ -6,7 +6,7 @@ import Testing
 @testable import Slingbase
 
 extension CyclerPlayer {
-    /// A game at stage 6, with rings of its first planets built this far.
+    /// A game at the builder's stage, with rings of its first planets built this far.
     static func late(_ system: CyclerSystem = .classic, rings: [Double] = [], size: CGSize = CGSize(width: 390, height: 844), speed: Double = 1) -> CyclerPlayer {
         var config = CyclerConfig()
         config.speed = speed
@@ -45,7 +45,7 @@ struct CyclerEndgameTests {
 
     // MARK: The chip
 
-    @Test func theSixthStageBringsTideToHandWithTheBuilderOnItsPill() {
+    @Test func theLastStageBringsTideToHandWithTheBuilderOnItsPill() {
         var p = CyclerPlayer.late(), cues: [CyclerCue] = []
         let feedback = CyclerFeedback()
         feedback.attach(to: p.scene)
@@ -53,12 +53,12 @@ struct CyclerEndgameTests {
         feedback.onCue = { cues.append($0) }
         p.game.onEvent?(.stage(Cycler.builderStage))
         p.frames(40)
-        #expect(p.thing == .tide && p.game.chosen == nil && p.scene.flashes.chip > 0 && cues.contains(.stage(6)))
+        #expect(p.thing == .tide && p.game.chosen == nil && p.scene.flashes.chip > 0 && cues.contains(.stage(8)))
         #expect(p.scene.pill.buttons == [.letGo, .dart, .seed(.relay), .seed(.gate), .builder, .startOver])
         // It is on a phone 375 points wide.
         #expect(p.scene.pill.halfWidth * 2 < 375 - 20)
         // A stage before it, there is none.
-        let q = CyclerPlayer(scene: CyclerScene(game: CyclerGame(session: CyclerSession(stage: 5))))
+        let q = CyclerPlayer(scene: CyclerScene(game: CyclerGame(session: CyclerSession(stage: Cycler.builderStage - 1))))
         #expect(!CyclerPill.buttons(for: .tide, in: q.game.state).contains(.builder))
     }
 
@@ -204,9 +204,9 @@ struct CyclerEndgameTests {
 
     /// Ore comes in bursts; tile is laid all the time, and what is drawn is never more than there is.
     @Test func aRingIsLaidSteadilyAndClosesOnce() {
-        var session = CyclerSession(stage: 6, rings: [0.5]), light = CyclerRingLight(session.state.rings)
+        var session = CyclerSession(stage: Cycler.builderStage, rings: [0.5]), light = CyclerRingLight(session.state.rings)
         #expect(light.rings[0].laid == session.state.rings[0].built && light.rings[0].open == 1 && light.rings[0].pulse == nil)
-        let more = CyclerSession(stage: 6, rings: [0.52]).state.rings, closed = CyclerSession(stage: 6, rings: [1]).state.rings
+        let more = CyclerSession(stage: Cycler.builderStage, rings: [0.52]).state.rings, closed = CyclerSession(stage: Cycler.builderStage, rings: [1]).state.rings
         var last = light.rings[0].laid, still = 0
         for _ in 0..<120 {
             light.frame(1 / 60, more)
@@ -228,7 +228,7 @@ struct CyclerEndgameTests {
         }
         #expect(begun == 1 && abs(seconds - CyclerRingLight.pulseSeconds) < 0.1 && light.rings[0].isWhole && light.rings[0].halfAngle == .pi)
         // One that was closed when the game was opened is only there.
-        session = CyclerSession(stage: 6, rings: [1])
+        session = CyclerSession(stage: Cycler.builderStage, rings: [1])
         light = CyclerRingLight(session.state.rings)
         light.frame(1 / 60, session.state.rings)
         #expect(light.rings[0].pulse == nil && light.rings[0].isWhole)
@@ -375,6 +375,6 @@ struct CyclerEndgameTests {
         #expect(try named("Tide").accessibilityActivate())
         p.frames(2)
         #expect(try named("Builder").accessibilityValue == "On its way back")
-        #expect(CyclerVoice.describe(CyclerSession(stage: 6, rings: [1]).state.rings[0]) == "Closed")
+        #expect(CyclerVoice.describe(CyclerSession(stage: Cycler.builderStage, rings: [1]).state.rings[0]) == "Closed")
     }
 }

@@ -30,6 +30,13 @@ struct GoldenTests {
         }
     }
 
+    /// The stages that the web has too, as the app counts them. (The app's own are a gate seed before the
+    /// heavy probes, another before the endgame, and the builder, where that begins.) What each of
+    /// them takes and gives is the web's, so the golden games are played on the app's ladder as it is.
+    static let webs = [1, 2, 4, 5, 6]
+    /// And how the web counts: how many of its stages have begun at one of the app's.
+    static func webStage(_ stage: Int) -> Int { webs.count { $0 <= stage } }
+
     // MARK: Exactly
 
     @Test func everyConfigDefaultIsTheWebs() {
@@ -66,9 +73,9 @@ struct GoldenTests {
         ours["orbit"] = numbers(["near": Cycler.orbitNear, "far": Cycler.orbitFar, "e": Cycler.orbitMaxEccentricity])
         ours["comet"] = numbers(["motes": Double(Cycler.cometMotes), "lag": Cycler.cometLag, "head": Cycler.cometHeadOre, "ore": Cycler.cometMoteOre, "reach": Cycler.cometReach])
         ours["belt"] = list([system.belts[1].inner, system.belts[1].width])
-        // (the sixth, where the endgame begins, is the app's own)
-        ours["stages"] = .list(Cycler.stages.prefix(5).map { s in numbers(["total": s.total].merging(s.flow.map { ["flow": $0] } ?? [:]) { $1 }) })
-        ours["seeds"] = .object(["relay": list(Cycler.seedStages(.relay).map(Double.init)), "gate": list(Cycler.seedStages(.gate).map(Double.init))])
+        ours["stages"] = .list(Self.webs.map { Cycler.stages[$0 - 1] }.map { s in numbers(["total": s.total].merging(s.flow.map { ["flow": $0] } ?? [:]) { $1 }) })
+        func seeds(_ kind: SeedKind) -> Golden.Value { list(Cycler.seedStages(kind).filter(Self.webs.contains).map { Double(Self.webStage($0)) }) }
+        ours["seeds"] = .object(["relay": seeds(.relay), "gate": seeds(.gate)])
         ours["planets"] = .list(system.planets.map { p in
             .object(["id": .number(Double(p.id.rawValue)), "name": .string(p.name), "r": .number(p.orbitRadius), "mass": .number(p.mass),
                      "radius": .number(p.radius), "phase": .number(p.phase), "color": list((0..<3).map { Double(p.color[$0]) })])
@@ -160,7 +167,7 @@ struct GoldenTests {
     @Test func aProbeThroughAGateInTheGameAndAhead() throws {
         let g = golden.gate
         var s = CyclerSession()
-        s.state.stage = 5
+        s.state.stage = Cycler.builderStage - 1
         _ = try s.putStation(.gate, radius: 240, angle: 0.9)
         _ = try s.putStation(.relay, radius: 240, angle: 0.6)
         try s.commit(.aimGate(s.state.stations[0].id, turn: -Double.pi / 2))
@@ -258,7 +265,7 @@ struct GoldenTests {
 
     private func check(_ s: CyclerSession, _ m: Golden.Game.Minute, distance: (BodyID) -> Double, amounts: Double, worth: (BodyID) -> Double) {
         #expect(s.state.slots == m.slots)
-        #expect(s.state.stage == m.stage)
+        #expect(Self.webStage(s.state.stage) == m.stage)
         #expect(s.state.comet.number == m.comet)
         // What has been banked came from full holds and the probes that weren't nudged: to rounding either way.
         close(s.state.total, m.total); close(s.state.banked, m.banked)
