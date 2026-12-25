@@ -102,6 +102,13 @@ struct CyclerFrame {
     /// The game is ending (0030).
     var ending: CyclerEnding?
 
+    /// How lit up ring `k` is by the ending, from the inside out, 0...1.
+    func surge(_ k: Int) -> Double {
+        guard let ending else { return 0 }
+        let all = game.state.rings, radius = all[k].track.radius
+        return ending.surge(rank: all.count { $0.track.radius < radius }, of: all.count)
+    }
+
     /// Is it on screen, or within `margin` points of it?
     func shows(_ p: Vec2, margin: Double = 20) -> Bool {
         abs(p.x) < size.width / 2 + margin && abs(p.y) < size.height / 2 + margin
@@ -124,6 +131,8 @@ final class CyclerBackdrop {
     private let tracks: [CircleNode]
     private let core = SKSpriteNode(texture: CyclerTextures.starCore())
     private let rays: [SKSpriteNode]
+    /// Over the core: white-hot, as the frenzy (0034) has it.
+    private let heart = SKSpriteNode(texture: CyclerTextures.heart())
     /// The star's corona, world units.
     private static let corona = 92.0
 
@@ -164,6 +173,9 @@ final class CyclerBackdrop {
         }
         core.zPosition = 5.5
         node.addChild(core)
+        heart.blendMode = .add
+        heart.zPosition = 5.51
+        node.addChild(heart)
     }
 
     func layout(_ size: CGSize) {
@@ -190,6 +202,7 @@ final class CyclerBackdrop {
         // One picture, a little bigger than the screen, sliding a touch as the view does.
         let side = nebula.size.width
         func slide(_ a: Double) -> Double { max(-0.1, min(0.1, a * 0.03 / side)) * side }
+        nebula.alpha = 0.36 + 0.4 * f.frenzy.level * (f.ending?.light ?? 1)
         nebula.position = CGPoint(x: slide(moved.x), y: slide(moved.y))
         for layer in stars {
             func wrap(_ a: Double) -> Double { a - (a / Self.tile).rounded(.down) * Self.tile }
@@ -197,7 +210,7 @@ final class CyclerBackdrop {
         }
 
         let middle = f.view.screen(.zero), at = CGPoint(middle), scale = f.view.scale
-        let dim = f.ending?.dim ?? 1, swell = (f.ending?.swell ?? 1) * (1 + 0.5 * f.frenzy.kick), isOut = f.ending?.isStarOut ?? false
+        let dim = f.ending?.dim ?? 1, swell = (f.ending?.swell ?? 1) * f.frenzy.star, isOut = f.ending?.isStarOut ?? false
         for belt in belts {
             belt.sprite.alpha = 0.9 * dim
             belt.sprite.position = at
@@ -222,6 +235,10 @@ final class CyclerBackdrop {
             ray.size = CGSize(width: 2 * wide, height: 2 * wide)
             ray.zRotation = way * (f.time * 0.025 + 1)
         }
+        heart.isHidden = isOut || f.frenzy.level <= 0
+        heart.alpha = min(1, f.frenzy.level + 0.5 * f.frenzy.kick)
+        heart.position = at
+        heart.size = CGSize(width: 5 * r, height: 5 * r)
         core.position = at
         core.size = CGSize(width: 2 * r * 64 / 62, height: 2 * r * 64 / 62)
     }

@@ -85,7 +85,7 @@ final class CyclerRingsView {
         let shape: SKUniform, light: SKUniform
         /// How many tiles go round; the light its sun side catches; the cells' own colour.
         let tiles: SKUniform, lit: SKUniform, cell: SKUniform
-        /// How lit up it is by the ending (0030), 0...1.
+        /// How lit up it is by the frenzy (0034) and the ending (0030), 0...1.
         let surge: SKUniform
         var painted: BodyID?
     }
@@ -147,7 +147,8 @@ final class CyclerRingsView {
             }
             let ring = rings[k], drawn = f.rings.rings[k], pull = f.ending?.pull ?? 1, R = ring.track.radius * pull, isHome = ring.planet == f.game.system.home.id
             // (in the ending: brighter than anything in play, and thinner as it falls)
-            let surge = f.ending.map { end in end.surge(rank: rings.count { $0.track.radius < ring.track.radius }, of: rings.count) } ?? 0
+            // from as hot as the frenzy has it (0034).
+            let heat = 0.4 * f.frenzy.level * f.frenzy.rings[k].lit, surge = heat + (1 - heat) * f.surge(k)
             let half = max(Self.halfWidth, Self.leastHalfWidth / scale) * (0.3 + 0.7 * pull), out = half + Self.spill * (1 + 2 * surge)
             let hub = ring.hubAngle(atStep: f.now, dt: Cycler.engine.dt).truncatingRemainder(dividingBy: 2 * .pi)
             if (R + out) * scale < nearest || (R - out) * scale > furthest { hideBand(k) } else {

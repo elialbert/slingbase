@@ -138,7 +138,7 @@ final class CyclerScene: SKScene, CyclerHands {
         self.game = game
         if isNext { curtain = .down }
         ringLight = CyclerRingLight(game.state.rings)
-        frenzy = CyclerFrenzy(ringLight)
+        frenzy = CyclerFrenzy(ringLight, in: game.state)
         let system = game.system, stones = game.state.rocks, textures = CyclerTextures(rocks: stones)
         backdrop = CyclerBackdrop(system)
         backLights = GlowPool(16, textures, z: 5.4)
@@ -868,7 +868,7 @@ final class CyclerScene: SKScene, CyclerHands {
         case let .ringClosed(planet):
             // (the flare is `frenzy`'s) From the seam, which is across from the hub.
             let isHome = planet == Cycler.tide
-            guard let seam = place(onPanel: planet, .pi) else { return }
+            guard !reducesMotion(), let seam = place(onPanel: planet, .pi) else { return }
             for i in 0..<3 {
                 let n = Double(i)
                 sparks.ring(seam, from: 4 + 4 * n, to: 40 + 26 * n, life: 0.9 + 0.3 * n, i % 2 == 0 ? .white : isHome ? .sky : .gold, on: .panel(planet, along: .pi))
@@ -918,7 +918,7 @@ final class CyclerScene: SKScene, CyclerHands {
         spot.frame(real, on: game.aim?.probe ?? picked?.probe)
         flow.frame(real, toward: game.state.flow.rate)
         ringLight.frame(real, game.state.rings)
-        frenzy.frame(real, ringLight, in: game.state, reducesMotion: reducesMotion())
+        frenzy.frame(real, ringLight, in: game.state, isInHand: game.aim != nil || picked?.probe != nil, reducesMotion: reducesMotion())
         #if DEBUG
         if let flareHeldAt { frenzy.hold(at: flareHeldAt) }
         #endif
@@ -1072,6 +1072,8 @@ final class CyclerScene: SKScene, CyclerHands {
     var isBuilderShowingForTesting: Bool { builder.isShowing }
     func chipForTesting(_ button: CyclerPill.Button) -> CyclerChip? { pillView.chip(button) }
     var blazeForTesting: CyclerFrenzyView { blaze }
+    /// Tests: what a hand needs to see: roads, the reticle, what is aimed, probes and the pill.
+    var handForTesting: [SKNode] { [look.node, ahead.node, reticle.node, aimView.node, probes.node, darts.node, pillView.node] }
     var beheldForTesting: BodyID? { framing.isLastLook ? beheld : nil }
     var isReticleShowingForTesting: Bool { reticle.isShowing }
     var framingForTesting: CyclerFraming { framing }
